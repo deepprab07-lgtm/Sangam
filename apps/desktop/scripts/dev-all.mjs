@@ -7,16 +7,19 @@
  *   pnpm -C apps/desktop dev:all --project C:\Videos\proj # explicit dir
  *
  * Project directory resolution: --project arg > SANGAM_PROJECT_DIR env >
- * apps/desktop/dev-project (created on first run, gitignored). Both children
- * inherit this terminal's stdio; killing this process (Ctrl+C) or either
- * child exiting brings the whole pair down.
+ * <repo root>/dev-project (created on first run, gitignored). The default
+ * deliberately sits OUTSIDE apps/desktop: vite watches this package for code
+ * changes, and footage copied into a watched folder crashes the watcher on
+ * Windows (EBUSY mid-copy). Both children inherit this terminal's stdio;
+ * killing this process (Ctrl+C) or either child exiting brings the whole
+ * pair down.
  */
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -28,7 +31,19 @@ if (flagIdx !== -1 && args[flagIdx + 1] !== undefined) {
 } else if (process.env.SANGAM_PROJECT_DIR !== undefined && process.env.SANGAM_PROJECT_DIR !== '') {
   projectDir = resolve(process.env.SANGAM_PROJECT_DIR);
 } else {
-  projectDir = join(appDir, 'dev-project');
+  const repoRoot = resolve(appDir, '..', '..');
+  projectDir = join(repoRoot, 'dev-project');
+  // One-time migration: the first dev:all default lived inside apps/desktop,
+  // which crashed vite's watcher when footage was imported. Keep using an
+  // existing old-location project only if the new location has none yet.
+  const oldDir = join(appDir, 'dev-project');
+  if (!existsSync(join(projectDir, 'project.sangam')) && existsSync(join(oldDir, 'project.sangam'))) {
+    projectDir = oldDir;
+    console.error(
+      '[dev:all] using the old project location inside apps/desktop (now unwatched); ' +
+        `delete ${oldDir} to start fresh at ${join(repoRoot, 'dev-project')}`,
+    );
+  }
 }
 
 // Resolve vite's CLI entry through its package.json (its exports map allows
