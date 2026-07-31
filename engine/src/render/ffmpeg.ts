@@ -32,6 +32,7 @@ import { promisify } from 'node:util';
 import {
   add,
   animationsForEffect,
+  applyEase,
   cmp,
   evaluateKeyframes,
   evaluateParamsAt,
@@ -165,6 +166,92 @@ export function buildSendcmdScript(
     }
   }
   return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Compile a keyframe curve into an ffmpeg expression over `t` (SEQUENCE
+ * seconds), used for overlay x/y where the option is evaluated per frame.
+ * Keyframes are clip-relative, so `startOffset` is the clip's timeline start.
+ *
+ * Linear and hold segments map directly; eased segments are subdivided into
+ * EASE_STEPS linear pieces (the curve is smooth, so this is visually exact
+ * and keeps the expression bounded instead of unrolling per frame).
+ */
+const EASE_STEPS = 8;
+
+export function keyframeExpr(keyframes: readonly Keyframe[], startOffset: number): string {
+  if (keyframes.length === 0) return '0';
+  const pts: Array<{ t: number; v: number }> = [];
+  const first = keyframes[0]!;
+  pts.push({ t: toSeconds(first.t) + startOffset, v: first.value });
+  for (let i = 0; i < keyframes.length - 1; i++) {
+    const a = keyframes[i]!;
+    const b = keyframes[i + 1]!;
+    const ta = toSeconds(a.t) + startOffset;
+    const tb = toSeconds(b.t) + startOffset;
+    if (a.ease === 'hold') {
+      pts.push({ t: tb, v: a.value });
+      pts.push({ t: tb, v: b.value });
+      continue;
+    }
+    if (a.ease === 'linear') {
+      pts.push({ t: tb, v: b.value });
+      continue;
+    }
+    for (let k = 1; k <= EASE_STEPS; k++) {
+      const p = k / EASE_STEPS;
+      const eased = applyEase(p, a.ease, a.bezier);
+      pts.push({ t: ta + (tb - ta) * p, v: a.value + (b.value - a.value) * eased });
+    }
+  }
+
+  // Nested if(): before the first point hold v0, then piecewise-linear.
+  let expr = pts[pts.length - 1]!.v.toFixed(4);
+  for (let i = pts.length - 1; i > 0; i--) {
+    const p0 = pts[i - 1]!;
+    const p1 = pts[i]!;
+    const span = p1.t - p0.t;
+    const seg =
+      span <= 1e-9
+        ? p1.v.toFixed(4)
+        : `${p0.v.toFixed(4)}+${(p1.v - p0.v).toFixed(4)}*(t-${p0.t.toFixed(4)})/${span.toFixed(4)}`;
+    expr = `if(lt(t\,${p1.t.toFixed(4)})\,${seg}\,${expr})`;
+  }
+  return `if(lt(t\,${pts[0]!.t.toFixed(4)})\,${pts[0]!.v.toFixed(4)}\,${expr})`;
+}
+
+/**
+ * Position offset contributed by a clip's `transform` effect. Returns static
+ * numbers for the frame server and, when `asExpr` is set, ffmpeg expressions
+ * for export so animated position moves per frame.
+ */
+function transformOffset(
+  doc: SangamDocument,
+  clip: Clip,
+  tInClip: number,
+  asExpr = false,
+): { x: string; y: string } {
+  let x = '0';
+  let y = '0';
+  for (const fxId of clip.fx) {
+    const effect = doc.effects[fxId];
+    if (!effect || effect.type !== 'transform') continue;
+    const anims = animationsForEffect(doc.animations, effect.id);
+    for (const axis of ['x', 'y'] as const) {
+      const anim = anims.find((a) => a.param === axis);
+      const value =
+        anim && asExpr
+          ? keyframeExpr(anim.keyframes, toSeconds(clip.start))
+          : anim
+            ? evaluateKeyframes(anim.keyframes, tInClip).toFixed(4)
+            : typeof effect.params[axis] === 'number'
+              ? (effect.params[axis] as number).toFixed(4)
+              : '0';
+      if (axis === 'x') x = value;
+      else y = value;
+    }
+  }
+  return { x, y };
 }
 
 /** Scale to FIT inside w x h preserving aspect (letterbox happens via centered overlay). */
@@ -561,7 +648,9 @@ export class FfmpegRenderer implements Renderer {
         const mask = clip.crop ? roundedMaskSteps(clip.crop) : [];
         const maskTail = mask.length > 0 ? `,${mask.join(',')}` : '';
         filters.push(`[${k}:v]${clipSteps(clip).join(',')},${fitFilter(seqW, seqH, flags)}${maskTail}[s${k}]`);
-        filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2:y=(H-h)/2[o${k}]`);
+        // transform x/y ride on the compositing overlay, not the clip chain.
+        const off = transformOffset(doc, clip, toSeconds(req.at) - toSeconds(clip.start));
+        filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2+(${off.x}):y=(H-h)/2+(${off.y})[o${k}]`);
         cur = `o${k}`;
       }
 
@@ -883,8 +972,9 @@ export class FfmpegRenderer implements Renderer {
               filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);
               const start = sec(clip.start);
               const end = sec(add(clip.start, clip.dur));
+              const off = transformOffset(doc, clip, toSeconds(clip.dur) / 2, true);
               filters.push(
-                `[${cur}][v${i}]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=pass:` +
+                `[${cur}][v${i}]overlay=x='(W-w)/2+(${off.x})':y='(H-h)/2+(${off.y})':eof_action=pass:` +
                   `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
               );
               cur = `b${i}`;

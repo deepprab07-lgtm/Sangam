@@ -570,6 +570,70 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(lr - lg).toBeGreaterThan(80); // strongly red again
   }, 60_000);
 
+  it('transform scales, offsets and fades a layer', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_tr'] = {
+      id: 'fx_tr', type: 'transform',
+      params: { scale: 50, x: 80, y: 0, rotation: 0, opacity: 100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_tr'];
+
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    // Scaled to 50% and pushed +80px right: red sits right of centre...
+    expect(px(raw, 320, 160 + 80, 90)[0]).toBeGreaterThan(180);
+    // ...and the left half is the black base again.
+    expect(Math.max(...px(raw, 320, 20, 90))).toBeLessThanOrEqual(24);
+  }, 60_000);
+
+  it('transform opacity blends the layer toward what is below it', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_tr'] = { id: 'fx_tr', type: 'transform', params: { opacity: 50 } };
+    doc.clips['c_1']!.fx = ['fx_tr'];
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    const [r] = px(raw, 320, 160, 90);
+    // Half-opacity red over the black base lands mid-way, not full red.
+    expect(r).toBeGreaterThan(70);
+    expect(r).toBeLessThan(190);
+  }, 60_000);
+
+  it('animates transform position over the clip', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_tr'] = {
+      id: 'fx_tr', type: 'transform',
+      params: { scale: 40, x: 0, y: 0, rotation: 0, opacity: 100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_tr'];
+    doc.animations = {
+      anim_x: {
+        id: 'anim_x', effect: 'fx_tr', param: 'x',
+        keyframes: [
+          { t: rt(0, 1), value: -90, ease: 'linear' },
+          { t: rt(4, 1), value: 90, ease: 'linear' },
+        ],
+      },
+    };
+    // Early: the block is left of centre. Late: right of centre.
+    const early = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 10), width: 320 })).png);
+    expect(px(early, 320, 160 - 85, 90)[0]).toBeGreaterThan(180);
+    expect(Math.max(...px(early, 320, 160 + 85, 90))).toBeLessThanOrEqual(24);
+
+    const late = await pngToRaw((await renderer.renderFrame(doc, { at: rt(39, 10), width: 320 })).png);
+    expect(px(late, 320, 160 + 85, 90)[0]).toBeGreaterThan(180);
+    expect(Math.max(...px(late, 320, 160 - 85, 90))).toBeLessThanOrEqual(24);
+  }, 90_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({
@@ -803,6 +867,44 @@ describe('FfmpegRenderer.exportSequence', () => {
       const result = await renderer.exportSequence(doc, { outputPath: join(outDir, 'baked.mp4') });
       expect(result.warnings?.join(' ')).toContain('color.vignette.amount');
       expect(result.warnings?.join(' ')).toContain('baked');
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('animates transform position through export (overlay expression)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_tr'] = {
+      id: 'fx_tr', type: 'transform',
+      params: { scale: 40, x: 0, y: 0, rotation: 0, opacity: 100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_tr'];
+    doc.animations = {
+      anim_x: {
+        id: 'anim_x', effect: 'fx_tr', param: 'x',
+        keyframes: [
+          { t: rt(0, 1), value: -90, ease: 'linear' },
+          { t: rt(4, 1), value: 90, ease: 'linear' },
+        ],
+      },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-motion-'));
+    try {
+      const outputPath = join(outDir, 'motion.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath });
+      // Position rides an overlay expression, so nothing is baked.
+      expect(result.warnings ?? []).toHaveLength(0);
+
+      const head = await pngToRaw(await extractFrame(outputPath, 0.1));
+      expect(px(head, 320, 160 - 85, 90)[0]).toBeGreaterThan(150);
+      const tail = await pngToRaw(await extractFrame(outputPath, 3.8));
+      expect(px(tail, 320, 160 + 85, 90)[0]).toBeGreaterThan(150);
+      // ...and the block really moved: the left edge is empty at the end.
+      expect(Math.max(...px(tail, 320, 160 - 85, 90))).toBeLessThanOrEqual(40);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

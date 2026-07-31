@@ -217,6 +217,8 @@ export function effectFilters(effect: Effect): string[] {
       return vignetteFilters(effect);
     case 'key.ultra':
       return ultraKeyFilters(effect);
+    case 'transform':
+      return transformFilters(effect);
     default:
       return [];
   }
@@ -264,6 +266,15 @@ const ANIMATABLE: Record<string, Record<string, AnimatableParam>> = {
   ),
 };
 
+/**
+ * Params animated OUTSIDE the clip's filter chain, so animatedEffectPlan must
+ * not report them as baked: transform x/y ride the compositing overlay, whose
+ * x/y options are expressions of time (see keyframeExpr in ffmpeg.ts).
+ */
+const EXTERNALLY_DRIVEN: Record<string, readonly string[]> = {
+  transform: ['x', 'y'],
+};
+
 /** True when this effect param can be driven by sendcmd during export. */
 export function isExportAnimatable(effectType: string, param: string): boolean {
   return ANIMATABLE[effectType]?.[param] !== undefined;
@@ -300,8 +311,9 @@ export function animatedEffectPlan(
   valueAt0: (param: string) => number,
 ): AnimatedEffectPlan {
   const table = ANIMATABLE[effect.type];
+  const external = EXTERNALLY_DRIVEN[effect.type] ?? [];
   const driven = animatedParams.filter((p) => table?.[p] !== undefined);
-  const baked = animatedParams.filter((p) => table?.[p] === undefined);
+  const baked = animatedParams.filter((p) => table?.[p] === undefined && !external.includes(p));
   if (driven.length === 0) return { filters: effectFilters(effect), commands: [], baked };
 
   // Static build for everything that is not animated, minus the slots we are
@@ -329,4 +341,43 @@ export function animatedEffectPlan(
     }
   }
   return { filters, commands, baked };
+}
+
+/**
+ * transform — the AE-style animation core (Doc 01 §4.10): scale, rotation
+ * and opacity live in the clip's own filter chain; POSITION is deliberately
+ * not here, because it is applied by the compositing overlay (see
+ * transformOffset in ffmpeg.ts) where x/y can be expressions of time.
+ *
+ * Params (all optional, neutral defaults): scale (percent, 100 = none),
+ * rotation (degrees, clockwise), opacity (percent, 100 = opaque),
+ * x / y (output pixels from centre — read by the overlay, not here).
+ */
+function transformFilters(effect: Effect): string[] {
+  const steps: string[] = [];
+  const scale = clamp(numOr(effect.params, 'scale', 100), 1, 1000);
+  const rotation = numOr(effect.params, 'rotation', 0);
+  const opacity = clamp(numOr(effect.params, 'opacity', 100), 0, 100);
+
+  if (scale !== 100) {
+    const f = scale / 100;
+    // Even dimensions keep yuv420p encoders happy downstream.
+    steps.push(`scale=w=trunc(iw*${f.toFixed(6)}/2)*2:h=trunc(ih*${f.toFixed(6)}/2)*2`);
+  }
+  if (rotation !== 0) {
+    // c=none keeps the corners transparent instead of filling them black,
+    // so a rotated layer composites cleanly over what is below it.
+    const radians = (rotation * Math.PI) / 180;
+    steps.push('format=yuva444p', `rotate=${radians.toFixed(6)}:c=none:ow=rotw(${radians.toFixed(6)}):oh=roth(${radians.toFixed(6)})`);
+  }
+  if (opacity !== 100) {
+    steps.push('format=yuva444p', `colorchannelmixer=aa=${(opacity / 100).toFixed(4)}`);
+  }
+  return steps;
+}
+
+/** Like num() but with an explicit neutral default for absent params. */
+function numOr(params: Effect['params'], key: string, fallback: number): number {
+  const v = params[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
