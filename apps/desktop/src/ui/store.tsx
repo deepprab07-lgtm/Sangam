@@ -89,6 +89,38 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  // Watch for changes made by OTHER clients of the engine host — Claude
+  // Desktop over MCP, scripts, a second window. seq bumps mean the document
+  // changed (refresh the summary); visionSeq bumps mean someone rendered a
+  // frame (surface the "Claude is viewing this frame" chip).
+  const lastSeq = useRef<number | null>(null);
+  const lastVisionSeq = useRef<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const s = await invoke('poll_state', {});
+        if (cancelled) return;
+        if (lastSeq.current !== null && s.seq !== lastSeq.current) {
+          void refresh();
+        }
+        if (lastVisionSeq.current !== null && s.visionSeq !== lastVisionSeq.current) {
+          window.dispatchEvent(new CustomEvent('sangam:claude-viewed-frame', { detail: { external: true } }));
+        }
+        lastSeq.current = s.seq;
+        lastVisionSeq.current = s.visionSeq;
+      } catch {
+        // Host briefly unreachable (restart) — keep polling quietly.
+      }
+    };
+    const interval = window.setInterval(() => void tick(), 2000);
+    void tick();
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [refresh]);
+
   const value = useMemo<ProjectApi>(
     () => ({
       summary,

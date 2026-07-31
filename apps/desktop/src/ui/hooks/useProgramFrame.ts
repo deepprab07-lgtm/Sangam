@@ -59,7 +59,12 @@ export function useProgramFrame(options: {
     busyRef.current = true;
     setLoading(true);
     try {
-      const res = await invoke('get_frame', { at: wish.at, width: wish.width, quality: wish.quality });
+      const res = await invoke('get_frame', {
+        at: wish.at,
+        width: wish.width,
+        quality: wish.quality,
+        source: 'ui',
+      });
       if (aliveRef.current) {
         setFrame({
           src: `data:image/png;base64,${res.pngBase64}`,

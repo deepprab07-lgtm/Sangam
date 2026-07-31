@@ -36,7 +36,25 @@ import type { CommandError, CommandMap, CommandName, CommandResponse } from '../
 /** Mutable host state: one active project session at a time. */
 export interface HostState {
   session: ProjectSession | null;
+  /** Bumped on every successful document mutation, by any client. */
+  seq?: number;
+  /** Bumped on every frame/contact-sheet render, by any client. */
+  visionSeq?: number;
 }
+
+/** Commands whose success means the document (or active project) changed. */
+const MUTATING_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
+  'create_project',
+  'open_project',
+  'import_media',
+  'apply_edits',
+  'add_captions',
+  'set_caption_style',
+  'undo',
+  'restore_snapshot',
+]);
+
+const VISION_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>(['get_frame', 'get_contact_sheet']);
 
 export type CommandHandlers = {
   [C in CommandName]: (args: CommandMap[C]['args']) => Promise<CommandResponse<C>>;
@@ -152,7 +170,16 @@ async function aiWorkerAvailable(): Promise<boolean> {
 }
 
 export function createHandlers(state: HostState): CommandHandlers {
-  return {
+  state.seq ??= 0;
+  state.visionSeq ??= 0;
+  const base: CommandHandlers = {
+    poll_state: guarded(async (_args: Args<'poll_state'>) =>
+      Promise.resolve({
+        seq: state.seq ?? 0,
+        visionSeq: state.visionSeq ?? 0,
+        project: state.session?.directory ?? null,
+      }),
+    ),
     create_project: guarded(async (args: Args<'create_project'>) => {
       requirePositiveInt(args.width, 'width');
       requirePositiveInt(args.height, 'height');
@@ -454,6 +481,33 @@ export function createHandlers(state: HostState): CommandHandlers {
       return { base64: bytes.toString('base64'), mimeType: mimeForPath(target) };
     }),
   };
+
+  // Bump liveness counters around the base handlers so ANY client's activity
+  // (UI, built-in Claude panel, or Claude Desktop over MCP) is observable via
+  // poll_state. Errors (thrown or enveloped) do not bump seq.
+  const wrapped = { ...base };
+  for (const name of Object.keys(base) as CommandName[]) {
+    if (!MUTATING_COMMANDS.has(name) && !VISION_COMMANDS.has(name)) continue;
+    const inner = base[name] as (a: unknown) => Promise<unknown>;
+    (wrapped as Record<string, (a: unknown) => Promise<unknown>>)[name] = async (a: unknown) => {
+      const result = await inner(a);
+      const failed =
+        typeof result === 'object' &&
+        result !== null &&
+        ('error' in result || (result as { ok?: boolean }).ok === false);
+      if (!failed) {
+        if (MUTATING_COMMANDS.has(name)) {
+          state.seq = (state.seq ?? 0) + 1;
+        } else if ((a as { source?: string } | null)?.source !== 'ui') {
+          // The app's own viewer identifies as source:'ui'; everything else
+          // (MCP clients, the Claude panel) counts as agent vision.
+          state.visionSeq = (state.visionSeq ?? 0) + 1;
+        }
+      }
+      return result;
+    };
+  }
+  return wrapped;
 }
 
 function isCommandName(handlers: CommandHandlers, cmd: string): cmd is CommandName {

@@ -125,7 +125,7 @@ export function CaptionsWorkspace() {
     }
     let cancelled = false;
     setFrameLoading(true);
-    void invoke('get_frame', { at: firstLineMid, quality: 'full' })
+    void invoke('get_frame', { at: firstLineMid, quality: 'full', source: 'ui' })
       .then((res) => {
         if (!cancelled) {
           setFrame({ dataUrl: `data:image/png;base64,${res.pngBase64}`, atSeconds: res.atSeconds });

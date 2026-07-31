@@ -24,6 +24,14 @@ export interface DevServerOptions {
   port?: number;
   /** Project directory to auto-open at boot. */
   projectDir?: string;
+  /**
+   * Share an existing host state + handler map instead of creating our own —
+   * used by the Electron shell so its IPC bridge and this HTTP server drive
+   * ONE live session (Claude Desktop connects to the same timeline the
+   * window shows). Provide both together.
+   */
+  state?: HostState;
+  handlers?: CommandHandlers;
 }
 
 export interface DevServerHandle {
@@ -96,8 +104,8 @@ async function handleRequest(
 }
 
 export async function startDevServer(options: DevServerOptions = {}): Promise<DevServerHandle> {
-  const state: HostState = { session: null };
-  if (options.projectDir !== undefined) {
+  const state: HostState = options.state ?? { session: null };
+  if (options.projectDir !== undefined && state.session === null) {
     try {
       state.session = await ProjectSession.open(options.projectDir);
       console.error(`sangam-host: opened project at ${resolve(options.projectDir)}`);
@@ -109,7 +117,7 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
     }
   }
 
-  const handlers = createHandlers(state);
+  const handlers = options.handlers ?? createHandlers(state);
   const server = createServer((req, res) => {
     handleRequest(handlers, req, res).catch((err: unknown) => {
       // Late failure (e.g. client hung up mid-body): answer if we still can.

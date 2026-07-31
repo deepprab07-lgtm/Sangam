@@ -63,11 +63,18 @@ export interface CommandMap {
     };
   };
   get_frame: {
-    args: { at: WireTime; width?: number; quality?: 'draft' | 'full'; includeCaptions?: boolean };
+    args: {
+      at: WireTime;
+      width?: number;
+      quality?: 'draft' | 'full';
+      includeCaptions?: boolean;
+      /** 'ui' = the app's own viewer (does not count as agent vision). */
+      source?: 'ui' | 'agent';
+    };
     result: { pngBase64: string; widthPx: number; heightPx: number; atSeconds: number };
   };
   get_contact_sheet: {
-    args: { count?: number; columns?: number; tileWidth?: number };
+    args: { count?: number; columns?: number; tileWidth?: number; source?: 'ui' | 'agent' };
     result: { pngBase64: string; widthPx: number; heightPx: number };
   };
   transcribe: {
@@ -130,6 +137,17 @@ export interface CommandMap {
   check_health: {
     args: Record<string, never>;
     result: { ffmpeg: string; node: string; project: string | null; aiWorker: boolean };
+  };
+  /**
+   * Cheap liveness poll for the UI: `seq` bumps on every document mutation
+   * (from ANY client — the UI, the Claude panel, or Claude Desktop over MCP),
+   * `visionSeq` bumps whenever a frame/contact-sheet is rendered for a client,
+   * so the UI can refresh and show the "Claude is viewing this frame" chip
+   * for edits it did not make itself.
+   */
+  poll_state: {
+    args: Record<string, never>;
+    result: { seq: number; visionSeq: number; project: string | null };
   };
   /** Serve a project-relative file (media previews) as base64 — dev-host only helper. */
   read_preview_file: {

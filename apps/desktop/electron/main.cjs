@@ -90,6 +90,21 @@ async function main() {
     }
   });
 
+  // Also serve the SAME handler map over local HTTP so Claude Desktop (MCP
+  // live mode via SANGAM_CONNECT_URL) can drive this running app while the
+  // user watches. Loopback only; disable with SANGAM_NO_HTTP=1.
+  if (process.env.SANGAM_NO_HTTP !== '1') {
+    try {
+      const devServerUrl = pathToFileURL(path.join(__dirname, '..', 'src', 'host', 'dev-server.ts')).href;
+      const { startDevServer } = await import(devServerUrl);
+      const port = Number(process.env.PORT || 5175);
+      const handle = await startDevServer({ port, state, handlers });
+      console.error(`sangam: command API for MCP clients on http://127.0.0.1:${handle.port}/api/command`);
+    } catch (err) {
+      console.error(`sangam: could not start the local command API (MCP live mode unavailable): ${(err && err.message) || String(err)}`);
+    }
+  }
+
   const win = new BrowserWindow({
     width: 1600,
     height: 950,

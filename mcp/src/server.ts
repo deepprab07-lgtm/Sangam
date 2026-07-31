@@ -761,10 +761,20 @@ async function openFromEnv(): Promise<void> {
 }
 
 export async function main(): Promise<void> {
+  // Live-connect mode: forward every tool to a running Sangam app so Claude
+  // Desktop and the user share one timeline. Standalone mode otherwise.
+  const connectUrl = process.env['SANGAM_CONNECT_URL'];
+  if (connectUrl) {
+    const { createLiveProxyServer } = await import('./live-proxy.js');
+    const proxy = createLiveProxyServer(connectUrl);
+    await proxy.connect(new StdioServerTransport());
+    console.error(`sangam-mcp: LIVE mode — forwarding to the Sangam app at ${connectUrl}`);
+    return;
+  }
   await openFromEnv();
   const server = createServer();
   await server.connect(new StdioServerTransport());
-  console.error('sangam-mcp: server ready on stdio');
+  console.error('sangam-mcp: server ready on stdio (standalone mode)');
 }
 
 void main().catch((err: unknown) => {

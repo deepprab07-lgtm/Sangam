@@ -1,0 +1,280 @@
+/**
+ * Live-connect mode: instead of owning its own project session, the MCP
+ * server forwards every tool call to a RUNNING Sangam app's command API
+ * (the HTTP host on 127.0.0.1:5175 by default). Claude Desktop and the
+ * app then share one live document — Claude's edits appear on the user's
+ * timeline within a poll tick, and the app shows the red "Claude is
+ * viewing this frame" chip when Claude renders frames.
+ *
+ * Enable by setting SANGAM_CONNECT_URL (e.g. http://127.0.0.1:5175) in the
+ * MCP server's environment. Without it, the standalone server (server.ts)
+ * owns its own session as before.
+ */
+
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { timeInput } from './time-input.js';
+
+type Envelope = { error: { code: string; message: string; issues?: unknown } };
+
+function isEnvelope(v: unknown): v is Envelope {
+  return typeof v === 'object' && v !== null && 'error' in v;
+}
+
+function text(value: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] };
+}
+
+function errorText(value: unknown): CallToolResult {
+  return { ...text(value), isError: true };
+}
+
+const captionWord = z.object({
+  text: z.string(),
+  start: timeInput,
+  dur: timeInput,
+  line: z.number().int().min(0).optional(),
+});
+
+export function createLiveProxyServer(connectUrl: string): McpServer {
+  const base = connectUrl.replace(/\/$/, '');
+
+  async function call(cmd: string, args: unknown): Promise<CallToolResult> {
+    let payload: unknown;
+    try {
+      const res = await fetch(`${base}/api/command`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cmd, args }),
+      });
+      payload = await res.json();
+    } catch {
+      return errorText(
+        `Sangam app is not reachable at ${base}. Start it first ` +
+          `(pnpm -C apps/desktop dev:host -- --project <dir>, plus pnpm -C apps/desktop dev for the UI), ` +
+          `or remove SANGAM_CONNECT_URL from the MCP config to run the standalone editor engine instead.`,
+      );
+    }
+    if (isEnvelope(payload)) return errorText(payload);
+    return text(payload);
+  }
+
+  /** Frame-shaped results become MCP image content so Claude can SEE them. */
+  async function callImage(cmd: string, args: unknown, caption: string): Promise<CallToolResult> {
+    const result = await call(cmd, args);
+    if (result.isError) return result;
+    const first = result.content[0];
+    if (first?.type !== 'text') return result;
+    const parsed = JSON.parse(first.text) as { pngBase64?: string; widthPx?: number; heightPx?: number };
+    if (!parsed.pngBase64) return result;
+    return {
+      content: [
+        { type: 'image', data: parsed.pngBase64, mimeType: 'image/png' },
+        { type: 'text', text: `${caption} — ${parsed.widthPx}x${parsed.heightPx}px` },
+      ],
+    };
+  }
+
+  const server = new McpServer(
+    { name: 'sangam', version: '0.0.1' },
+    {
+      instructions:
+        'LIVE MODE: you are connected to the running Sangam app — you and the user share one ' +
+        'timeline, and your edits appear in their UI within ~2 seconds. The user can see which ' +
+        'frames you look at. Typical loop: get_project_summary → apply_edits → LOOK ' +
+        '(get_frame/get_contact_sheet) → render_preview/start_export. Times are seconds or exact ' +
+        '{num,den} rationals. Prefer contact sheets for surveys, draft-quality frames while iterating.',
+    },
+  );
+
+  server.registerTool(
+    'get_project_summary',
+    {
+      description:
+        'Compact summary of the open project: settings, duration, tracks with clips, caption tracks. ' +
+        'Read this before editing.',
+      inputSchema: {},
+    },
+    () => call('get_summary', {}),
+  );
+
+  server.registerTool(
+    'list_media',
+    { description: 'List imported media with ids, kinds, durations.', inputSchema: {} },
+    () => call('list_media', {}),
+  );
+
+  server.registerTool(
+    'import_media',
+    {
+      description: 'Probe a media file and add it to the project (copies into media/ by default).',
+      inputSchema: {
+        path: z.string().describe('Path to the media file on the machine running the Sangam app.'),
+        copy: z.boolean().optional().describe('Copy into the project media/ dir (default true).'),
+      },
+    },
+    (args) => call('import_media', args),
+  );
+
+  server.registerTool(
+    'apply_edits',
+    {
+      description:
+        'Apply a transactional batch of edit ops (add_track, add_clip, move_clip, trim_clip, ' +
+        'split_clip, delete_clip, set_clip_props, add_effect, caption ops). Stable IDs only, never ' +
+        'indexes; times as seconds or {num,den}. Auto-snapshots first; on failure returns ' +
+        'machine-readable issues and applies NOTHING.',
+      inputSchema: {
+        ops: z.array(z.record(z.string(), z.unknown())).min(1).describe('Edit op objects with an "op" field.'),
+        description: z.string().optional().describe('Human-readable description for history/undo.'),
+        batchId: z.string().optional().describe('Idempotency key for safe retries.'),
+      },
+    },
+    (args) => call('apply_edits', args),
+  );
+
+  server.registerTool(
+    'transcribe',
+    {
+      description:
+        'Transcribe a media item to word-timestamped Hinglish/English words (runs the local ' +
+        'ai-worker). Feed the words to add_captions with remapFromMedia set to the same media id.',
+      inputSchema: {
+        mediaId: z.string(),
+        backend: z.string().optional().describe('auto | mock | faster_whisper (default auto).'),
+        langMode: z.string().optional().describe('hinglish | hi | en (default hinglish).'),
+      },
+    },
+    (args) => call('transcribe', args),
+  );
+
+  server.registerTool(
+    'add_captions',
+    {
+      description:
+        'Create a styled caption track from word-timestamped words. IMPORTANT: transcribe output ' +
+        'carries SOURCE-media times — pass remapFromMedia with that media id so words are remapped ' +
+        'through the timeline cuts (words in removed material are dropped).',
+      inputSchema: {
+        words: z.array(captionWord).min(1),
+        style: z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal']).optional(),
+        lang: z.string().optional().describe('Default hi-Latn.'),
+        verticalPosition: z.number().min(0).max(1).optional(),
+        remapFromMedia: z.string().optional(),
+      },
+    },
+    (args) => call('add_captions', args),
+  );
+
+  server.registerTool(
+    'set_caption_style',
+    {
+      description: 'Restyle an existing caption track.',
+      inputSchema: {
+        captionTrackId: z.string(),
+        style: z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal']),
+      },
+    },
+    (args) => call('set_caption_style', args),
+  );
+
+  server.registerTool(
+    'get_frame',
+    {
+      description:
+        'THE vision tool: render the timeline at a time and LOOK at it. The user sees a "Claude is ' +
+        'viewing this frame" chip. Use draft quality + small width while iterating.',
+      inputSchema: {
+        at: timeInput.describe('Time in seconds or {num,den}.'),
+        width: z.number().int().positive().optional().describe('Default 960.'),
+        quality: z.enum(['draft', 'full']).optional(),
+        includeCaptions: z.boolean().optional(),
+      },
+    },
+    async (args) => callImage('get_frame', args, `frame at ${JSON.stringify(args.at)}`),
+  );
+
+  server.registerTool(
+    'get_contact_sheet',
+    {
+      description: 'Tile frames sampled across the sequence into one image — review a whole edit cheaply.',
+      inputSchema: {
+        count: z.number().int().min(1).max(16).optional().describe('Default 9.'),
+        columns: z.number().int().min(1).max(4).optional().describe('Default 3.'),
+        tileWidth: z.number().int().positive().optional(),
+      },
+    },
+    async (args) => callImage('get_contact_sheet', args, 'contact sheet'),
+  );
+
+  server.registerTool(
+    'render_preview',
+    {
+      description: 'Render a small mp4 preview of a time range into exports/.',
+      inputSchema: {
+        start: timeInput,
+        end: timeInput,
+        width: z.number().int().positive().optional(),
+      },
+    },
+    (args) => call('render_preview', args),
+  );
+
+  server.registerTool(
+    'start_export',
+    {
+      description:
+        'Queue a full H.264+AAC export (with optional SRT sidecar). Returns a job id — poll get_job_status.',
+      inputSchema: {
+        fileName: z.string().optional(),
+        crf: z.number().int().min(1).max(51).optional(),
+        writeSrt: z.boolean().optional(),
+        burnCaptions: z.boolean().optional(),
+        overwrite: z.boolean().optional(),
+      },
+    },
+    (args) => call('start_export', args),
+  );
+
+  server.registerTool(
+    'get_job_status',
+    { description: 'Progress of an export/transcription job.', inputSchema: { jobId: z.string() } },
+    (args) => call('get_job_status', args),
+  );
+
+  server.registerTool(
+    'snapshot_project',
+    { description: 'Take a named snapshot of the project state.', inputSchema: { label: z.string() } },
+    (args) => call('snapshot_project', args),
+  );
+
+  server.registerTool(
+    'restore_snapshot',
+    { description: 'Restore a snapshot by id (itself undoable).', inputSchema: { snapshotId: z.string() } },
+    (args) => call('restore_snapshot', args),
+  );
+
+  server.registerTool(
+    'undo',
+    { description: 'Undo the last change to the shared timeline.', inputSchema: {} },
+    () => call('undo', {}),
+  );
+
+  server.registerTool(
+    'get_history',
+    { description: 'Recent edit history entries.', inputSchema: {} },
+    () => call('get_history', {}),
+  );
+
+  server.registerTool(
+    'check_health',
+    {
+      description: 'Health of the connected Sangam app: ffmpeg/node versions, open project, ai-worker.',
+      inputSchema: {},
+    },
+    () => call('check_health', {}),
+  );
+
+  return server;
+}

@@ -14,27 +14,57 @@ pnpm -C mcp build   # tsc -> dist/
 pnpm -C mcp test    # spawns the server over stdio and runs a full edit+export loop
 ```
 
+## Two modes
+
+**Live mode (recommended) — Claude Desktop drives the running app.** Set
+`SANGAM_CONNECT_URL` and every tool call is forwarded to the Sangam app's
+command API, so Claude Desktop and the app share **one live timeline**:
+Claude's edits appear in the UI within ~2 seconds, and the app shows the red
+"Claude is viewing this frame" chip whenever Claude renders a frame. Start the
+app first (`pnpm -C apps/desktop dev:host -- --project <dir>` plus
+`pnpm -C apps/desktop dev`, or the Electron shell — both serve the command API
+on `http://127.0.0.1:5175`).
+
+**Standalone mode.** Without `SANGAM_CONNECT_URL`, the MCP server owns its own
+engine session — headless editing with no app running. `SANGAM_PROJECT_DIR`
+auto-opens a project on launch.
+
 ## Claude Desktop configuration
 
-Add to `claude_desktop_config.json` (`mcpServers` section). The optional
-`SANGAM_PROJECT_DIR` auto-opens a project on launch:
+Add to `claude_desktop_config.json` (`mcpServers` section) — on Windows the
+file lives at `%APPDATA%\Claude\claude_desktop_config.json`.
+
+Live mode (app running, shared timeline):
 
 ```json
 {
   "mcpServers": {
     "sangam": {
       "command": "node",
-      "args": ["/home/user/Sangam/mcp/bin/sangam-mcp.js"],
-      "env": {
-        "SANGAM_PROJECT_DIR": "/home/user/Videos/my-short"
-      }
+      "args": ["C:\\Users\\YOU\\Sangam\\mcp\\bin\\sangam-mcp.js"],
+      "env": { "SANGAM_CONNECT_URL": "http://127.0.0.1:5175" }
     }
   }
 }
 ```
 
-Alternatively package `mcpb/manifest.json` with the `mcpb` CLI for one-click
-install (the manifest exposes the project directory as user config).
+Standalone mode (no app running; headless engine):
+
+```json
+{
+  "mcpServers": {
+    "sangam": {
+      "command": "node",
+      "args": ["C:\\Users\\YOU\\Sangam\\mcp\\bin\\sangam-mcp.js"],
+      "env": { "SANGAM_PROJECT_DIR": "C:\\Users\\YOU\\Videos\\my-short" }
+    }
+  }
+}
+```
+
+(On macOS/Linux use forward-slash paths.) Restart Claude Desktop after editing
+the config. Alternatively package `mcpb/manifest.json` with the `mcpb` CLI for
+one-click install (the manifest exposes the project directory as user config).
 
 ## Notes for tool callers
 
