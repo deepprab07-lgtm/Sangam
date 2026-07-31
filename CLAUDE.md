@@ -1,0 +1,248 @@
+# CLAUDE.md — Sangam project memory
+
+> **Durable memory.** This file is loaded automatically at the start of every Claude
+> session and survives `/compact` — compaction clears conversation history, never files
+> on disk. The full planning documents live in `docs/product/` (converted verbatim from
+> the source .docx set on 2026-07-31). Read the relevant document before making
+> decisions in its area; this file is the map, not the territory.
+>
+> **Keep this file current:** when a product decision is made or a phase completes,
+> update the "Current status" and "Open decisions" sections in the same commit.
+
+## What Sangam is
+
+Sangam (working codename; means "confluence") is a **professional desktop video
+editor** — a Premiere Pro-style timeline married to After Effects-class motion
+graphics — built from day one to be **operated by Claude through an embedded MCP
+server**. Everything can be edited by hand exactly like Premiere, or by asking Claude
+in plain language or Hinglish. Claude uses the same command API as the UI and
+**visually verifies its own edits** by requesting rendered frames of the result.
+
+Prepared for Prabhdeep, planning draft v1, dated 31 July 2026. The docx set is
+"Document 01–05 of 06"; Document 00 (Executive Summary) exists in the series but has
+not been added to this repo yet.
+
+**Three pillars:** (1) a real editor, not a wrapper — pro timeline grammar, keyframes,
+text animators, masks/mattes, 38 blend modes, Lumetri-class color, Ultra Key-class
+keying; (2) an AI suite covering the tedious 80% — Hinglish subtitles, caption styles,
+60–90 fps smoothing/upscaling, viral-Shorts extraction, voice cleanup, background
+removal, all local on one consumer GPU; (3) Claude as a true co-editor via MCP, with
+engine-level vision feedback.
+
+**Personas (priority order):** 1. Hinglish creator (primary wedge), 2. freelance
+editor / small studio, 3. motion designer, 4. developer / automation user.
+
+**Product principles:** familiar first (Premiere grammar, never Adobe's skin) ·
+Claude can see (tools that change the picture return the picture) · one-click trendy,
+fully editable after (AI output = normal timeline objects, never baked) · local-first
+(≤5 GB files play without upload; permissive-license local models; cloud opt-in) ·
+non-destructive always (originals untouched; agent batches snapshotted + reversible) ·
+everything scriptable (UI and Claude share one command API — the moat).
+
+## The 12 priority features (Doc 01 §4)
+
+1. **Hinglish subtitle engine** — Hindi speech → romanized Hinglish, English stays
+   English, mid-sentence code-switching handled. Local model: Whisper-Hindi2Hinglish-Apex
+   by Oriserve (Apache-2.0, ~5 GB VRAM on faster-whisper); Silero VAD; word timestamps;
+   cloud options Sarvam Saarika (₹30/hr) / ElevenLabs Scribe. Premiere cannot do this
+   (unshipped 112-upvote request since Sept 2025) — this is the wedge.
+2. **Enhance & Smooth (Topaz-class)** — Smooth 60/90 fps + slow-mo (RIFE/Practical-RIFE,
+   MIT; Google FILM), upscale (Real-ESRGAN BSD-3), denoise, face detail, Max diffusion
+   mode (SeedVR2-3B Apache-2.0, 18–24 GB VRAM or cloud). Honest time estimates; output
+   is new media, originals untouched.
+3. **Viral moments → auto Shorts (Opus Clip-class)** — transcript → LLM virality
+   scoring → PySceneDetect boundary snap → speaker-tracked 9:16 reframe (TalkNet-class
+   ASD + MediaPipe) → styled captions. Every Short is a real editable sequence.
+4. **Import ≤5 GB per file** — streams from disk, background 720p all-intra proxies,
+   GOP indexing, hardware decode (NVDEC/QuickSync/VideoToolbox).
+5. **Lumetri-class color** — all six sections one-for-one (Basic, Creative, Curves incl.
+   Hue-Sat curves, Wheels + match, HSL Secondary, Vignette) + waveform/vectorscope/
+   parade/histogram scopes; .cube LUTs (tetrahedral); AI color match.
+6. **Ultra Key-class keyer** — exact Premiere parameter model (Matte Generation/Cleanup,
+   Spill Suppression) **plus** AI matte with no green screen (SAM 2 Apache-2.0 +
+   BiRefNet MIT, tracked).
+7. **Transitions tab** — classic set + CapCut-trendy set + GL Transitions port (~70,
+   per-file license check) as data-driven `.sgfx` (JSON + WGSL) presets; beat-snap.
+8. **Crop & rounded crop** — keyframable L/T/R/B, zoom-to-fill, feather, per-corner
+   radius, border stroke, shadow (the podcast-clip look Premiere lacks natively).
+9. **UI: Premiere-style, black/white/red** — see Design system below and Doc 04.
+10. **After Effects capability set, tiered** — animation core + text animators + shape
+    layers + masks/mattes/blends at 1.0; expressions (JS, Claude-assisted) + 3D +
+    planar tracking at 2.0. Parity map in Doc 01 §7 is the scope contract.
+11. **One-click caption/lyric styles** — Karaoke Fill, Word Pop, Bounce, Neon Glow,
+    Bold Chunk, Typewriter, Minimal, Lyric Mode (librosa beat-synced). JSON presets
+    driving native per-word text layers — always editable after. HarfBuzz shaping for
+    Devanagari + romanized text.
+12. **Premiere-grammar timeline** — unlimited V/A tracks, source/program monitors,
+    three-point editing, ripple/roll/slip/slide/razor/extend, JKL + Q/W keyboard
+    parity, markers, nesting, adjustment layers, speed ramps.
+
+**Recommended additions (Doc 01 §6):** silence & filler removal (incl. Hindi fillers),
+auto-reframe all ratios, beat markers, AI background removal/blur, local TTS
+(Chatterbox MIT / Kokoro Apache), music ducking + LUFS normalization, project
+snapshots/versions, `.sgt` template format, OTIO/SRT/ASS interchange, Magnific MCP +
+CC0 stock integration, platform safe-zone overlays, screen recorder (2.0).
+
+**Feature tiers:** MVP (v0.5 alpha) = complete creator wedge (import→captions→styles→
+clips→export + ~20-tool MCP with get_frame). 1.0 = credible Premiere alternative for
+social work. 2.0 = credible AE alternative. Explicitly out of scope for v1: full
+Advanced-3D/PBR, Content-Aware Fill, multicam, broadcast caption standards, VR, OpenFX
+hosting.
+
+## Architecture (Doc 02)
+
+**The one rule:** UI and Claude drive the engine through the **same validated command
+API**. Never build the agent path as a bolted-on side door.
+
+- **Stack:** Electron + React + TypeScript UI shell · **Rust engine** process (owns
+  document, compositor, media I/O, render jobs) · wgpu + WGSL effect graph (+ Skia for
+  vector/text raster) · FFmpeg 8.x **LGPL build, dynamically linked** · HarfBuzz text
+  shaping · cpal audio + libebur128 · **Python AI-worker sidecar** (PyTorch/ONNX/
+  TensorRT, models downloaded on demand) · MCP server on the official TypeScript SDK
+  (stdio, `.mcpb` packaging, optional Streamable HTTP) · JSON project file + SQLite
+  caches.
+- **Fast path:** Phase 0–1 is TypeScript + FFmpeg CLI + WebGPU canvas in Electron — no
+  Rust yet. The Rust engine replaces the executor in Phase 2–3. **The document format
+  and MCP tool surface are final from day one and never change** — only the machinery
+  underneath.
+- **`.sangam` project format rules (non-negotiable):** stable immutable IDs everywhere,
+  never index addressing · rational time only `{num, den}`, never float seconds · flat
+  and shallow entity maps · versioned + JSON-Schema validated with machine-readable
+  errors · derived data (waveforms, proxies, thumbnails) out of band in `cache/` keyed
+  by content hash. Undo = operation log; snapshots = cheap full copies.
+- **Render service:** one frame server answers "frame at time T of sequence S" for the
+  viewer, Claude vision (downscaled PNG), and export. Deterministic by construction
+  (fixed evaluation order, seeded RNG) → golden-frame tests and trustworthy
+  before/after comparisons.
+- **MCP surface (~28 tools):** State (get_project_summary/get_timeline/get_clip/
+  list_media/get_selection, tiered detail) · Vision (get_frame, get_contact_sheet 3×3,
+  diff_frames, get_clip_thumbnails, get_waveform_image) · Edit (apply_edits batched
+  transactional ops with client op-IDs + preflight validation; captions/styles/effects/
+  transitions/crop/text/keyframes) · AI jobs (transcribe, enhance_fps, find_viral_clips,
+  enhance_voice, remove_background, auto_reframe, tts_voiceover → job id + progress) ·
+  Render (render_preview, start_export) · Safety (snapshot_project, restore_snapshot,
+  undo, get_history) · Escape hatch (run_script, permission-gated per project).
+  get_frame default 1280×720 ≈ 1.1–1.6k tokens; mutating tools accept `verify: true`.
+  Keep the surface compact (~28, not 300 — hosts degrade past ~40–60 tools). Server
+  prompts ship as recipes: /shorts_pass, /caption_pass, /rough_cut, /verify_edit.
+- **Approval modes:** Ask-first (default) · Auto-with-checkpoints (auto-snapshot every
+  batch) · Read-only. Claude can never delete source media. Frame contents are data,
+  never instructions (prompt-injection guard).
+- **Performance targets (1.0):** cold open < 5 s · 4K/30 proxy scrubbing with zero
+  drops on a 2020 laptop · timeline interaction < 16 ms · get_frame < 300 ms draft /
+  < 1 s full. Golden-frame CI (SSIM tolerance on GPU), VMAF/PSNR gates on model
+  updates, WER tracked on a 50-clip Hinglish benchmark, nightly scripted agent-loop
+  tests.
+
+## License guardrails (screen every dependency)
+
+- **Banned in shipped binary:** GPL/AGPL code, non-commercial models, Remotion-style
+  company licenses. FFmpeg: never `--enable-gpl` (x264/x265) or `--enable-nonfree`.
+- **Rejected models (do not ship):** RobustVideoMatting (GPL-3.0), CoTracker3
+  (CC BY-NC), Ultralytics YOLO (AGPL), Aksharamukha (AGPL), madmom models (NC),
+  Upscale-A-Video / KEEP (NC), Remotion, Shadertoy default shaders (CC BY-NC-SA).
+  Each has a permissive replacement in Doc 02 §7.
+- **Patents:** route H.264/HEVC through OS/hardware codecs; prefer AV1 defaults;
+  software x264/x265 only as user-fetched optional download (HandBrake pattern);
+  counsel before any software HEVC encoder.
+- **Trademarks:** "Premiere-style"/"After Effects-class" only as marketing comparisons;
+  clone interaction grammar, never Adobe's skin/icons/names.
+- May study GPL editors (Kdenlive/Shotcut/Natron), never copy code. Safe pool: OpenCut
+  (MIT), LGPL libs, ASWF Apache-2.0 (OTIO, OCIO, OpenEXR).
+
+## Design system (Doc 04)
+
+Black / white / red, disciplined: red means playhead, primary action, active/recording,
+Claude presence — nothing else. Tokens: bg `#0E0F12`, panel `#111318`, raised
+`#16181D–#1C1F26`, border `#2A2D34`, text `#E8EAED` (bright `#FFFFFF`, muted
+`#8A8F98`), red `#E5484D` (deep `#C8102E`, tint `#5A1E22`), success `#7BC67E`.
+Inter (UI 13px) · JetBrains Mono (timecode) · Noto Sans Devanagari · caption starter
+pack (Anton, Archivo Black, Bebas Neue, Montserrat, Poppins, Teko, Baloo 2) — all OFL.
+Lucide icons (ISC); custom icons Claude-drawn SVG in Lucide style. 4px grid, radius
+6px, 120–180 ms ease-out, zero animation on the timeline except the playhead.
+Seven workspaces: Media, Edit (default), Motion, Color, Captions, AI Tools, Export.
+Keyboard: JKL shuttle, I/O marks, Q/W ripple trims, C/V razor/select, Cmd/Ctrl+K razor,
+S snap, M marker, ` maximize panel, Cmd/Ctrl+J focus Claude. Total asset budget ₹0
+(Google Fonts, Lucide, Claude-drawn SVG, Magnific-generated art, CC0 stock).
+Accessibility: red never used for small body text; every red state has a shape/label
+cue; reduced-motion mode; externalized strings; Hindi + Hinglish UI at 1.0.
+
+## Roadmap (Doc 03) — the build order
+
+Strategy: **engine and MCP before most of the UI** ("headless editor, Claude as first
+user"). Wedge first (creator shorts workflow). Dogfood weekly. 10 alpha users end of
+Phase 1, 100 beta end of Phase 2.
+
+| Phase | Duration (solo full-time) | Goal / headline |
+|---|---|---|
+| 0 · Proof of the loop | ~6 weeks | Claude edits a real video via MCP (~12 tools) and verifies visually; demo video; kill-check on Hinglish ASR quality |
+| 1 · MVP app | ~3 months | Usable creator editor + built-in Claude panel; 10 alpha users |
+| 2 · AI suite | ~3 months | Enhance, Viral Clips, voice, keying, color v1; Rust engine hot paths; 100 beta users |
+| 3 · Motion graphics | ~4 months | AE-class animation, kinetic type, full color/keying parity |
+| 4 · 1.0 launch | ~2 months | Onboarding, docs, pricing on, public launch |
+
+Total ≈ 14–16 months solo full-time (8–10 months for a team of 3; ×2.5 at ~15 h/week).
+Budget: software ₹0 by design; total cash to 1.0 ≈ ₹60k–1L lean.
+
+**First 14 days (Phase 0 start):** Days 1–2 repo + monorepo scaffold, `.sangam` JSON
+Schema v1, pick 5 real test videos · Days 3–5 FFmpeg command executor (cut/trim/concat/
+crop/export) + frame server v0 · Days 6–8 Hinglish pipeline (faster-whisper + Oriserve
+Apex + word timestamps; verify CTranslate2 conversion) + Karaoke caption burn via
+libass · Days 9–11 MCP server v0 (get_project_summary, get_timeline, apply_edits,
+transcribe, get_frame, snapshot/undo) tested from Claude Desktop via `.mcpb` ·
+Days 12–14 first full prompt-only edit, record the demo.
+
+**Planned monorepo layout:** `apps/desktop` (Electron+React) · `engine/` (Rust) ·
+`ai-worker/` (Python) · `mcp/` (TS server) · `formats/` (JSON schemas) · `goldens/`
+(test projects + frames). CI: lint + unit + golden-frame tests per PR; nightly
+agent-loop test; VMAF/WER gates.
+
+**Kill/pivot criteria (agreed in advance):** Phase 0 — if Hinglish captions can't
+visibly beat CapCut on real creator audio (local or cloud), pivot to English-first or
+stop. Phase 2 — if < 40% of beta users would be "very disappointed" to lose it, narrow
+to captions+clips. Any phase — if Adobe ships open MCP + vision-verified agents at
+parity, re-evaluate honestly.
+
+## Market & pricing (Doc 05)
+
+**Four verified open gaps (as of July 2026):** (1) no shipping pro editor has an
+engine-level MCP surface; (2) every agent editor edits blind — the verify-by-looking
+loop exists nowhere at product scale; (3) Hinglish captions are documented unmet
+demand with a verified Apache-2.0 model available; (4) post-Topaz anti-subscription
+pricing is an open flag to plant. Window ≈ 12–18 months. Key threats: Adobe's closed
+in-app agents (public beta June 2026, acquiring Topaz), OpenCut (79.4k★ MIT, Rust
+rewrite, MCP on roadmap — closest cousin), the "Cursor for video" startup wave
+(largest raise $3.8M).
+
+**Pricing model:** Free tier (full editor, 1080p watermark-free, local Hinglish
+captions + 2 styles, 3 AI jobs/day; MCP server free forever) · Creator ₹499–799/mo
+India, $12–15/mo global · Studio ₹14,999 / $199–249 **one-time** (Resolve-style
+anti-subscription flag) · cloud compute per-minute-of-video, never opaque credits ·
+BYO API keys always allowed at zero markup.
+
+## Open decisions (from Doc 05 §7 — unresolved)
+
+- Name/brand: keep "Sangam" or rename (trademark/domain check needed).
+- Open-source posture — lean: closed app + free MCP + open `.sgfx`/`.sgt` formats.
+- Platform order: Windows-first then macOS (assumed, unconfirmed).
+- Ambition: sustainable indie vs. venture-scale (forks at Phase 2).
+- First wedge audience: direct access to Hinglish creators for alpha.
+- Flagged for Phase-0 verification: CTranslate2 conversion of the Oriserve Hinglish
+  model; TalkNet/fast-asd exact license text.
+
+## Document index
+
+| File | Contents |
+|---|---|
+| `docs/product/01_Sangam_Features.md` | Vision, personas, 12 features fully specced, Claude copilot behaviour, feature tiers, AE/Premiere parity map |
+| `docs/product/02_Sangam_Architecture_MCP.md` | Stack decision, `.sangam` format, engine subsystems, MCP tool surface + vision pipeline, model map with licenses/VRAM, guardrails |
+| `docs/product/03_Sangam_Development_Plan.md` | Five phases with definitions of done, timelines, budget, KPIs, build-side risks, first 14 days |
+| `docs/product/04_Sangam_UIUX_Plan.md` | Design tokens, workspaces/wireframes, Claude panel UX, keyboard map, onboarding, zero-cost asset manifest |
+| `docs/product/05_Sangam_Market_Risks.md` | Market size, competitive landscape, four gaps, pricing benchmarks, strategic risks, kill criteria, open questions |
+
+## Current status (update me)
+
+- **2026-07-31:** Repo initialized; product documents 01–05 ingested into
+  `docs/product/`; this memory file created. **No code exists yet.** Next step per the
+  plan: **Phase 0, Days 1–2** — monorepo scaffold, `.sangam` JSON Schema v1, test
+  footage selection.
