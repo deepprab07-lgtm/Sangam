@@ -51,6 +51,9 @@ const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 const AI_WORKER_SRC =
   process.env['SANGAM_AI_WORKER'] ?? fileURLToPath(new URL('../../../../ai-worker/src', import.meta.url));
 
+/** "python3" on POSIX, "python" on Windows; SANGAM_PYTHON overrides both. */
+const PYTHON = process.env['SANGAM_PYTHON'] ?? (process.platform === 'win32' ? 'python' : 'python3');
+
 /** Thrown inside handlers to reach the wire with a specific error code. */
 class HostError extends Error {
   readonly code: string;
@@ -138,7 +141,7 @@ async function commandFirstLine(command: string, args: string[]): Promise<string
 /** True when `import sangam_ai.transcribe` succeeds under the ai-worker PYTHONPATH. */
 async function aiWorkerAvailable(): Promise<boolean> {
   try {
-    await execFileAsync('python3', ['-c', 'import sangam_ai.transcribe'], {
+    await execFileAsync(PYTHON, ['-c', 'import sangam_ai.transcribe'], {
       env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
       maxBuffer: 1024 * 1024,
     });

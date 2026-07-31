@@ -32,7 +32,7 @@ import { commandFirstLine } from './ffmpeg.js';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from './ops-schema.js';
 import { ProjectSession } from './project-session.js';
 import { timeInput, toRational, type TimeInput } from './time-input.js';
-import { AI_WORKER_SRC, aiWorkerAvailable } from './transcribe.js';
+import { AI_WORKER_SRC, PYTHON, aiWorkerAvailable } from './transcribe.js';
 
 let session: ProjectSession | null = null;
 
@@ -727,7 +727,7 @@ export function createServer(): McpServer {
       const [ffmpeg, ffprobe, python, aiWorker] = await Promise.all([
         commandFirstLine('ffmpeg', ['-version']),
         commandFirstLine('ffprobe', ['-version']),
-        commandFirstLine('python3', ['--version']),
+        commandFirstLine(PYTHON, ['--version']),
         aiWorkerAvailable(),
       ]);
       return jsonResult({

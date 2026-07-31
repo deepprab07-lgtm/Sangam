@@ -19,6 +19,12 @@ const execFileAsync = promisify(execFile);
 export const AI_WORKER_SRC =
   process.env['SANGAM_AI_WORKER'] ?? fileURLToPath(new URL('../../ai-worker/src', import.meta.url));
 
+/**
+ * Python launcher: "python3" on POSIX, "python" on Windows (where python3 is
+ * not a real executable). SANGAM_PYTHON overrides both (e.g. a venv path).
+ */
+export const PYTHON = process.env['SANGAM_PYTHON'] ?? (process.platform === 'win32' ? 'python' : 'python3');
+
 export interface TranscribedWord {
   text: string;
   /** Seconds, millisecond precision (feed straight back into add_captions). */
@@ -52,7 +58,7 @@ export type TranscribeOutcome = TranscribeSuccess | TranscribeFailure;
 
 const INSTALL_HINT =
   `Install the Python ai-worker so that PYTHONPATH=${AI_WORKER_SRC} ` +
-  `python3 -m sangam_ai.transcribe --input FILE --backend auto --lang hinglish --format json ` +
+  `${PYTHON} -m sangam_ai.transcribe --input FILE --backend auto --lang hinglish --format json ` +
   `emits word-timestamped JSON. Phase 0 plan: faster-whisper + the Oriserve ` +
   `Whisper-Hindi2Hinglish-Apex model (Apache-2.0) + Silero VAD.`;
 
@@ -135,7 +141,7 @@ export async function runTranscribe(
   let stdout: string;
   try {
     const result = await execFileAsync(
-      'python3',
+      PYTHON,
       [
         '-m',
         'sangam_ai.transcribe',
@@ -209,7 +215,7 @@ export async function runTranscribe(
 /** True when `import sangam_ai.transcribe` succeeds under the worker PYTHONPATH. */
 export async function aiWorkerAvailable(): Promise<{ available: boolean; detail?: string }> {
   try {
-    await execFileAsync('python3', ['-c', 'import sangam_ai.transcribe'], {
+    await execFileAsync(PYTHON, ['-c', 'import sangam_ai.transcribe'], {
       env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
       maxBuffer: 1024 * 1024,
     });
