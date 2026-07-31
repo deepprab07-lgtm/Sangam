@@ -8,9 +8,11 @@
 
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -33,7 +35,7 @@ import { useProject } from '../store.tsx';
 import { useMediaList } from '../hooks/useMediaList.ts';
 import { useEditorKeys } from '../hooks/useEditorKeys.ts';
 import { KEYBOARD_SHORTCUTS_ENABLED } from '../keyboardShortcuts.ts';
-import { snapClipStart, type SnapContext } from '../hooks/snapping.ts';
+import { snapClipStart, snapPoint, type SnapContext } from '../hooks/snapping.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { ClipChip } from '../components/ClipChip.tsx';
@@ -135,6 +137,9 @@ export function Timeline() {
   const [issue, setIssue] = useState<string | null>(null);
   const [trackUi, setTrackUi] = useState<Record<string, { locked: boolean; muted: boolean }>>({});
   const [selectedTransitionId, setSelectedTransitionId] = useState<string | null>(null);
+  /** Media being dragged out of the bin (broadcast on 'sangam:media-drag'). */
+  const dragMediaRef = useRef<{ mediaId: string; kind: string; name: string; durationSeconds: number } | null>(null);
+  const [mediaDrop, setMediaDrop] = useState<{ trackId: string; start: number; dur: number } | null>(null);
 
   const fps = parseFps(summary?.settings.fps);
   const frameSec = 1 / fps;
@@ -282,6 +287,78 @@ export function Timeline() {
     },
     [summary, playhead, zoom],
   );
+
+  /* ---------- bin → timeline drop ---------- */
+
+  useEffect(() => {
+    const onMediaDrag = (e: Event): void => {
+      dragMediaRef.current = (e as CustomEvent).detail;
+      if (dragMediaRef.current === null) setMediaDrop(null);
+    };
+    window.addEventListener('sangam:media-drag', onMediaDrag);
+    return () => window.removeEventListener('sangam:media-drag', onMediaDrag);
+  }, []);
+
+  /** Audio media wants an audio lane; video and stills want a video lane. */
+  const laneKindFor = (mediaKind: string): 'video' | 'audio' => (mediaKind === 'audio' ? 'audio' : 'video');
+
+  const dropStartAt = useCallback(
+    (clientX: number): number => {
+      const raw = timeAtClientX(clientX);
+      if (!snap) return round3(raw);
+      const res = snapPoint(raw, snapCtxFor(''));
+      return round3(res.time);
+    },
+    [timeAtClientX, snap, snapCtxFor],
+  );
+
+  const laneDragOver = (track: SummaryTrack) => (e: ReactDragEvent<HTMLDivElement>): void => {
+    const payload = dragMediaRef.current;
+    if (payload === null || track.kind !== laneKindFor(payload.kind)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    setMediaDrop({ trackId: track.id, start: dropStartAt(e.clientX), dur: payload.durationSeconds });
+  };
+
+  const laneDrop = (track: SummaryTrack) => (e: ReactDragEvent<HTMLDivElement>): void => {
+    const raw = e.dataTransfer.getData('application/x-sangam-media');
+    setMediaDrop(null);
+    if (raw === '') return;
+    e.preventDefault();
+    const payload = JSON.parse(raw) as { mediaId: string; kind: string; name: string };
+    if (track.kind !== laneKindFor(payload.kind)) return;
+    const start = dropStartAt(e.clientX);
+    void applyOps(
+      [{ op: 'add_clip', track: track.id, media: payload.mediaId, start }],
+      `drop ${payload.name} at ${start}s`,
+    );
+  };
+
+  /** Empty timeline: a drop creates the matching track first, then the clip. */
+  const emptyDrop = async (e: ReactDragEvent<HTMLDivElement>): Promise<void> => {
+    const raw = e.dataTransfer.getData('application/x-sangam-media');
+    setMediaDrop(null);
+    if (raw === '') return;
+    e.preventDefault();
+    const payload = JSON.parse(raw) as { mediaId: string; kind: string; name: string };
+    const kind = laneKindFor(payload.kind);
+    try {
+      // IDs are minted engine-side, so track-then-clip is two batches.
+      const created = await mutate(() => invoke('apply_edits', { ops: [{ op: 'add_track', kind }], description: `add ${kind} track` }));
+      if (!created.ok) {
+        setIssue(describeIssues(created.issues));
+        return;
+      }
+      const trackId = created.results?.[0]?.created[0];
+      if (trackId === undefined) {
+        setIssue('add_track reported no new track id');
+        return;
+      }
+      await applyOps([{ op: 'add_clip', track: trackId, media: payload.mediaId, start: 0 }], `drop ${payload.name}`);
+    } catch (err) {
+      setIssue(describeError(err));
+    }
+  };
 
   /* ---------- interactions ---------- */
 
@@ -566,7 +643,17 @@ export function Timeline() {
             <span>No project open.</span>
           </div>
         ) : !hasRows ? (
-          <div className="empty-state">
+          <div
+            className={`empty-state ${mediaDrop !== null ? 'drag-over' : ''}`}
+            onDragOver={(e) => {
+              if (dragMediaRef.current === null) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              setMediaDrop({ trackId: '', start: 0, dur: dragMediaRef.current.durationSeconds });
+            }}
+            onDragLeave={() => setMediaDrop(null)}
+            onDrop={(e) => void emptyDrop(e)}
+          >
             <span>Drag a clip here — or ask Claude to build a rough cut.</span>
             <span className="muted">Select media in the bin and press “Add to timeline at playhead”.</span>
           </div>
@@ -635,13 +722,24 @@ export function Timeline() {
                   onToggleLock={() => toggleTrackUi(track.id, 'locked')}
                   onToggleMute={() => toggleTrackUi(track.id, 'muted')}
                 />
-                <div className="tl-lane">
+                <div
+                  className="tl-lane"
+                  onDragOver={laneDragOver(track)}
+                  onDragLeave={() => setMediaDrop((d) => (d?.trackId === track.id ? null : d))}
+                  onDrop={laneDrop(track)}
+                >
                   {track.clips.map((clip) => renderClip(track, clip))}
                   {(summary?.transitions ?? []).filter((tr) => tr.track === track.id).map(renderTransition)}
                   {drag !== null && drag.trackId === track.id && drag.moved && (
                     <div
                       className="tl-ghost"
                       style={{ left: drag.ghostStart * zoom, width: Math.max(4, drag.ghostDur * zoom) }}
+                    />
+                  )}
+                  {mediaDrop !== null && mediaDrop.trackId === track.id && (
+                    <div
+                      className="tl-ghost"
+                      style={{ left: mediaDrop.start * zoom, width: Math.max(4, mediaDrop.dur * zoom) }}
                     />
                   )}
                 </div>

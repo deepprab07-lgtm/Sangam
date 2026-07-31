@@ -1,10 +1,12 @@
 /**
- * Project bin: media list + path import + "add at playhead" (Doc 04 §3.1).
- * Import takes a server-side path for now (drag-drop lands later); items show
- * a colored kind badge until real thumbnails arrive.
+ * Project bin: media list + drag-drop / path import + "add at playhead"
+ * (Doc 04 §3.1). Dropped files stream to the host's /api/upload-media route
+ * (browsers never expose a drop's filesystem path); in Electron the preload
+ * exposes the real path and the plain import_media command is used instead.
+ * Bin items are draggable onto the timeline (application/x-sangam-media).
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type DragEvent } from 'react';
 import { AudioLines, Film, Image as ImageIcon, Import, ListPlus, Loader2 } from 'lucide-react';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
@@ -66,6 +68,51 @@ export function MediaBin() {
     } catch (err) {
       setStatus(describeError(err));
       setProxyingMediaId(null);
+    }
+  };
+
+  const [dragOver, setDragOver] = useState(false);
+
+  /**
+   * Import one dropped File. Electron's preload exposes the real path on the
+   * File object — use the normal command. In the browser, stream the bytes to
+   * the dev host's upload route (fetch streams Blobs without buffering).
+   */
+  const importDroppedFile = async (file: File): Promise<void> => {
+    const electronPath = (file as File & { path?: string }).path;
+    if (typeof electronPath === 'string' && electronPath.length > 0) {
+      const res = await mutate(() => invoke('import_media', { path: electronPath }));
+      setStatus(`Imported ${file.name} (${res.kind}, ${res.durationSeconds.toFixed(1)}s)`);
+      return;
+    }
+    const res = await fetch(`/api/upload-media?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      body: file,
+    });
+    const payload = (await res.json()) as
+      | { mediaId: string; kind: string; durationSeconds: number }
+      | { error: { message: string } };
+    if ('error' in payload) throw new Error(payload.error.message);
+    await refresh();
+    setStatus(`Imported ${file.name} (${payload.kind}, ${payload.durationSeconds.toFixed(1)}s)`);
+  };
+
+  const onDrop = async (e: DragEvent): Promise<void> => {
+    e.preventDefault();
+    setDragOver(false);
+    if (summary === null || busy) return;
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length === 0) return;
+    setBusy(true);
+    try {
+      for (const file of files) {
+        setStatus(`Importing ${file.name}…`);
+        await importDroppedFile(file);
+      }
+    } catch (err) {
+      setStatus(describeError(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -148,14 +195,30 @@ export function MediaBin() {
           Import
         </button>
       </div>
-      <div className="bin-list">
+      <div
+        className={`bin-list ${dragOver ? 'drag-over' : ''}`}
+        aria-label="Media bin (drop files here to import)"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            setDragOver(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
+            setDragOver(false);
+          }
+        }}
+        onDrop={(e) => void onDrop(e)}
+      >
         {summary === null ? (
           <div className="empty-state">
             <span>No project open.</span>
           </div>
         ) : items.length === 0 ? (
           <div className="empty-state">
-            <span>Import a clip by its file path above — or ask Claude to pull footage in.</span>
+            <span>Drop video files here — or type a file path above, or ask Claude to pull footage in.</span>
           </div>
         ) : (
           items.map((item) => (
@@ -165,6 +228,18 @@ export function MediaBin() {
               role="button"
               tabIndex={0}
               aria-pressed={item.id === selectedId}
+              draggable
+              onDragStart={(e) => {
+                const payload = { mediaId: item.id, kind: item.kind, name: item.name, durationSeconds: item.durationSeconds };
+                e.dataTransfer.setData('application/x-sangam-media', JSON.stringify(payload));
+                e.dataTransfer.effectAllowed = 'copy';
+                setSelectedId(item.id);
+                // dataTransfer payloads are unreadable during dragover (spec),
+                // so the timeline learns what's in flight from this event and
+                // can draw a correctly sized ghost while hovering.
+                window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: payload }));
+              }}
+              onDragEnd={() => window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: null }))}
               onClick={() => setSelectedId(item.id === selectedId ? null : item.id)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') setSelectedId(item.id);

@@ -615,3 +615,15 @@
     transform: rotate(360deg);
   }
 }
+
+/* Drag-drop import affordances: dashed red target while a file or bin item
+   is over a valid drop zone (red = active per the design system). */
+.bin-list.drag-over,
+.empty-state.drag-over {
+  outline: 1px dashed var(--red);
+  outline-offset: -4px;
+  background: color-mix(in srgb, var(--red-tint) 30%, transparent);
+}
+.bin-item[draggable='true'] {
+  cursor: grab;
+}

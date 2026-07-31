@@ -5,6 +5,9 @@
  *   pnpm -C apps/desktop dev:host -- --project /path/to/project   # auto-open at boot
  *
  * POST /api/command {cmd, args} → JSON result or { error: {...} } envelope.
+ * POST /api/upload-media?name=<file> streams a dropped file to disk and runs
+ * the same import_media command the path box uses (dev-host helper, like
+ * read_preview_file — browsers cannot hand us a filesystem path on drop).
  * Binds 127.0.0.1 only (port via PORT env, default 5175). The vite dev server
  * proxies /api here; CORS headers cover direct cross-origin calls from the
  * vite origin too. Electron does NOT use this server — it bridges the same
@@ -12,12 +15,17 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { basename, resolve } from 'node:path';
+import { createWriteStream } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
+import { basename, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ProjectSession } from '@sangam/mcp/session';
+import { isCommandError } from '../shared/commands.ts';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
+/** Import cap per Doc 01 §4.4 — ≤5 GB per file. */
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024;
 
 export interface DevServerOptions {
   /** Port to bind on 127.0.0.1 (0 = ephemeral). Defaults to PORT env or 5175. */
@@ -70,8 +78,68 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * Stream an uploaded file into <project>/cache/uploads/ and import it through
+ * the normal import_media command (copy=true moves it into media/), so drops
+ * get identical validation, seq bumps and liveness as path imports. The
+ * staged upload is deleted afterwards either way.
+ */
+async function handleUpload(
+  handlers: CommandHandlers,
+  state: HostState,
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+): Promise<void> {
+  const session = state.session;
+  if (session === null) {
+    writeJson(res, 409, errorBody('no_project', 'no active project — open one before uploading media'));
+    return;
+  }
+  const rawName = url.searchParams.get('name') ?? '';
+  const name = basename(rawName);
+  if (name === '' || name !== rawName || name.includes('..')) {
+    writeJson(res, 400, errorBody('bad_request', `name must be a plain file name, got "${rawName}"`));
+    return;
+  }
+  const uploadsDir = join(session.cacheDir, 'uploads');
+  await mkdir(uploadsDir, { recursive: true });
+  // Unique staging path: import_media's own uniquifier handles the final
+  // media/ name; this only avoids two concurrent drops colliding in staging.
+  const staged = join(uploadsDir, `${Date.now().toString(36)}_${name}`);
+  try {
+    await new Promise<void>((resolveWrite, reject) => {
+      const out = createWriteStream(staged);
+      let total = 0;
+      req.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > MAX_UPLOAD_BYTES) {
+          req.destroy();
+          reject(new Error(`file exceeds the 5 GB import cap`));
+          return;
+        }
+        if (!out.write(chunk)) req.pause();
+      });
+      out.on('drain', () => req.resume());
+      req.on('end', () => out.end());
+      req.on('error', reject);
+      out.on('error', reject);
+      out.on('finish', () => resolveWrite());
+    });
+    // dispatchCommand never throws — a failed import comes back as an error
+    // envelope (e.g. ffprobe rejecting non-media bytes); surface it as 400.
+    const payload = await dispatchCommand(handlers, 'import_media', { path: staged, copy: true });
+    await rm(staged, { force: true }).catch(() => {});
+    writeJson(res, isCommandError(payload) ? 400 : 200, payload);
+  } catch (err) {
+    await rm(staged, { force: true }).catch(() => {});
+    writeJson(res, 400, errorBody('upload_failed', err instanceof Error ? err.message : String(err)));
+  }
+}
+
 async function handleRequest(
   handlers: CommandHandlers,
+  state: HostState,
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
@@ -81,8 +149,13 @@ async function handleRequest(
     res.end();
     return;
   }
+  const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+  if (req.method === 'POST' && url.pathname === '/api/upload-media') {
+    await handleUpload(handlers, state, req, res, url);
+    return;
+  }
   if (req.method !== 'POST' || req.url !== '/api/command') {
-    writeJson(res, 404, errorBody('not_found', 'POST /api/command is the only route'));
+    writeJson(res, 404, errorBody('not_found', 'POST /api/command and /api/upload-media are the only routes'));
     return;
   }
 
@@ -142,7 +215,7 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
 
   const handlers = options.handlers ?? createHandlers(state);
   const server = createServer((req, res) => {
-    handleRequest(handlers, req, res).catch((err: unknown) => {
+    handleRequest(handlers, state, req, res).catch((err: unknown) => {
       // Late failure (e.g. client hung up mid-body): answer if we still can.
       if (!res.headersSent) {
         writeJson(res, 500, errorBody('host_error', err instanceof Error ? err.message : String(err)));

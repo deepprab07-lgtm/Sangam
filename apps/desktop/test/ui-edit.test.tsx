@@ -268,3 +268,53 @@ describe('Timeline panel', () => {
     expect(appliedOps().filter((op) => op['op'] === 'delete_clip')).toHaveLength(0);
   });
 });
+
+describe('bin → timeline drop', () => {
+  const dragPayload = { mediaId: 'm2', kind: 'video', name: 'beach.mp4', durationSeconds: 6 };
+  const dt = (payload: unknown) => ({
+    getData: (type: string) => (type === 'application/x-sangam-media' ? JSON.stringify(payload) : ''),
+    dropEffect: 'none',
+    types: ['application/x-sangam-media'],
+  });
+  const videoLane = (): Element => document.querySelector('.tl-row.video .tl-lane')!;
+  /** fireEvent.drop drops clientX in jsdom — build a real MouseEvent instead. */
+  const fireDrop = (el: Element, type: string, payload: unknown, clientX: number): void => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX });
+    Object.defineProperty(event, 'dataTransfer', { value: dt(payload) });
+    fireEvent(el, event);
+  };
+
+  it('dropping a bin video onto a video lane adds a clip at the pointer time', async () => {
+    await renderTimeline();
+    window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: dragPayload }));
+    fireDrop(videoLane(), 'drop', dragPayload, HEADER_W + 2.0 * ZOOM);
+    await waitFor(() => {
+      const adds = appliedOps().filter((op) => op['op'] === 'add_clip');
+      expect(adds).toHaveLength(1);
+      expect(adds[0]).toMatchObject({ op: 'add_clip', track: 'trk_v1', media: 'm2', start: 2 });
+    });
+    window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: null }));
+  });
+
+  it('audio media is refused by a video lane', async () => {
+    await renderTimeline();
+    const audio = { mediaId: 'm3', kind: 'audio', name: 'song.mp3', durationSeconds: 30 };
+    window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: audio }));
+    fireDrop(videoLane(), 'drop', audio, HEADER_W + 1.0 * ZOOM);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(appliedOps().filter((op) => op['op'] === 'add_clip')).toHaveLength(0);
+    window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: null }));
+  });
+
+  it('dragging over a matching lane shows a duration-sized ghost', async () => {
+    await renderTimeline();
+    window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: dragPayload }));
+    fireDrop(videoLane(), 'dragover', dragPayload, HEADER_W + 1.0 * ZOOM);
+    await waitFor(() => {
+      const ghost = document.querySelector<HTMLElement>('.tl-row.video .tl-ghost');
+      expect(ghost).not.toBeNull();
+      expect(ghost!.style.width).toBe(`${6 * ZOOM}px`);
+    });
+    window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: null }));
+  });
+});

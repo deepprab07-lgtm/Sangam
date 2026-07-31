@@ -380,6 +380,28 @@ BYO API keys always allowed at zero markup.
     fps + interpolation warning, audio) + live estimated file size (pure
     crf-bpp heuristic, exportEstimate.ts); HDR shown but honestly disabled
     (SDR pipeline until the GPU compositor). 262 tests (202 TS + 60 Python).
+- **2026-07-31 (editor-feel wave, from Prabhdeep's testing): SHIPPED.**
+  - Continuous playback: the Viewer chains 6s render_preview chunks (double-
+    buffered prefetch, epoch-guarded, blob URLs revoked) until the sequence
+    end; timeline playhead follows via throttled timeupdate; autoplay veto →
+    muted retry; decode failure → honest stop+message. Note renderPreview
+    still renders the whole sequence per chunk (O(seq) — fix lands with the
+    Rust frame service).
+  - Drag-drop import: POST /api/upload-media streams dropped files (5 GB cap,
+    name-sanitized, staged in cache/uploads then routed through the real
+    import_media command; error envelopes → 400); MediaBin is a drop zone
+    (Electron path fast-path when File.path exists); bin items draggable.
+  - Bin→timeline drag: lanes accept application/x-sangam-media with kind
+    matching (audio→A, video/image→V), snapped drop time, duration-sized
+    ghost (payload broadcast on 'sangam:media-drag' since dataTransfer is
+    unreadable during dragover); empty timeline drop creates the track first.
+  - dev:all + host-connection banner + EBUSY fix (project dir moved out of
+    vite's watch root) also landed this session. Keyboard shortcuts currently
+    DISABLED via src/ui/keyboardShortcuts.ts kill switch (user request).
+  - 271 tests (211 TS + 60 Python). Verified in-container with Playwright:
+    real DragEvent file drop imports into the bin; chunk chaining unit-tested
+    (jsdom); H.264 preview plays in real Chrome/Electron (container Chromium
+    lacks the codec — expected).
 - Phase 2 remaining: Rust milestones 1-3 (decoder pool/frame service, wgpu
   compositing parity, swap behind the command API — dedicated sessions);
   background removal + real GPU model backends (run on the user's RTX machine);

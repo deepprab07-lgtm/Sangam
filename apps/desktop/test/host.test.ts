@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -315,4 +315,50 @@ describe('HTTP dev server', () => {
       await handle.close();
     }
   }, 30_000);
+
+  it('imports dropped files via POST /api/upload-media (and rejects bad names)', async () => {
+    // Share the suite's live session so list_media sees the upload's import.
+    const handle = await startDevServer({ port: 0, state, handlers });
+    try {
+      const before = (await call('list_media', {})).media.length;
+      const bytes = await readFile(sourceMp4);
+      const res = await fetch(
+        `http://127.0.0.1:${handle.port}/api/upload-media?name=${encodeURIComponent('dropped clip.mp4')}`,
+        { method: 'POST', body: new Uint8Array(bytes) },
+      );
+      expect(res.status).toBe(200);
+      const payload = (await res.json()) as { mediaId: string; kind: string; durationSeconds: number };
+      expect(payload.kind).toBe('video');
+      expect(payload.durationSeconds).toBeCloseTo(4, 0);
+
+      // Landed in the media list, copied under media/, staging cleaned up.
+      const media = (await call('list_media', {})).media;
+      expect(media.length).toBe(before + 1);
+      const added = media.find((m) => m.id === payload.mediaId)!;
+      expect(basename(added.path)).toContain('dropped clip');
+      const staged = await readdir(join(projectDir, 'cache', 'uploads')).catch(() => [] as string[]);
+      expect(staged).toHaveLength(0);
+
+      const traversal = await fetch(
+        `http://127.0.0.1:${handle.port}/api/upload-media?name=${encodeURIComponent('../evil.mp4')}`,
+        { method: 'POST', body: new Uint8Array([1, 2, 3]) },
+      );
+      expect(traversal.status).toBe(400);
+
+      const noName = await fetch(`http://127.0.0.1:${handle.port}/api/upload-media`, {
+        method: 'POST',
+        body: new Uint8Array([1, 2, 3]),
+      });
+      expect(noName.status).toBe(400);
+
+      // Garbage bytes reach import_media and fail its probe — reported, not 500.
+      const junk = await fetch(`http://127.0.0.1:${handle.port}/api/upload-media?name=junk.mp4`, {
+        method: 'POST',
+        body: new Uint8Array([9, 9, 9, 9]),
+      });
+      expect(junk.status).toBe(400);
+    } finally {
+      await handle.close();
+    }
+  }, 60_000);
 });
