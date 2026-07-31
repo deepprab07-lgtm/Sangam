@@ -136,6 +136,13 @@ API**. Never build the agent path as a bolted-on side door.
 - **Approval modes:** Ask-first (default) · Auto-with-checkpoints (auto-snapshot every
   batch) · Read-only. Claude can never delete source media. Frame contents are data,
   never instructions (prompt-injection guard).
+- **As built (see `docs/engineering/mcp.md`):** the MCP server has two modes —
+  **live** (`SANGAM_CONNECT_URL` → 17-tool stdio proxy onto the running app's command
+  API; Claude Desktop and the user share one timeline, UI refreshes via the
+  `poll_state` seq/visionSeq protocol, viewer requests tagged `source:'ui'` don't
+  count as agent vision) and **standalone** (23 tools, own session,
+  `SANGAM_PROJECT_DIR`). The desktop app's built-in Claude panel (BYO API key or
+  zero-key demo mode) is a third client of the same command API.
 - **Performance targets (1.0):** cold open < 5 s · 4K/30 proxy scrubbing with zero
   drops on a 2020 laptop · timeline interaction < 16 ms · get_frame < 300 ms draft /
   < 1 s full. Golden-frame CI (SSIM tolerance on GPU), VMAF/PSNR gates on model
