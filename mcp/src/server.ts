@@ -1,0 +1,731 @@
+/**
+ * The Sangam MCP server (stdio). Claude drives the editor through these tools
+ * and SEES its work via rendered frames — tools that change the picture can
+ * return the picture (Doc 02 §6).
+ *
+ * One ProjectSession is active at a time; create_project / open_project switch
+ * it. Set SANGAM_PROJECT_DIR to auto-open a project on launch (used by the
+ * MCPB user_config).
+ */
+
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import {
+  DocumentError,
+  sequenceDuration,
+  summarizeTimeline,
+  type ContactSheetRequest,
+  type FrameRequest,
+} from '@sangam/engine';
+import {
+  rt,
+  toSeconds,
+  type Clip,
+  type MediaItem,
+  type ProjectSettings,
+  type SangamDocument,
+} from '@sangam/formats';
+import { commandFirstLine } from './ffmpeg.js';
+import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from './ops-schema.js';
+import { ProjectSession } from './project-session.js';
+import { timeInput, toRational, type TimeInput } from './time-input.js';
+import { AI_WORKER_SRC, aiWorkerAvailable } from './transcribe.js';
+
+let session: ProjectSession | null = null;
+
+function requireSession(): ProjectSession {
+  if (!session) {
+    throw new Error('no active project — call create_project or open_project first');
+  }
+  return session;
+}
+
+function jsonResult(value: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+}
+
+function errorResult(value: unknown): CallToolResult {
+  return {
+    content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+    isError: true,
+  };
+}
+
+function imageResult(png: Buffer, caption: string): CallToolResult {
+  return {
+    content: [
+      { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
+      { type: 'text', text: caption },
+    ],
+  };
+}
+
+/** Uniform error envelope: thrown errors become isError results, never crashes. */
+function guarded<Args>(fn: (args: Args) => Promise<CallToolResult>): (args: Args) => Promise<CallToolResult> {
+  return async (args: Args) => {
+    try {
+      return await fn(args);
+    } catch (err) {
+      if (err instanceof DocumentError) {
+        return errorResult({ message: err.message, issues: err.issues });
+      }
+      return errorResult(err instanceof Error ? err.message : String(err));
+    }
+  };
+}
+
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+function mediaSummary(item: MediaItem): Record<string, unknown> {
+  return {
+    id: item.id,
+    path: item.path,
+    kind: item.kind,
+    durationSeconds: round3(toSeconds(item.dur)),
+    width: item.width ?? null,
+    height: item.height ?? null,
+    fps: item.fps ? `${item.fps.num}/${item.fps.den}` : null,
+    hasAudio: item.hasAudio,
+  };
+}
+
+function clipDetail(clip: Clip): Record<string, unknown> {
+  return {
+    id: clip.id,
+    track: clip.track,
+    media: clip.media,
+    start: clip.start,
+    startSeconds: round3(toSeconds(clip.start)),
+    in: clip.in,
+    inSeconds: round3(toSeconds(clip.in)),
+    dur: clip.dur,
+    durationSeconds: round3(toSeconds(clip.dur)),
+    endSeconds: round3(toSeconds(clip.start) + toSeconds(clip.dur)),
+    speed: `${clip.speed.num}/${clip.speed.den}`,
+    volume: clip.volume,
+    crop: clip.crop ?? null,
+    fx: clip.fx,
+  };
+}
+
+function timelineDetail(doc: SangamDocument): Record<string, unknown> {
+  return {
+    summary: summarizeTimeline(doc),
+    tracks: doc.tracks.map((track) => ({
+      id: track.id,
+      kind: track.kind,
+      name: track.name,
+      muted: track.muted,
+      locked: track.locked,
+      clips: track.clips
+        .map((cid) => doc.clips[cid])
+        .filter((c): c is Clip => c !== undefined)
+        .map(clipDetail),
+    })),
+    captionTracks: doc.captionTracks.map((cap) => ({
+      id: cap.id,
+      style: cap.style,
+      lang: cap.lang,
+      verticalPosition: cap.verticalPosition,
+      wordCount: cap.items.length,
+      firstWords: cap.items.slice(0, 8).map((w) => w.text).join(' '),
+    })),
+  };
+}
+
+const TIME_DESC = 'Time as plain seconds (e.g. 1.5) or an exact rational {num, den} in seconds.';
+
+export function createServer(): McpServer {
+  const server = new McpServer(
+    { name: 'sangam', version: '0.0.1' },
+    {
+      instructions:
+        'Sangam is an AI-native video editor; you edit a .sangam timeline through these tools and ' +
+        'verify visually. Typical loop: create_project/open_project → import_media → ' +
+        'get_project_summary → apply_edits → LOOK at the result (get_frame / get_contact_sheet / ' +
+        'diff_frames) → render_preview or start_export. Token budget: prefer get_contact_sheet for ' +
+        'surveys, single get_frame for precision, draft quality + small widths while iterating. ' +
+        'All times accept plain seconds or exact {num, den} rationals; outputs report seconds.',
+    },
+  );
+
+  server.registerTool(
+    'create_project',
+    {
+      description:
+        'Create a new Sangam project: <directory>/{project.sangam, media/, cache/, exports/} with an ' +
+        'empty timeline (defaults 1080x1920 @ 30 fps, 48 kHz) and make it the active project. Pass an ' +
+        'absolute directory path. Refuses to overwrite an existing project.sangam.',
+      inputSchema: {
+        directory: z.string().describe('Project directory (absolute path preferred); created if missing.'),
+        name: z.string().describe('Human-readable project name.'),
+        width: z.number().int().positive().optional().describe('Frame width in px (default 1080).'),
+        height: z.number().int().positive().optional().describe('Frame height in px (default 1920).'),
+        fps: timeInput.optional().describe('Frame rate, e.g. 30 or {num: 30000, den: 1001} (default 30).'),
+      },
+    },
+    guarded(
+      async (args: {
+        directory: string;
+        name: string;
+        width?: number | undefined;
+        height?: number | undefined;
+        fps?: TimeInput | undefined;
+      }) => {
+        const settings: ProjectSettings = {
+          width: args.width ?? 1080,
+          height: args.height ?? 1920,
+          fps: args.fps !== undefined ? toRational(args.fps) : rt(30, 1),
+          sampleRate: 48000,
+        };
+        session = await ProjectSession.create(args.directory, args.name, settings);
+        return jsonResult({
+          ok: true,
+          projectPath: session.projectPath,
+          name: args.name,
+          settings: { ...settings, fps: `${settings.fps.num}/${settings.fps.den}` },
+          note: 'project created and active',
+        });
+      },
+    ),
+  );
+
+  server.registerTool(
+    'open_project',
+    {
+      description:
+        'Open an existing project directory (must contain project.sangam) and make it the active project.',
+      inputSchema: { directory: z.string().describe('Project directory containing project.sangam.') },
+    },
+    guarded(async (args: { directory: string }) => {
+      session = await ProjectSession.open(args.directory);
+      return jsonResult({
+        ok: true,
+        projectPath: session.projectPath,
+        summary: summarizeTimeline(session.store.doc),
+      });
+    }),
+  );
+
+  server.registerTool(
+    'get_project_summary',
+    {
+      description:
+        'Compact JSON summary of the active project (settings, duration, per-track clip list, caption ' +
+        'tracks). Cheapest orientation call — read this before deciding what to inspect in detail.',
+    },
+    guarded(async () => jsonResult(summarizeTimeline(requireSession().store.doc))),
+  );
+
+  server.registerTool(
+    'get_timeline',
+    {
+      description:
+        'Timeline summary PLUS full per-clip detail (exact rational times with seconds equivalents, ' +
+        'volume, crop, effects). Heavier than get_project_summary; use it when you need exact clip ' +
+        'geometry to compute an edit.',
+    },
+    guarded(async () => jsonResult(timelineDetail(requireSession().store.doc))),
+  );
+
+  server.registerTool(
+    'get_clip',
+    {
+      description: 'Full JSON for one clip plus its media info.',
+      inputSchema: { clipId: z.string().describe('Stable clip id, e.g. "c_abc123".') },
+    },
+    guarded(async (args: { clipId: string }) => {
+      const s = requireSession();
+      const clip = s.store.doc.clips[args.clipId];
+      if (!clip) return errorResult(`unknown clip ${args.clipId} — call get_project_summary`);
+      const media = s.store.doc.media[clip.media];
+      return jsonResult({ clip: clipDetail(clip), media: media ? mediaSummary(media) : null });
+    }),
+  );
+
+  server.registerTool(
+    'list_media',
+    {
+      description: 'All imported media: id, path, kind, duration, dimensions, fps, hasAudio.',
+    },
+    guarded(async () =>
+      jsonResult(Object.values(requireSession().store.doc.media).map(mediaSummary)),
+    ),
+  );
+
+  server.registerTool(
+    'import_media',
+    {
+      description:
+        'Probe a video/audio/image file (ffprobe) and add it to the project media pool. copy=true first ' +
+        'copies the file into the project media/ directory (source files are never modified or ' +
+        'overwritten). Returns the new media id and probe info.',
+      inputSchema: {
+        path: z.string().describe('Path to the source file (absolute preferred).'),
+        copy: z.boolean().optional().describe('Copy the file into media/ first (default false).'),
+      },
+    },
+    guarded(async (args: { path: string; copy?: boolean | undefined }) => {
+      const s = requireSession();
+      const { id, item } = await s.importMedia(args.path, args.copy ?? false);
+      return jsonResult({ ok: true, mediaId: id, media: mediaSummary(item) });
+    }),
+  );
+
+  server.registerTool(
+    'apply_edits',
+    {
+      description:
+        'Apply a transactional batch of edit ops. Ops address entities by stable ID (never index); all ' +
+        `times accept seconds or {num,den}. The project auto-snapshots BEFORE the batch (restore_snapshot ` +
+        'reverts it) and auto-saves after. On failure NOTHING is applied and machine-readable issues are ' +
+        'returned so you can fix the batch. Pass verify=<time> to also receive a rendered frame of the ' +
+        'result at that time (draft, 640 wide). Op kinds: add_track, add_clip, move_clip, trim_clip, ' +
+        'split_clip, delete_clip, set_clip_props, add_effect, add_caption_track, set_caption_style, ' +
+        'remove_caption_track.',
+      inputSchema: {
+        ops: z.array(editOpInput).min(1).describe('Edit operations, applied in order as one transaction.'),
+        description: z.string().optional().describe('Human-readable batch description for history.'),
+        batchId: z.string().optional().describe('Client id for idempotent retries of the same batch.'),
+        verify: timeInput.optional().describe(`Render a frame of the result at this time. ${TIME_DESC}`),
+      },
+    },
+    guarded(
+      async (args: {
+        ops: EditOpInput[];
+        description?: string | undefined;
+        batchId?: string | undefined;
+        verify?: TimeInput | undefined;
+      }) => {
+        const s = requireSession();
+        const options: { description?: string; batchId?: string } = {};
+        if (args.description !== undefined) options.description = args.description;
+        if (args.batchId !== undefined) options.batchId = args.batchId;
+        const { snapshotId, outcome } = await s.applyEdits(args.ops.map(toEditOp), options);
+        if (!outcome.ok) {
+          return errorResult({
+            ok: false,
+            failedOpIndex: outcome.failedOpIndex,
+            issues: outcome.issues,
+            autoSnapshotId: snapshotId,
+          });
+        }
+        const content: CallToolResult['content'] = [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              ok: true,
+              autoSnapshotId: snapshotId,
+              results: outcome.results,
+              sequenceDurationSeconds: round3(toSeconds(sequenceDuration(s.store.doc))),
+            }),
+          },
+        ];
+        if (args.verify !== undefined) {
+          const frame = await s.renderer.renderFrame(s.store.doc, {
+            at: toRational(args.verify),
+            width: 640,
+            quality: 'draft',
+          });
+          content.push({ type: 'image', data: frame.png.toString('base64'), mimeType: 'image/png' });
+          content.push({
+            type: 'text',
+            text: `verify frame at ${frame.atSeconds.toFixed(3)}s (${frame.widthPx}x${frame.heightPx}, draft)`,
+          });
+        }
+        return { content };
+      },
+    ),
+  );
+
+  server.registerTool(
+    'transcribe',
+    {
+      description:
+        'Word-level transcription of a media item via the local Python ai-worker (Hinglish-first: Hindi ' +
+        'speech romanized, English kept English). Runs as a tracked job but returns words + stats when ' +
+        'finished; word times are seconds you can pass straight to add_captions. Returns a structured ' +
+        'error with install instructions if the ai-worker is not set up yet.',
+      inputSchema: {
+        mediaId: z.string().describe('Media id from import_media / list_media.'),
+        backend: z.string().optional().describe('ASR backend (default "auto").'),
+        langMode: z.string().optional().describe('Language mode (default "hinglish").'),
+      },
+    },
+    guarded(
+      async (args: { mediaId: string; backend?: string | undefined; langMode?: string | undefined }) => {
+        const s = requireSession();
+        const outcome = await s.transcribe(args.mediaId, args.backend ?? 'auto', args.langMode ?? 'hinglish');
+        if (!outcome.ok) return errorResult(outcome);
+        return jsonResult(outcome);
+      },
+    ),
+  );
+
+  server.registerTool(
+    'add_captions',
+    {
+      description:
+        'Create a caption track from word-timestamped words (e.g. transcribe output). Each word: ' +
+        '{text, start, dur, line?} — times as seconds or {num,den}; words sharing a line index render ' +
+        'together. Default style karaoke_fill, lang hi-Latn. Auto-snapshots and auto-saves like apply_edits.',
+      inputSchema: {
+        words: z.array(captionWordInput).min(1),
+        style: captionStyleInput.optional().describe('Caption style (default karaoke_fill).'),
+        lang: z.string().optional().describe('BCP-47 language, e.g. "hi-Latn", "en" (default hi-Latn).'),
+        verticalPosition: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe('Vertical anchor, 0 top .. 1 bottom (default 0.82).'),
+      },
+    },
+    guarded(
+      async (args: {
+        words: Array<z.infer<typeof captionWordInput>>;
+        style?: z.infer<typeof captionStyleInput> | undefined;
+        lang?: string | undefined;
+        verticalPosition?: number | undefined;
+      }) => {
+        const s = requireSession();
+        const input: EditOpInput = {
+          op: 'add_caption_track',
+          style: args.style ?? 'karaoke_fill',
+          lang: args.lang ?? 'hi-Latn',
+          items: args.words,
+          ...(args.verticalPosition !== undefined ? { verticalPosition: args.verticalPosition } : {}),
+        };
+        const { snapshotId, outcome } = await s.applyEdits([toEditOp(input)], {
+          description: `add captions (${args.words.length} words)`,
+        });
+        if (!outcome.ok) {
+          return errorResult({ ok: false, issues: outcome.issues, autoSnapshotId: snapshotId });
+        }
+        return jsonResult({
+          ok: true,
+          captionTrackId: outcome.results[0]?.created[0] ?? null,
+          wordCount: args.words.length,
+          autoSnapshotId: snapshotId,
+        });
+      },
+    ),
+  );
+
+  server.registerTool(
+    'set_caption_style',
+    {
+      description: 'Switch a caption track to another style (karaoke_fill | word_pop | bold_chunk | minimal).',
+      inputSchema: {
+        captionTrackId: z.string().describe('Caption track id, e.g. "cap_abc123".'),
+        style: captionStyleInput,
+      },
+    },
+    guarded(
+      async (args: { captionTrackId: string; style: z.infer<typeof captionStyleInput> }) => {
+        const s = requireSession();
+        const { snapshotId, outcome } = await s.applyEdits(
+          [{ op: 'set_caption_style', captionTrack: args.captionTrackId, style: args.style }],
+          { description: `set caption style ${args.style}` },
+        );
+        if (!outcome.ok) {
+          return errorResult({ ok: false, issues: outcome.issues, autoSnapshotId: snapshotId });
+        }
+        return jsonResult({ ok: true, captionTrackId: args.captionTrackId, style: args.style });
+      },
+    ),
+  );
+
+  server.registerTool(
+    'get_frame',
+    {
+      description:
+        'Render the timeline at one time as a PNG image — THE vision tool: after visual edits, look at ' +
+        'your work. Token budget: a 1280-wide frame is roughly 1-1.6k tokens; while iterating prefer ' +
+        'width 480-640 with quality "draft", and keep full-width "full" for final verification. To ' +
+        'survey many moments use get_contact_sheet instead (one image, many tiles). Captions burn in by default.',
+      inputSchema: {
+        at: timeInput.describe(TIME_DESC),
+        width: z.number().int().min(16).max(3840).optional().describe('Output width px (default 1280, capped at sequence width).'),
+        quality: z.enum(['draft', 'full']).optional().describe('draft = fast scale for iteration; full = final quality.'),
+        includeCaptions: z.boolean().optional().describe('Burn captions into the frame (default true).'),
+      },
+    },
+    guarded(
+      async (args: {
+        at: TimeInput;
+        width?: number | undefined;
+        quality?: 'draft' | 'full' | undefined;
+        includeCaptions?: boolean | undefined;
+      }) => {
+        const s = requireSession();
+        const req: FrameRequest = { at: toRational(args.at) };
+        if (args.width !== undefined) req.width = args.width;
+        if (args.quality !== undefined) req.quality = args.quality;
+        if (args.includeCaptions !== undefined) req.includeCaptions = args.includeCaptions;
+        const frame = await s.renderer.renderFrame(s.store.doc, req);
+        return imageResult(
+          frame.png,
+          `frame at ${frame.atSeconds.toFixed(3)}s — ${frame.widthPx}x${frame.heightPx}px, ` +
+            `quality ${args.quality ?? 'full'}, captions ${args.includeCaptions === false ? 'off' : 'on'}`,
+        );
+      },
+    ),
+  );
+
+  server.registerTool(
+    'get_contact_sheet',
+    {
+      description:
+        'Tile several frames into ONE PNG — the cheapest way to survey a whole edit (9 tiles cost about ' +
+        'as much as one full frame). Give explicit times, or a count to sample evenly across the ' +
+        'sequence. Prefer this over many get_frame calls; use single get_frame for precision checks.',
+      inputSchema: {
+        times: z.array(timeInput).optional().describe(`Explicit tile times. ${TIME_DESC}`),
+        count: z.number().int().min(1).max(25).optional().describe('Evenly sampled tile count (default 9).'),
+        columns: z.number().int().min(1).max(6).optional().describe('Grid columns (default 3).'),
+        tileWidth: z.number().int().min(64).max(960).optional().describe('Per-tile width px (default 426).'),
+      },
+    },
+    guarded(
+      async (args: {
+        times?: TimeInput[] | undefined;
+        count?: number | undefined;
+        columns?: number | undefined;
+        tileWidth?: number | undefined;
+      }) => {
+        const s = requireSession();
+        const req: ContactSheetRequest = {};
+        if (args.times !== undefined && args.times.length > 0) req.times = args.times.map(toRational);
+        else req.count = args.count ?? 9;
+        if (args.columns !== undefined) req.columns = args.columns;
+        if (args.tileWidth !== undefined) req.tileWidth = args.tileWidth;
+        const tiles = req.times ? req.times.length : (req.count ?? 9);
+        const sheet = await s.renderer.renderContactSheet(s.store.doc, req);
+        return imageResult(
+          sheet.png,
+          `contact sheet: ${tiles} tiles, ${sheet.widthPx}x${sheet.heightPx}px, first tile at ` +
+            `${sheet.atSeconds.toFixed(3)}s (row-major by time)`,
+        );
+      },
+    ),
+  );
+
+  server.registerTool(
+    'diff_frames',
+    {
+      description:
+        'Render the same timeline time from a snapshot (LEFT) and the current document (RIGHT) side by ' +
+        'side in one PNG. The go-to check that an edit did what you meant: apply_edits returns the ' +
+        'auto-snapshot id to diff against.',
+      inputSchema: {
+        at: timeInput.describe(TIME_DESC),
+        snapshotId: z.string().describe('Snapshot id from snapshot_project or apply_edits autoSnapshotId.'),
+        width: z.number().int().min(64).max(1280).optional().describe('Per-side width px (default 480).'),
+      },
+    },
+    guarded(async (args: { at: TimeInput; snapshotId: string; width?: number | undefined }) => {
+      const s = requireSession();
+      const diff = await s.diffFrames(toRational(args.at), args.snapshotId, args.width ?? 480);
+      return imageResult(
+        diff.png,
+        `before (left, ${args.snapshotId}) vs current (right) at ${diff.atSeconds.toFixed(3)}s — ` +
+          `${diff.widthPx}x${diff.heightPx}px`,
+      );
+    }),
+  );
+
+  server.registerTool(
+    'render_preview',
+    {
+      description:
+        'Encode [start, end) of the sequence as a small MP4 into exports/preview_N.mp4 (default 480 ' +
+        'wide). Renders the whole sequence at preview scale first, so cost grows with sequence length. ' +
+        'Returns the file path and duration (text only — video bytes never cross MCP).',
+      inputSchema: {
+        start: timeInput.describe(TIME_DESC),
+        end: timeInput.describe(`Exclusive end. ${TIME_DESC}`),
+        width: z.number().int().min(64).max(1920).optional().describe('Preview width px (default 480).'),
+      },
+    },
+    guarded(async (args: { start: TimeInput; end: TimeInput; width?: number | undefined }) => {
+      const s = requireSession();
+      const preview = await s.renderPreview(
+        toRational(args.start),
+        toRational(args.end),
+        args.width,
+      );
+      return jsonResult({ ok: true, ...preview });
+    }),
+  );
+
+  server.registerTool(
+    'start_export',
+    {
+      description:
+        'Queue a full-quality H.264+AAC export of the sequence to exports/<fileName> (default ' +
+        'export.mp4). Returns a job id immediately — poll get_job_status. Refuses to overwrite an ' +
+        'existing file unless overwrite=true. writeSrt writes SRT sidecar(s) next to the output; ' +
+        'burnCaptions=false keeps captions out of the picture.',
+      inputSchema: {
+        fileName: z.string().optional().describe('Plain file name inside exports/ (default export.mp4).'),
+        crf: z.number().int().min(0).max(51).optional().describe('H.264 CRF (default 20; lower = larger/better).'),
+        writeSrt: z.boolean().optional().describe('Also write SRT sidecar(s) (default false).'),
+        burnCaptions: z.boolean().optional().describe('Burn captions into the picture (default true).'),
+        overwrite: z.boolean().optional().describe('Allow replacing an existing output file (default false).'),
+      },
+    },
+    guarded(
+      async (args: {
+        fileName?: string | undefined;
+        crf?: number | undefined;
+        writeSrt?: boolean | undefined;
+        burnCaptions?: boolean | undefined;
+        overwrite?: boolean | undefined;
+      }) => {
+        const s = requireSession();
+        const options: {
+          fileName: string;
+          crf?: number;
+          writeSrt?: boolean;
+          burnCaptions?: boolean;
+          overwrite?: boolean;
+        } = { fileName: args.fileName ?? 'export.mp4' };
+        if (args.crf !== undefined) options.crf = args.crf;
+        if (args.writeSrt !== undefined) options.writeSrt = args.writeSrt;
+        if (args.burnCaptions !== undefined) options.burnCaptions = args.burnCaptions;
+        if (args.overwrite !== undefined) options.overwrite = args.overwrite;
+        const { job, outputPath } = await s.startExport(options);
+        return jsonResult({ ok: true, jobId: job.id, state: job.state, outputPath, note: 'poll get_job_status' });
+      },
+    ),
+  );
+
+  server.registerTool(
+    'get_job_status',
+    {
+      description:
+        'State of a queued/running job (export or transcription): state queued|running|done|error, ' +
+        'progress 0..1, and the result or error once settled.',
+      inputSchema: { jobId: z.string().describe('Job id from start_export.') },
+    },
+    guarded(async (args: { jobId: string }) => {
+      const job = requireSession().jobs.get(args.jobId);
+      if (!job) return errorResult(`unknown job ${args.jobId}`);
+      return jsonResult(job);
+    }),
+  );
+
+  server.registerTool(
+    'snapshot_project',
+    {
+      description:
+        'Take a labeled snapshot of the current document (cheap full copy, held in memory for this ' +
+        'session). Returns the snapshot id for restore_snapshot / diff_frames.',
+      inputSchema: { label: z.string().describe('Human-readable label, e.g. "before caption pass".') },
+    },
+    guarded(async (args: { label: string }) => {
+      const id = requireSession().store.snapshot(args.label);
+      return jsonResult({ ok: true, snapshotId: id, label: args.label });
+    }),
+  );
+
+  server.registerTool(
+    'restore_snapshot',
+    {
+      description: 'Restore the document to a snapshot. The restore itself is undoable and auto-saves.',
+      inputSchema: { snapshotId: z.string().describe('Snapshot id from snapshot_project / apply_edits.') },
+    },
+    guarded(async (args: { snapshotId: string }) => {
+      const s = requireSession();
+      const ok = await s.restoreSnapshot(args.snapshotId);
+      if (!ok) return errorResult(`unknown snapshot ${args.snapshotId} — call list_snapshots`);
+      return jsonResult({ ok: true, restored: args.snapshotId, summary: summarizeTimeline(s.store.doc) });
+    }),
+  );
+
+  server.registerTool(
+    'list_snapshots',
+    {
+      description: 'List snapshots taken this session (including apply_edits auto-snapshots).',
+    },
+    guarded(async () => jsonResult(requireSession().store.listSnapshots())),
+  );
+
+  server.registerTool(
+    'undo',
+    {
+      description: 'Undo the last document change (edit batch, caption add, import, or snapshot restore).',
+    },
+    guarded(async () => {
+      const s = requireSession();
+      const undone = await s.undo();
+      if (!undone) return jsonResult({ undone: false, note: 'nothing to undo' });
+      return jsonResult({ undone: true, summary: summarizeTimeline(s.store.doc) });
+    }),
+  );
+
+  server.registerTool(
+    'get_history',
+    {
+      description: 'Recent document history entries, oldest first (last 100).',
+    },
+    guarded(async () => jsonResult(requireSession().store.history().slice(-100))),
+  );
+
+  server.registerTool(
+    'check_health',
+    {
+      description:
+        'Versions of ffmpeg/ffprobe/node/python, ai-worker availability, and the active project path.',
+    },
+    guarded(async () => {
+      const [ffmpeg, ffprobe, python, aiWorker] = await Promise.all([
+        commandFirstLine('ffmpeg', ['-version']),
+        commandFirstLine('ffprobe', ['-version']),
+        commandFirstLine('python3', ['--version']),
+        aiWorkerAvailable(),
+      ]);
+      return jsonResult({
+        ffmpeg,
+        ffprobe,
+        node: process.version,
+        python,
+        aiWorker: { ...aiWorker, path: AI_WORKER_SRC },
+        activeProject: session
+          ? { directory: session.directory, projectPath: session.projectPath, name: session.store.doc.name }
+          : null,
+      });
+    }),
+  );
+
+  return server;
+}
+
+async function openFromEnv(): Promise<void> {
+  const dir = process.env['SANGAM_PROJECT_DIR'];
+  if (!dir) return;
+  try {
+    session = await ProjectSession.open(dir);
+    console.error(`sangam-mcp: opened project at ${dir}`);
+  } catch (err) {
+    console.error(
+      `sangam-mcp: could not open SANGAM_PROJECT_DIR (${dir}): ${(err as Error).message} — ` +
+        'starting without an active project',
+    );
+  }
+}
+
+export async function main(): Promise<void> {
+  await openFromEnv();
+  const server = createServer();
+  await server.connect(new StdioServerTransport());
+  console.error('sangam-mcp: server ready on stdio');
+}
+
+void main().catch((err: unknown) => {
+  console.error('sangam-mcp: fatal:', err);
+  process.exit(1);
+});

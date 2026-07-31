@@ -1,0 +1,27 @@
+{
+  "name": "@sangam/mcp",
+  "version": "0.0.1",
+  "description": "Sangam MCP server: Claude drives the editor through validated tools and sees its work via rendered frames",
+  "type": "module",
+  "main": "./dist/server.js",
+  "bin": {
+    "sangam-mcp": "./bin/sangam-mcp.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@sangam/engine": "workspace:*",
+    "@sangam/formats": "workspace:*",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "tsx": "^4.23.1",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
+}

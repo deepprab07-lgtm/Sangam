@@ -1,0 +1,29 @@
+{
+  "manifest_version": "0.2",
+  "name": "sangam",
+  "display_name": "Sangam",
+  "version": "0.0.1",
+  "description": "AI-native video editor: edit a .sangam timeline through validated tools and verify visually via rendered frames.",
+  "author": {
+    "name": "Sangam"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "bin/sangam-mcp.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/bin/sangam-mcp.js"],
+      "env": {
+        "SANGAM_PROJECT_DIR": "${user_config.project_directory}"
+      }
+    }
+  },
+  "user_config": {
+    "project_directory": {
+      "type": "directory",
+      "title": "Project directory",
+      "description": "Sangam project directory to open on launch (contains project.sangam). Leave empty to start without an active project and use create_project/open_project.",
+      "required": false
+    }
+  }
+}

@@ -1,0 +1,296 @@
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  emptyDocument,
+  rt,
+  type CaptionTrack,
+  type ClipId,
+  type MediaId,
+  type RationalTime,
+  type SangamDocument,
+} from '@sangam/formats';
+import { FfmpegRenderer } from '../src/render/ffmpeg.js';
+
+const execFileAsync = promisify(execFile);
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+let mediaDir: string;
+let testMp4: string;
+let redMp4: string;
+let stillPng: string;
+const renderer = new FfmpegRenderer();
+
+async function ffmpeg(args: string[]): Promise<void> {
+  await execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args]);
+}
+
+beforeAll(async () => {
+  mediaDir = await mkdtemp(join(tmpdir(), 'sangam-render-test-'));
+  testMp4 = join(mediaDir, 'test.mp4');
+  redMp4 = join(mediaDir, 'red.mp4');
+  stillPng = join(mediaDir, 'still.png');
+  // Moving test pattern with a sine tone (the "real footage" stand-in).
+  await ffmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=duration=10:size=640x360:rate=30',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=10:sample_rate=48000',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-shortest', testMp4,
+  ]);
+  // Solid red clip, no audio.
+  await ffmpeg([
+    '-f', 'lavfi', '-i', 'color=c=red:duration=10:size=640x360:rate=30',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', redMp4,
+  ]);
+  // A PNG still from one testsrc2 frame.
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-frames:v', '1', stillPng]);
+}, 120_000);
+
+afterAll(async () => {
+  await rm(mediaDir, { recursive: true, force: true });
+});
+
+interface ClipSpec {
+  id: ClipId;
+  media: MediaId;
+  start: RationalTime;
+  dur: RationalTime;
+  in?: RationalTime;
+  speed?: RationalTime;
+  volume?: number;
+}
+
+function makeDoc(opts: {
+  width: number;
+  height: number;
+  clips: ClipSpec[];
+  captions?: CaptionTrack[];
+}): SangamDocument {
+  const doc = emptyDocument('proj_render', 'Render', {
+    width: opts.width,
+    height: opts.height,
+    fps: rt(30, 1),
+    sampleRate: 48000,
+  });
+  doc.media['m_test'] = {
+    id: 'm_test', path: testMp4, kind: 'video', dur: rt(10, 1),
+    width: 640, height: 360, fps: rt(30, 1), hasAudio: true,
+  };
+  doc.media['m_red'] = {
+    id: 'm_red', path: redMp4, kind: 'video', dur: rt(10, 1),
+    width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+  };
+  doc.media['m_still'] = {
+    id: 'm_still', path: stillPng, kind: 'image', dur: rt(1, 1),
+    width: 640, height: 360, hasAudio: false,
+  };
+  doc.tracks.push({
+    id: 't_v1', kind: 'video', name: 'V1',
+    clips: opts.clips.map((c) => c.id), muted: false, locked: false,
+  });
+  for (const c of opts.clips) {
+    doc.clips[c.id] = {
+      id: c.id, track: 't_v1', media: c.media,
+      in: c.in ?? rt(0, 1), dur: c.dur, start: c.start,
+      fx: [], speed: c.speed ?? rt(1, 1), volume: c.volume ?? 1,
+    };
+  }
+  if (opts.captions) doc.captionTracks = opts.captions;
+  return doc;
+}
+
+function hinglishCaptions(): CaptionTrack {
+  return {
+    id: 'cap_1',
+    style: 'karaoke_fill',
+    lang: 'hi-Latn',
+    verticalPosition: 0.82,
+    items: [
+      { id: 'w_1', text: 'kya', start: rt(1, 2), dur: rt(2, 3), line: 0 },
+      { id: 'w_2', text: 'haal', start: rt(7, 6), dur: rt(2, 3), line: 0 },
+      { id: 'w_3', text: 'hai', start: rt(11, 6), dur: rt(2, 3), line: 0 },
+      { id: 'w_4', text: 'dusri', start: rt(13, 5), dur: rt(2, 5), line: 1 },
+      { id: 'w_5', text: 'line', start: rt(3, 1), dur: rt(2, 5), line: 1 },
+    ],
+  };
+}
+
+function pngSize(png: Buffer): { width: number; height: number } {
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+}
+
+/** Decode a PNG to raw rgb24 bytes via ffmpeg (row-major, 3 bytes per pixel). */
+async function pngToRaw(png: Buffer): Promise<Buffer> {
+  const dir = await mkdtemp(join(tmpdir(), 'sangam-testpx-'));
+  try {
+    const p = join(dir, 'in.png');
+    await writeFile(p, png);
+    const { stdout } = await execFileAsync(
+      'ffmpeg',
+      ['-hide_banner', '-loglevel', 'error', '-i', p, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+      { encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 },
+    );
+    return stdout;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+function px(raw: Buffer, width: number, x: number, y: number): [number, number, number] {
+  const o = (y * width + x) * 3;
+  return [raw[o]!, raw[o + 1]!, raw[o + 2]!];
+}
+
+describe('FfmpegRenderer.renderFrame', () => {
+  it('returns a PNG with expected dimensions and the clip color at center', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    expect(frame.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(pngSize(frame.png)).toEqual({ width: 320, height: 180 });
+    expect(frame.widthPx).toBe(320);
+    expect(frame.heightPx).toBe(180);
+    expect(frame.atSeconds).toBe(1);
+
+    const raw = await pngToRaw(frame.png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    expect(r).toBeGreaterThan(200);
+    expect(g).toBeLessThan(60);
+    expect(b).toBeLessThan(60);
+  }, 60_000);
+
+  it('letterboxes a 16:9 source centered in a 9:16 sequence', async () => {
+    const doc = makeDoc({
+      width: 1080,
+      height: 1920,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 540 });
+    expect(pngSize(frame.png)).toEqual({ width: 540, height: 960 });
+
+    const raw = await pngToRaw(frame.png);
+    // Black strip above the centered source.
+    const top = px(raw, 540, 270, 8);
+    expect(Math.max(...top)).toBeLessThanOrEqual(20);
+    // Source pixels (red) in the middle.
+    const [r, g, b] = px(raw, 540, 270, 480);
+    expect(r).toBeGreaterThan(200);
+    expect(g).toBeLessThan(60);
+    expect(b).toBeLessThan(60);
+  }, 60_000);
+
+  it('respects clip.in and renders deterministically', async () => {
+    const clipAtIn = (inPoint: RationalTime): SangamDocument =>
+      makeDoc({
+        width: 640,
+        height: 360,
+        clips: [{ id: 'c_1', media: 'm_test', start: rt(0, 1), dur: rt(4, 1), in: inPoint }],
+      });
+    const req = { at: rt(1, 1), width: 320 };
+    const a1 = await renderer.renderFrame(clipAtIn(rt(0, 1)), req);
+    const b = await renderer.renderFrame(clipAtIn(rt(5, 1)), req);
+    // Different source offsets show different testsrc2 frames.
+    expect(a1.png.equals(b.png)).toBe(false);
+    // Same doc + same request is byte-identical (determinism).
+    const a2 = await renderer.renderFrame(clipAtIn(rt(0, 1)), req);
+    expect(a1.png.equals(a2.png)).toBe(true);
+  }, 60_000);
+
+  it('burns captions unless includeCaptions is false', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+      captions: [hinglishCaptions()],
+    });
+    const withCaps = await renderer.renderFrame(doc, { at: rt(3, 2), width: 320 });
+    const withoutCaps = await renderer.renderFrame(doc, {
+      at: rt(3, 2),
+      width: 320,
+      includeCaptions: false,
+    });
+    const rawWith = await pngToRaw(withCaps.png);
+    const rawWithout = await pngToRaw(withoutCaps.png);
+    const rowBytes = 320 * 3;
+    // Upper half untouched by the bottom-anchored captions.
+    const upperEnd = rowBytes * 90;
+    expect(rawWith.subarray(0, upperEnd).equals(rawWithout.subarray(0, upperEnd))).toBe(true);
+    // Lower region differs where the caption is drawn.
+    const lowerStart = rowBytes * 108;
+    expect(rawWith.subarray(lowerStart).equals(rawWithout.subarray(lowerStart))).toBe(false);
+  }, 60_000);
+});
+
+describe('FfmpegRenderer.renderContactSheet', () => {
+  it('tiles 4 frames into a 2x2 grid', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(8, 1) }],
+    });
+    const sheet = await renderer.renderContactSheet(doc, {
+      times: [rt(1, 1), rt(3, 1), rt(5, 1), rt(7, 1)],
+      columns: 2,
+      tileWidth: 160,
+    });
+    expect(sheet.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    // 160x90 tiles in a 2x2 grid.
+    expect(pngSize(sheet.png)).toEqual({ width: 320, height: 180 });
+    expect(sheet.widthPx).toBe(320);
+    expect(sheet.heightPx).toBe(180);
+    expect(sheet.atSeconds).toBe(1);
+  }, 60_000);
+});
+
+describe('FfmpegRenderer.exportSequence', () => {
+  it('encodes two clips back to back with captions and an SRT sidecar', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [
+        { id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(2, 1), in: rt(1, 2) },
+        { id: 'c_2', media: 'm_test', start: rt(2, 1), dur: rt(2, 1), in: rt(1, 1) },
+      ],
+      captions: [hinglishCaptions()],
+    });
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath, writeSrt: true });
+      expect(result.outputPath).toBe(outputPath);
+      expect(result.durationSeconds).toBe(4);
+      expect(result.wallTimeSeconds).toBeGreaterThan(0);
+
+      const { stdout } = await execFileAsync('ffprobe', [
+        '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', outputPath,
+      ]);
+      const probed = JSON.parse(stdout) as {
+        format?: { duration?: string };
+        streams?: Array<{ codec_type?: string; codec_name?: string }>;
+      };
+      expect(Math.abs(Number(probed.format?.duration) - 4)).toBeLessThanOrEqual(0.15);
+      const video = probed.streams?.find((s) => s.codec_type === 'video');
+      const audio = probed.streams?.find((s) => s.codec_type === 'audio');
+      expect(video?.codec_name).toBe('h264');
+      expect(audio?.codec_name).toBe('aac');
+
+      // SRT sidecar: one caption track -> out.srt with line texts and cue arrows.
+      expect(result.srtPaths).toEqual([join(outDir, 'out.srt')]);
+      await access(result.srtPaths[0]!);
+      const srt = await readFile(result.srtPaths[0]!, 'utf8');
+      expect(srt).toContain('kya haal hai');
+      expect(srt).toContain('dusri line');
+      expect(srt).toContain('-->');
+      expect(srt.startsWith('1\n')).toBe(true);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+});

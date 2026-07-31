@@ -1,0 +1,192 @@
+/**
+ * Wire schemas for apply_edits: the engine's EditOp union with every time
+ * field widened to accept seconds-or-rational (see time-input.ts). Ops address
+ * entities by stable ID only — never by index.
+ */
+
+import { z } from 'zod';
+import type { EditOp } from '@sangam/engine';
+import { timeInput, toRational } from './time-input.js';
+
+export const captionStyleInput = z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal']);
+
+const cropInput = z.strictObject({
+  left: z.number().min(0).max(1),
+  top: z.number().min(0).max(1),
+  right: z.number().min(0).max(1),
+  bottom: z.number().min(0).max(1),
+  radius: z.number().min(0),
+});
+
+export const captionWordInput = z.object({
+  text: z.string().min(1),
+  start: timeInput,
+  dur: timeInput,
+  /** Words sharing a line index render together; defaults to 0. */
+  line: z.number().int().min(0).optional(),
+});
+
+export type CaptionWordInput = z.infer<typeof captionWordInput>;
+
+const opId = z.string().optional();
+
+export const editOpInput = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('add_track'), opId, kind: z.enum(['video', 'audio']), name: z.string().optional() }),
+  z.object({
+    op: z.literal('add_clip'),
+    opId,
+    track: z.string(),
+    media: z.string(),
+    start: timeInput,
+    in: timeInput.optional(),
+    dur: timeInput.optional(),
+  }),
+  z.object({ op: z.literal('move_clip'), opId, clip: z.string(), start: timeInput, track: z.string().optional() }),
+  z.object({
+    op: z.literal('trim_clip'),
+    opId,
+    clip: z.string(),
+    edge: z.enum(['in', 'out']),
+    to: timeInput,
+    ripple: z.boolean().optional(),
+  }),
+  z.object({ op: z.literal('split_clip'), opId, clip: z.string(), at: timeInput }),
+  z.object({ op: z.literal('delete_clip'), opId, clip: z.string(), ripple: z.boolean().optional() }),
+  z.object({
+    op: z.literal('set_clip_props'),
+    opId,
+    clip: z.string(),
+    crop: cropInput.nullable().optional(),
+    speed: timeInput.optional(),
+    volume: z.number().min(0).max(2).optional(),
+  }),
+  z.object({
+    op: z.literal('add_effect'),
+    opId,
+    clip: z.string(),
+    type: z.string(),
+    params: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+  }),
+  z.object({
+    op: z.literal('add_caption_track'),
+    opId,
+    style: captionStyleInput,
+    lang: z.string(),
+    verticalPosition: z.number().min(0).max(1).optional(),
+    items: z.array(captionWordInput),
+  }),
+  z.object({ op: z.literal('set_caption_style'), opId, captionTrack: z.string(), style: captionStyleInput }),
+  z.object({ op: z.literal('remove_caption_track'), opId, captionTrack: z.string() }),
+]);
+
+export type EditOpInput = z.infer<typeof editOpInput>;
+
+export function toEditOp(input: EditOpInput): EditOp {
+  switch (input.op) {
+    case 'add_track': {
+      const out: Extract<EditOp, { op: 'add_track' }> = { op: 'add_track', kind: input.kind };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.name !== undefined) out.name = input.name;
+      return out;
+    }
+    case 'add_clip': {
+      const out: Extract<EditOp, { op: 'add_clip' }> = {
+        op: 'add_clip',
+        track: input.track,
+        media: input.media,
+        start: toRational(input.start),
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.in !== undefined) out.in = toRational(input.in);
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
+      return out;
+    }
+    case 'move_clip': {
+      const out: Extract<EditOp, { op: 'move_clip' }> = {
+        op: 'move_clip',
+        clip: input.clip,
+        start: toRational(input.start),
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.track !== undefined) out.track = input.track;
+      return out;
+    }
+    case 'trim_clip': {
+      const out: Extract<EditOp, { op: 'trim_clip' }> = {
+        op: 'trim_clip',
+        clip: input.clip,
+        edge: input.edge,
+        to: toRational(input.to),
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.ripple !== undefined) out.ripple = input.ripple;
+      return out;
+    }
+    case 'split_clip': {
+      const out: Extract<EditOp, { op: 'split_clip' }> = {
+        op: 'split_clip',
+        clip: input.clip,
+        at: toRational(input.at),
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'delete_clip': {
+      const out: Extract<EditOp, { op: 'delete_clip' }> = { op: 'delete_clip', clip: input.clip };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.ripple !== undefined) out.ripple = input.ripple;
+      return out;
+    }
+    case 'set_clip_props': {
+      const out: Extract<EditOp, { op: 'set_clip_props' }> = { op: 'set_clip_props', clip: input.clip };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.crop !== undefined) out.crop = input.crop;
+      if (input.speed !== undefined) out.speed = toRational(input.speed);
+      if (input.volume !== undefined) out.volume = input.volume;
+      return out;
+    }
+    case 'add_effect': {
+      const out: Extract<EditOp, { op: 'add_effect' }> = {
+        op: 'add_effect',
+        clip: input.clip,
+        type: input.type,
+        params: input.params,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_caption_track': {
+      const out: Extract<EditOp, { op: 'add_caption_track' }> = {
+        op: 'add_caption_track',
+        style: input.style,
+        lang: input.lang,
+        items: input.items.map((w) => ({
+          text: w.text,
+          start: toRational(w.start),
+          dur: toRational(w.dur),
+          line: w.line ?? 0,
+        })),
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.verticalPosition !== undefined) out.verticalPosition = input.verticalPosition;
+      return out;
+    }
+    case 'set_caption_style': {
+      const out: Extract<EditOp, { op: 'set_caption_style' }> = {
+        op: 'set_caption_style',
+        captionTrack: input.captionTrack,
+        style: input.style,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'remove_caption_track': {
+      const out: Extract<EditOp, { op: 'remove_caption_track' }> = {
+        op: 'remove_caption_track',
+        captionTrack: input.captionTrack,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+  }
+}
