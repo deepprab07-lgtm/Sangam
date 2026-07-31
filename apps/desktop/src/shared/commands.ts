@@ -205,6 +205,37 @@ export interface CommandMap {
     args: Record<string, never>;
     result: { encoders: { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean } };
   };
+  /**
+   * Lumetri's colour match (Doc 01 §4.5): measure a reference picture and a
+   * target clip and return the Basic Correction that moves the target towards
+   * the reference. ANALYSIS ONLY — it never touches the document; the caller
+   * applies the returned params as an ordinary `color.basic` effect
+   * (apply_edits add_effect / set_effect_params), so the match stays fully
+   * editable afterwards. Deterministic: mean/std statistics of a 64px sample,
+   * with `explain` carrying the reasoning behind every slider.
+   */
+  match_color: {
+    args: {
+      /** Clip to correct. */
+      clipId: string;
+      /** Reference clip on the timeline (mutually exclusive with referencePath). */
+      referenceClipId?: string;
+      /** Reference image/video file on disk (mutually exclusive with referenceClipId). */
+      referencePath?: string;
+      /** Timeline seconds to sample the reference clip at (default its midpoint). */
+      referenceAtSeconds?: number;
+      /** Timeline seconds to sample the target clip at (default its midpoint). */
+      atSeconds?: number;
+    };
+    result: {
+      params: { temperature: number; tint: number; exposure: number; contrast: number; saturation: number };
+      explain: string[];
+      reference: Record<string, number>;
+      target: Record<string, number>;
+      referenceAtSeconds: number;
+      atSeconds: number;
+    };
+  };
   /** Store an uploaded .cube LUT under <project>/luts/ for color.lut effects. */
   import_lut: {
     args: { fileName: string; base64: string };

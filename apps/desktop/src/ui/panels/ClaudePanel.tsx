@@ -51,7 +51,7 @@ import {
   type ConversationMessage,
 } from '../agent/provider.ts';
 import { buildSystemPrompt, run, type ApprovalMode, type PendingApproval } from '../agent/loop.ts';
-import { KEYBOARD_SHORTCUTS_ENABLED } from '../keyboardShortcuts.ts';
+import { useShortcutsEnabled } from '../keyboardShortcuts.ts';
 import { createAgentTools } from '../agent/tools.ts';
 import './claude.css';
 
@@ -116,6 +116,7 @@ export function ClaudePanel({
   onToggleCollapsed: () => void;
 }) {
   const { summary, refresh } = useProject();
+  const shortcutsEnabled = useShortcutsEnabled();
 
   const [apiKey, setApiKey] = useState<string>(() => readStorage(ANTHROPIC_KEY_STORAGE) ?? '');
   const [model, setModel] = useState<string>(
@@ -157,7 +158,7 @@ export function ClaudePanel({
 
   // Cmd/Ctrl+J focuses the send box (Doc 04 keyboard map), expanding first.
   useEffect(() => {
-    if (!KEYBOARD_SHORTCUTS_ENABLED) return;
+    if (!shortcutsEnabled) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === 'j' || e.key === 'J')) {
         e.preventDefault();
@@ -167,7 +168,7 @@ export function ClaudePanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [collapsed, onToggleCollapsed]);
+  }, [collapsed, onToggleCollapsed, shortcutsEnabled]);
 
   // Keep the feed scrolled to the latest entry.
   useEffect(() => {

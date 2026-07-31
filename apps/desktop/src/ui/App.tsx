@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { HelpCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Settings as SettingsIcon } from 'lucide-react';
 import { ProjectProvider, useProject } from './store.tsx';
-import { hasOnboarded } from './prefs.ts';
+import { applyReducedMotion, hasOnboarded } from './prefs.ts';
 import { Onboarding } from './panels/Onboarding.tsx';
+import { Settings } from './panels/Settings.tsx';
 import { MediaBin } from './panels/MediaBin.tsx';
 import { Viewer } from './panels/Viewer.tsx';
 import { Timeline } from './panels/Timeline.tsx';
@@ -56,6 +57,11 @@ export function App() {
   const [workspace, setWorkspace] = useState<Workspace>('Edit');
   const [claudeCollapsed, setClaudeCollapsed] = useState(false);
   const [setupOpen, setSetupOpen] = useState(() => !hasOnboarded());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // Reflect the reduced-motion preference onto <html> once at startup; the
+  // setter keeps it in step afterwards.
+  useEffect(applyReducedMotion, []);
 
   return (
     <ProjectProvider>
@@ -81,11 +87,15 @@ export function App() {
           <div className="topbar-right">
             <button
               className="ghost"
-              title="Show the setup and capability check again"
-              onClick={() => setSetupOpen(true)}
+              aria-label="Settings"
+              title="Settings"
+              onClick={() => setSettingsOpen((o) => !o)}
             >
-              <HelpCircle size={14} />
+              <SettingsIcon size={14} />
             </button>
+            {settingsOpen && (
+              <Settings onClose={() => setSettingsOpen(false)} onShowSetup={() => setSetupOpen(true)} />
+            )}
           </div>
         </div>
 

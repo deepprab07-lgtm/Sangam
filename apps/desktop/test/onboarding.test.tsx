@@ -212,3 +212,31 @@ describe('caption generator', () => {
     expect(cmds('add_captions')[0]).toMatchObject({ lang: 'en' });
   });
 });
+
+describe('settings', () => {
+  it('toggles the editor keymap and reduced motion, and both persist', async () => {
+    const { Settings } = await import('../src/ui/panels/Settings.tsx');
+    const { getReducedMotion, getShortcutsEnabled } = await import('../src/ui/prefs.ts');
+    // Shortcuts default ON — editors live on JKL.
+    expect(getShortcutsEnabled()).toBe(true);
+    render(<Settings onClose={() => {}} onShowSetup={() => {}} />);
+
+    fireEvent.click(screen.getByLabelText('Editor keyboard shortcuts'));
+    expect(getShortcutsEnabled()).toBe(false);
+
+    fireEvent.click(screen.getByLabelText('Reduced motion'));
+    expect(getReducedMotion()).toBe(true);
+    expect(document.documentElement.dataset.reducedMotion).toBe('on');
+  });
+
+  it('re-arms the setup check', async () => {
+    const { Settings } = await import('../src/ui/panels/Settings.tsx');
+    const { hasOnboarded, markOnboarded } = await import('../src/ui/prefs.ts');
+    markOnboarded();
+    const onShowSetup = vi.fn();
+    render(<Settings onClose={() => {}} onShowSetup={onShowSetup} />);
+    fireEvent.click(screen.getByRole('button', { name: /Run the setup check again/ }));
+    expect(onShowSetup).toHaveBeenCalled();
+    expect(hasOnboarded()).toBe(false);
+  });
+});

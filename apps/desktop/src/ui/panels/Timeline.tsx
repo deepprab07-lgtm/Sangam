@@ -37,7 +37,7 @@ import type { WireEditOp } from '../../shared/commands.ts';
 import { useProject } from '../store.tsx';
 import { useMediaList } from '../hooks/useMediaList.ts';
 import { useEditorKeys } from '../hooks/useEditorKeys.ts';
-import { KEYBOARD_SHORTCUTS_ENABLED } from '../keyboardShortcuts.ts';
+import { useShortcutsEnabled } from '../keyboardShortcuts.ts';
 import { snapClipStart, snapPoint, type SnapContext } from '../hooks/snapping.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
@@ -119,6 +119,7 @@ function buildTicks(contentSec: number, pxPerSec: number, fps: number): RulerTic
 }
 
 export function Timeline() {
+  const shortcutsEnabled = useShortcutsEnabled();
   const {
     summary,
     playhead,
@@ -621,7 +622,7 @@ export function Timeline() {
     onZoomFit: zoomFit,
     onHome: () => setPlayhead(0),
     onEnd: () => setPlayhead(round3(duration)),
-  }, KEYBOARD_SHORTCUTS_ENABLED);
+  }, shortcutsEnabled);
 
   /* ---------- render ---------- */
 

@@ -352,3 +352,76 @@ textarea:focus-visible {
   padding: 1px 5px;
   user-select: all;
 }
+
+/* Settings popover (topbar, right). */
+.topbar-right {
+  position: relative;
+}
+
+.settings-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.settings-row > svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.settings-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-row .muted {
+  font-size: 11px;
+}
+
+.settings-row input[type='checkbox'] {
+  flex: none;
+  accent-color: var(--red);
+  width: 15px;
+  height: 15px;
+}
+
+.settings-row select {
+  flex: none;
+  max-width: 140px;
+}
+
+.settings-setup {
+  justify-content: center;
+}
+
+/* Doc 04 §8: reduced-motion mode kills every UI animation. The playhead is
+   not animated in the first place — it is positioned per frame — so this
+   costs no editing feedback. */
+:root[data-reduced-motion='on'] *,
+:root[data-reduced-motion='on'] *::before,
+:root[data-reduced-motion='on'] *::after {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+}

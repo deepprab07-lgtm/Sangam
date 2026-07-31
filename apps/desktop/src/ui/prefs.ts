@@ -29,7 +29,16 @@ export const LANG_PAIRS: LangPair[] = [
 const KEYS = {
   onboarded: 'sangam.onboarded.v1',
   langMode: 'sangam.langMode',
+  shortcuts: 'sangam.shortcuts',
+  reducedMotion: 'sangam.reducedMotion',
 } as const;
+
+/** Fired when any preference changes, so live UI can react without a reload. */
+export const PREFS_EVENT = 'sangam:prefs-changed';
+
+function announce(): void {
+  globalThis.dispatchEvent?.(new CustomEvent(PREFS_EVENT));
+}
 
 function read(key: string): string | null {
   try {
@@ -71,4 +80,38 @@ export function getLangMode(): string {
 
 export function setLangMode(mode: string): void {
   write(KEYS.langMode, mode);
+  announce();
+}
+
+/**
+ * The Doc 04 §5 editor keymap. Defaults ON — editors live on JKL — but stays
+ * a real switch: it was turned off once while a dead engine host looked like
+ * a typing bug, and a user who hits that again deserves the escape hatch
+ * without editing source.
+ */
+export function getShortcutsEnabled(): boolean {
+  return read(KEYS.shortcuts) !== 'off';
+}
+
+export function setShortcutsEnabled(on: boolean): void {
+  write(KEYS.shortcuts, on ? 'on' : 'off');
+  announce();
+}
+
+/** Doc 04 §8: reduced-motion mode kills all UI animation. */
+export function getReducedMotion(): boolean {
+  return read(KEYS.reducedMotion) === 'on';
+}
+
+export function setReducedMotion(on: boolean): void {
+  write(KEYS.reducedMotion, on ? 'on' : 'off');
+  applyReducedMotion();
+  announce();
+}
+
+/** Reflect the pref onto the document root so CSS can switch on it. */
+export function applyReducedMotion(): void {
+  const root = globalThis.document?.documentElement;
+  if (root === undefined) return;
+  root.dataset.reducedMotion = getReducedMotion() ? 'on' : 'off';
 }
