@@ -54,7 +54,9 @@ everything scriptable (UI and Claude share one command API — the moat).
    scoring → PySceneDetect boundary snap → speaker-tracked 9:16 reframe (TalkNet-class
    ASD + MediaPipe) → styled captions. Every Short is a real editable sequence.
 4. **Import ≤5 GB per file** — streams from disk, background 720p all-intra proxies,
-   GOP indexing, hardware decode (NVDEC/QuickSync/VideoToolbox).
+   GOP indexing, hardware decode (NVDEC/QuickSync/VideoToolbox). The cap is enforced at
+   import with a clear message **plus a one-click "make a proxy anyway" path for
+   oversized files** — not a hard reject.
 5. **Lumetri-class color** — all six sections one-for-one (Basic, Creative, Curves incl.
    Hue-Sat curves, Wheels + match, HSL Secondary, Vignette) + waveform/vectorscope/
    parade/histogram scopes; .cube LUTs (tetrahedral); AI color match.
@@ -83,9 +85,12 @@ auto-reframe all ratios, beat markers, AI background removal/blur, local TTS
 snapshots/versions, `.sgt` template format, OTIO/SRT/ASS interchange, Magnific MCP +
 CC0 stock integration, platform safe-zone overlays, screen recorder (2.0).
 
-**Feature tiers:** MVP (v0.5 alpha) = complete creator wedge (import→captions→styles→
-clips→export + ~20-tool MCP with get_frame). 1.0 = credible Premiere alternative for
-social work. 2.0 = credible AE alternative. Explicitly out of scope for v1: full
+**Feature tiers:** MVP (v0.5 alpha) = complete creator wedge — import, Premiere-grammar
+timeline v1, Hinglish subtitles + 4 caption styles, silence removal, auto-reframe 9:16,
+crop + rounded crop, 20 transitions, export, ~20-tool MCP with get_frame. **Viral
+Shorts, Enhance & Smooth, voice enhance, keying and color land at 1.0 (Phase 2), not
+in the MVP.** 1.0 = credible Premiere alternative for social work. 2.0 = credible AE
+alternative. Explicitly out of scope for v1: full
 Advanced-3D/PBR, Content-Aware Fill, multicam, broadcast caption standards, VR, OpenFX
 hosting.
 
@@ -101,10 +106,13 @@ API**. Never build the agent path as a bolted-on side door.
   TensorRT, models downloaded on demand) · MCP server on the official TypeScript SDK
   (stdio, `.mcpb` packaging, optional Streamable HTTP) · JSON project file + SQLite
   caches.
-- **Fast path:** Phase 0–1 is TypeScript + FFmpeg CLI + WebGPU canvas in Electron — no
-  Rust yet. The Rust engine replaces the executor in Phase 2–3. **The document format
-  and MCP tool surface are final from day one and never change** — only the machinery
-  underneath.
+- **Fast path:** Phase 0 builds on TypeScript + FFmpeg CLI + WebGPU canvas in Electron —
+  no Rust yet. The Rust engine then replaces the executor as performance demands.
+  (Note: the sources differ on timing — Doc 02 §3.1 says the swap happens in Phase 1–2,
+  Doc 03 §2 says Phase 2–3; Doc 03's Phase 2 build list concretely lands the Rust hot
+  paths, compositor + frame server, as "the performance release".) **The document
+  format and MCP tool surface are final from day one and never change** — only the
+  machinery underneath.
 - **`.sangam` project format rules (non-negotiable):** stable immutable IDs everywhere,
   never index addressing · rational time only `{num, den}`, never float seconds · flat
   and shallow entity maps · versioned + JSON-Schema validated with machine-readable
@@ -173,6 +181,12 @@ Strategy: **engine and MCP before most of the UI** ("headless editor, Claude as 
 user"). Wedge first (creator shorts workflow). Dogfood weekly. 10 alpha users end of
 Phase 1, 100 beta end of Phase 2.
 
+**Working assumptions (Doc 03 §1):** solo developer + Claude Code, full-time,
+desktop-first (Windows primary, macOS close behind), dev/test machine with an
+**NVIDIA RTX 4060-class GPU, 8 GB VRAM** — local-model choices must fit this baseline
+(anything needing more, e.g. SeedVR2 Max mode at 18–24 GB, is a cloud path, not a
+local default).
+
 | Phase | Duration (solo full-time) | Goal / headline |
 |---|---|---|
 | 0 · Proof of the loop | ~6 weeks | Claude edits a real video via MCP (~12 tools) and verifies visually; demo video; kill-check on Hinglish ASR quality |
@@ -181,8 +195,11 @@ Phase 1, 100 beta end of Phase 2.
 | 3 · Motion graphics | ~4 months | AE-class animation, kinetic type, full color/keying parity |
 | 4 · 1.0 launch | ~2 months | Onboarding, docs, pricing on, public launch |
 
-Total ≈ 14–16 months solo full-time (8–10 months for a team of 3; ×2.5 at ~15 h/week).
-Budget: software ₹0 by design; total cash to 1.0 ≈ ₹60k–1L lean.
+Total ≈ 14–16 months solo full-time (8–10 months for a team of 3). **Part-time
+contingency:** at ~15 h/week multiply durations by ~2.5 — and in that case treat the
+wedge (Phases 0–2) as the whole product for year one; Phase 3 (motion graphics) starts
+only if the wedge shows traction. Budget: software ₹0 by design; total cash to 1.0 ≈
+₹60k–1L lean.
 
 **First 14 days (Phase 0 start):** Days 1–2 repo + monorepo scaffold, `.sangam` JSON
 Schema v1, pick 5 real test videos · Days 3–5 FFmpeg command executor (cut/trim/concat/
