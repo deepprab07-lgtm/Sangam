@@ -421,6 +421,24 @@ describe('add_adjustment_clip', () => {
   });
 });
 
+describe('blend modes', () => {
+  it('sets, clears and validates a clip blend mode', () => {
+    const { doc, c1 } = setupTimeline();
+    const set = mustApply(doc, [{ op: 'set_clip_props', clip: c1, blend: 'screen' }]);
+    expect(set.doc.clips[c1]!.blend).toBe('screen');
+
+    // 'normal' and null both mean "plain overlay" — stored as absent.
+    const cleared = mustApply(set.doc, [{ op: 'set_clip_props', clip: c1, blend: 'normal' }]);
+    expect(cleared.doc.clips[c1]!.blend).toBeUndefined();
+    const nulled = mustApply(set.doc, [{ op: 'set_clip_props', clip: c1, blend: null }]);
+    expect(nulled.doc.clips[c1]!.blend).toBeUndefined();
+
+    const bad = applyEdits(doc, [{ op: 'set_clip_props', clip: c1, blend: 'sparkle' as never }]);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.issues[0]?.code).toBe('clip.bad_blend');
+  });
+});
+
 describe('add_text_clip', () => {
   it('creates the singleton text media, a styled effect and the clip', () => {
     const base = docWithMedia();

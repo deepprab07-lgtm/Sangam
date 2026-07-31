@@ -1,9 +1,9 @@
 /**
- * Reads and writes the Color-workspace-managed effects for one selected clip —
- * one effect per managed type (a Lumetri-style section each):
+ * Reads and writes the per-clip effects managed by the Color and Motion
+ * workspaces — one effect per managed type (a Lumetri-style section each):
  *
  *   color.basic · color.lut · color.creative · color.curves · color.wheels ·
- *   color.vignette · key.ultra
+ *   color.vignette · key.ultra · transform (Motion's animation target)
  *
  * Reading: the summary only carries fxCount (Doc 02 §6.1 — never dump the
  * whole document to a token-cheap surface), so the actual effect params are
@@ -81,6 +81,20 @@ export type KeyParams = {
   spill: number;
 };
 
+/**
+ * The AE-style animation core's target (Doc 01 §4.10) — x/y are output pixels
+ * from centre, scale and opacity percentages, rotation degrees. Every field is
+ * created up front because set_animation refuses a param the effect does not
+ * already carry (`animation.unknown_param`).
+ */
+export type TransformParams = {
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+};
+
 export const DEFAULT_BASIC: BasicParams = {
   temperature: 0,
   tint: 0,
@@ -122,11 +136,19 @@ export const DEFAULT_KEY: KeyParams = {
   spill: 0,
 };
 
+export const DEFAULT_TRANSFORM: TransformParams = {
+  x: 0,
+  y: 0,
+  scale: 100,
+  rotation: 0,
+  opacity: 100,
+};
+
 /* ------------------------------------------------------------------ */
 /* Managed-slot config table                                           */
 /* ------------------------------------------------------------------ */
 
-const SLOT_NAMES = ['basic', 'lut', 'creative', 'curves', 'wheels', 'vignette', 'key'] as const;
+const SLOT_NAMES = ['basic', 'lut', 'creative', 'curves', 'wheels', 'vignette', 'key', 'transform'] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
 const SLOTS: Record<SlotName, { type: string; commitLabel: string; removeLabel: string }> = {
@@ -145,6 +167,7 @@ const SLOTS: Record<SlotName, { type: string; commitLabel: string; removeLabel: 
   wheels: { type: 'color.wheels', commitLabel: 'adjust color wheels', removeLabel: 'remove color wheels' },
   vignette: { type: 'color.vignette', commitLabel: 'adjust vignette', removeLabel: 'remove vignette' },
   key: { type: 'key.ultra', commitLabel: 'adjust Ultra Key', removeLabel: 'remove Ultra Key' },
+  transform: { type: 'transform', commitLabel: 'adjust transform', removeLabel: 'remove transform' },
 };
 
 function decodeBase64Utf8(base64: string): string {
@@ -190,6 +213,7 @@ function emptyIds(): Record<SlotName, string | null> {
     wheels: null,
     vignette: null,
     key: null,
+    transform: null,
   };
 }
 
@@ -197,8 +221,19 @@ function emptyIds(): Record<SlotName, string | null> {
 export interface EffectSlot<T extends Record<string, number | string>> {
   params: T;
   hasEffect: boolean;
+  /**
+   * The effect's stable id, or null when the clip has none yet. Needed by
+   * anything that addresses the effect directly — e.g. the Motion workspace's
+   * set_animation ops, which key on (effect, param).
+   */
+  effectId: string | null;
   /** Full params object — commit sends every field, the engine has no partial update. */
   commit: (params: T) => Promise<void>;
+  /**
+   * The effect id, creating it (with the slot defaults) if the clip has none.
+   * Returns null when the create failed — the caller must not proceed.
+   */
+  ensure: () => Promise<string | null>;
   /** apply_edits remove_effect + clears the cached id (no-op when absent). */
   remove: () => Promise<void>;
 }
@@ -214,6 +249,7 @@ export interface UseClipEffects {
   wheels: EffectSlot<WheelsParams>;
   vignette: EffectSlot<VignetteParams>;
   key: EffectSlot<KeyParams>;
+  transform: EffectSlot<TransformParams>;
 }
 
 export function useClipEffects(clipId: string | null): UseClipEffects {
@@ -305,6 +341,34 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
     [clipId, mutate],
   );
 
+  /**
+   * Like commitSlot's create branch, but it hands the new id back: the Motion
+   * workspace has to name the effect in the very next op (set_animation), so
+   * "create it if missing, then tell me its id" is one call, not a race
+   * against the post-mutate document re-read.
+   */
+  const ensureSlot = useCallback(
+    async (name: SlotName, params: EffectParams): Promise<string | null> => {
+      if (clipId === null) return null;
+      const cached = idsRef.current[name];
+      if (cached !== null) return cached;
+      setError(null);
+      const cfg = SLOTS[name];
+      try {
+        const ops: WireEditOp[] = [{ op: 'add_effect', clip: clipId, type: cfg.type, params }];
+        const res = await mutate(() => invoke('apply_edits', { ops, description: cfg.commitLabel }));
+        if (!res.ok) throw new Error('add_effect failed');
+        const newId = res.results?.[0]?.created[0] ?? null;
+        idsRef.current[name] = newId;
+        return newId;
+      } catch (err) {
+        setError(describeError(err));
+        return null;
+      }
+    },
+    [clipId, mutate],
+  );
+
   const removeSlot = useCallback(
     async (name: SlotName): Promise<void> => {
       const effectId = idsRef.current[name];
@@ -325,12 +389,17 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
   // Spread into a fresh object literal on commit: the param aliases have
   // concrete property types, and TS wants the literal's exact types when
   // assigning to Record<string, number | string | boolean>.
-  const slot = <T extends Record<string, number | string>>(name: SlotName, defaults: T): EffectSlot<T> => ({
-    params: readParams(found[name], defaults),
-    hasEffect: found[name] !== null,
-    commit: (params: T) => commitSlot(name, { ...params }),
-    remove: () => removeSlot(name),
-  });
+  const slot = <T extends Record<string, number | string>>(name: SlotName, defaults: T): EffectSlot<T> => {
+    const params = readParams(found[name], defaults);
+    return {
+      params,
+      hasEffect: found[name] !== null,
+      effectId: found[name]?.id ?? null,
+      commit: (next: T) => commitSlot(name, { ...next }),
+      ensure: () => ensureSlot(name, { ...params }),
+      remove: () => removeSlot(name),
+    };
+  };
 
   return {
     loading,
@@ -342,5 +411,6 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
     wheels: slot('wheels', DEFAULT_WHEELS),
     vignette: slot('vignette', DEFAULT_VIGNETTE),
     key: slot('key', DEFAULT_KEY),
+    transform: slot('transform', DEFAULT_TRANSFORM),
   };
 }

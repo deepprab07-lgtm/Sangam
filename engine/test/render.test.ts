@@ -22,6 +22,7 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 let mediaDir: string;
 let testMp4: string;
 let redMp4: string;
+let greyMp4: string;
 let stillPng: string;
 const renderer = new FfmpegRenderer();
 
@@ -33,6 +34,7 @@ beforeAll(async () => {
   mediaDir = await mkdtemp(join(tmpdir(), 'sangam-render-test-'));
   testMp4 = join(mediaDir, 'test.mp4');
   redMp4 = join(mediaDir, 'red.mp4');
+  greyMp4 = join(mediaDir, 'grey.mp4');
   stillPng = join(mediaDir, 'still.png');
   // Moving test pattern with a sine tone (the "real footage" stand-in).
   await ffmpeg([
@@ -51,6 +53,12 @@ beforeAll(async () => {
     '-f', 'lavfi', '-i', 'color=c=0x00FF00:duration=10:size=640x360:rate=30',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
     join(mediaDir, 'green.mp4'),
+  ]);
+  // Mid-grey clip: the base layer for blend-mode tests.
+  await ffmpeg([
+    '-f', 'lavfi', '-i', 'color=c=0x808080:duration=10:size=640x360:rate=30',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+    join(mediaDir, 'grey.mp4'),
   ]);
   // A PNG still from one testsrc2 frame.
   await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-frames:v', '1', stillPng]);
@@ -697,6 +705,39 @@ describe('FfmpegRenderer.renderFrame', () => {
     const late = await pngToRaw((await renderer.renderFrame(doc, { at: rt(39, 10), width: 320 })).png);
     expect(countWhite(early)).toBe(0); // fully transparent at the head
     expect(countWhite(late)).toBeGreaterThan(300); // opaque at the tail
+  }, 90_000);
+
+  it('composites a layer with a blend mode instead of a plain overlay', async () => {
+    // Red over a mid-grey base: 'screen' brightens, 'multiply' darkens.
+    const build = (blend: string): SangamDocument => {
+      const doc = makeDoc({
+        width: 320,
+        height: 180,
+        clips: [{ id: 'c_1', media: 'm_grey', start: rt(0, 1), dur: rt(4, 1) }],
+      });
+      doc.media['m_grey'] = {
+        id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
+        width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+      };
+      doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+      doc.clips['c_top'] = {
+        id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+        fx: [], speed: rt(1, 1), volume: 1, blend: blend as never,
+      };
+      return doc;
+    };
+
+    const normal = await pngToRaw((await renderer.renderFrame(build('normal'), { at: rt(1, 1), width: 320 })).png);
+    const screen = await pngToRaw((await renderer.renderFrame(build('screen'), { at: rt(1, 1), width: 320 })).png);
+    const multiply = await pngToRaw((await renderer.renderFrame(build('multiply'), { at: rt(1, 1), width: 320 })).png);
+
+    const green = (raw: Buffer): number => px(raw, 320, 160, 90)[1];
+    // Plain overlay hides the base entirely (pure red: no green).
+    expect(green(normal)).toBeLessThan(60);
+    // screen(red, grey) lifts the other channels above pure red...
+    expect(green(screen)).toBeGreaterThan(green(normal) + 40);
+    // ...while multiply(red, grey) darkens red rather than brightening.
+    expect(px(multiply, 320, 160, 90)[0]).toBeLessThan(px(normal, 320, 160, 90)[0] - 30);
   }, 90_000);
 
   it('respects clip.in and renders deterministically', async () => {

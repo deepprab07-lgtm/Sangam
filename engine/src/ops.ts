@@ -29,6 +29,8 @@ import {
   newTrackId,
   type CaptionStyleId,
   type Clip,
+  BLEND_MODES,
+  type BlendMode,
   type CropParams,
   type EaseKind,
   type TransitionKind,
@@ -71,6 +73,8 @@ export type EditOp =
       crop?: CropParams | null;
       speed?: RationalTime;
       volume?: number;
+      /** Layer blend mode; 'normal' (or null) restores plain compositing. */
+      blend?: BlendMode | null;
     }
   | {
       op: 'add_effect';
@@ -499,6 +503,12 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (op.speed !== undefined) {
         if (op.speed.num <= 0) fail('clip.bad_speed', `/clips/${clip.id}`, `speed must be positive`);
         clip.speed = op.speed;
+      }
+      if (op.blend !== undefined) {
+        if (op.blend === null || op.blend === 'normal') delete clip.blend;
+        else if (!(BLEND_MODES as readonly string[]).includes(op.blend)) {
+          fail('clip.bad_blend', `/clips/${clip.id}`, `unknown blend mode "${op.blend}"`);
+        } else clip.blend = op.blend;
       }
       if (op.volume !== undefined) {
         if (op.volume < 0 || op.volume > 2) {

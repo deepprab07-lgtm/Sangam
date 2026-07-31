@@ -88,3 +88,49 @@ export function transitionAt(
   }
   return undefined;
 }
+
+/**
+ * Our blend-mode names → ffmpeg `blend` all_mode values (Doc 01 §4.10).
+ * Names follow the Photoshop/AE vocabulary; the mapping is explicit so the
+ * catalog can stay stable even if ffmpeg renames a mode.
+ */
+export const FFMPEG_BLEND_BY_MODE: Record<string, string> = {
+  darken: 'darken',
+  multiply: 'multiply',
+  color_burn: 'burn',
+  lighten: 'lighten',
+  screen: 'screen',
+  color_dodge: 'dodge',
+  add: 'addition',
+  overlay: 'overlay',
+  soft_light: 'softlight',
+  hard_light: 'hardlight',
+  vivid_light: 'vividlight',
+  linear_light: 'linearlight',
+  pin_light: 'pinlight',
+  hard_mix: 'hardmix',
+  hard_overlay: 'hardoverlay',
+  difference: 'difference',
+  exclusion: 'exclusion',
+  subtract: 'subtract',
+  divide: 'divide',
+  negation: 'negation',
+  glow: 'glow',
+  reflect: 'reflect',
+  freeze: 'freeze',
+  heat: 'heat',
+  phoenix: 'phoenix',
+  average: 'average',
+  geometric: 'geometric',
+  harmonic: 'harmonic',
+  grain_merge: 'grainmerge',
+  grain_extract: 'grainextract',
+  stain: 'stain',
+  bleach: 'bleach',
+  extremity: 'extremity',
+  soft_difference: 'softdifference',
+  interpolate: 'interpolate',
+  and: 'and',
+  or: 'or',
+  xor: 'xor',
+};

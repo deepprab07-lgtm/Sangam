@@ -8,11 +8,11 @@ import { CaptionsWorkspace } from './panels/CaptionsWorkspace.tsx';
 import { AiToolsWorkspace } from './panels/AiToolsWorkspace.tsx';
 import { ExportWorkspace } from './panels/ExportWorkspace.tsx';
 import { ColorWorkspace } from './panels/ColorWorkspace.tsx';
+import { MotionWorkspace } from './panels/MotionWorkspace.tsx';
 
 /**
- * Seven workspaces per Doc 04 §3 — Phase 1 v0 ships Edit, Captions and AI
- * Tools; the rest are honest placeholders whose empty states teach what's
- * coming.
+ * Seven workspaces per Doc 04 §3 — only Media is still an honest placeholder;
+ * Edit, Motion, Color, Captions, AI Tools and Export are real.
  */
 const WORKSPACES = ['Media', 'Edit', 'Motion', 'Color', 'Captions', 'AI Tools', 'Export'] as const;
 type Workspace = (typeof WORKSPACES)[number];
@@ -20,8 +20,6 @@ type Workspace = (typeof WORKSPACES)[number];
 function PlaceholderWorkspace({ name }: { name: Workspace }) {
   const phase: Record<string, string> = {
     Media: 'Import and organize arrive here in Phase 1 — for now, use the bin in Edit.',
-    Motion: 'Keyframes, graph editor and text animators land in Phase 3.',
-    Export: 'Preset-driven export UI is coming — exports run from the Edit workspace today.',
   };
   return (
     <div className="workspace-grid" style={{ gridTemplateColumns: '1fr' }}>
@@ -119,6 +117,8 @@ export function App() {
           <ExportWorkspace />
         ) : workspace === 'Color' ? (
           <ColorWorkspace />
+        ) : workspace === 'Motion' ? (
+          <MotionWorkspace />
         ) : (
           <PlaceholderWorkspace name={workspace} />
         )}

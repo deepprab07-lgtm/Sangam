@@ -123,6 +123,15 @@ export const SANGAM_SCHEMA_V1 = {
             required: ['left', 'top', 'right', 'bottom', 'radius'],
             additionalProperties: false,
           },
+          blend: {
+            enum: [
+              'normal','darken','multiply','color_burn','lighten','screen','color_dodge','add','overlay',
+              'soft_light','hard_light','vivid_light','linear_light','pin_light','hard_mix','hard_overlay',
+              'difference','exclusion','subtract','divide','negation','glow','reflect','freeze','heat',
+              'phoenix','average','geometric','harmonic','grain_merge','grain_extract','stain','bleach',
+              'extremity','soft_difference','interpolate','and','or','xor',
+            ],
+          },
           speed: positiveRationalTime,
           volume: { type: 'number', minimum: 0, maximum: 2 },
         },

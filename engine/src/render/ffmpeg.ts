@@ -53,7 +53,7 @@ import {
 } from '@sangam/formats';
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
 import { animatedEffectPlan, effectFilters, filterPath } from './effects.js';
-import { XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
+import { FFMPEG_BLEND_BY_MODE, XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
 import { encodePngRgb24 } from './png.js';
 import { sharedRustFrames, type ComposeLayer } from './rust-frames.js';
 import { generateAss } from './ass.js';
@@ -656,7 +656,17 @@ export class FfmpegRenderer implements Renderer {
         filters.push(`[${k}:v]${clipSteps(clip).join(',')},${fitFilter(seqW, seqH, flags)}${maskTail}[s${k}]`);
         // transform x/y ride on the compositing overlay, not the clip chain.
         const off = transformOffset(doc, clip, toSeconds(req.at) - toSeconds(clip.start));
-        filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2+(${off.x}):y=(H-h)/2+(${off.y})[o${k}]`);
+        const blendMode = clip.blend && clip.blend !== 'normal' ? FFMPEG_BLEND_BY_MODE[clip.blend] : undefined;
+        if (blendMode !== undefined) {
+          // blend needs both inputs at the same size, so pad the (possibly
+          // offset) layer onto a full-frame canvas first.
+          filters.push(
+            `[s${k}]pad=${seqW}:${seqH}:(ow-iw)/2+(${off.x}):(oh-ih)/2+(${off.y}):black[bl${k}]`,
+          );
+          filters.push(`[${cur}][bl${k}]blend=all_mode=${blendMode}:shortest=1[o${k}]`);
+        } else {
+          filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2+(${off.x}):y=(H-h)/2+(${off.y})[o${k}]`);
+        }
         cur = `o${k}`;
       }
 
@@ -988,10 +998,19 @@ export class FfmpegRenderer implements Renderer {
               const start = sec(clip.start);
               const end = sec(add(clip.start, clip.dur));
               const off = transformOffset(doc, clip, toSeconds(clip.dur) / 2, true);
-              filters.push(
-                `[${cur}][v${i}]overlay=x='(W-w)/2+(${off.x})':y='(H-h)/2+(${off.y})':eof_action=pass:` +
-                  `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
-              );
+              const blendMode = clip.blend && clip.blend !== 'normal' ? FFMPEG_BLEND_BY_MODE[clip.blend] : undefined;
+              if (blendMode !== undefined) {
+                filters.push(`[v${i}]pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black[bp${i}]`);
+                filters.push(
+                  `[${cur}][bp${i}]blend=all_mode=${blendMode}:shortest=1:` +
+                    `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
+                );
+              } else {
+                filters.push(
+                  `[${cur}][v${i}]overlay=x='(W-w)/2+(${off.x})':y='(H-h)/2+(${off.y})':eof_action=pass:` +
+                    `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
+                );
+              }
               cur = `b${i}`;
             }
             continue;

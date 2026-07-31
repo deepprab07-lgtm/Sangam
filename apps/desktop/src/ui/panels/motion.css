@@ -1,0 +1,210 @@
+/* Motion workspace (Doc 04 §3 / §6 tokens): monitor + Effect Controls above,
+   keyframe lanes across the bottom. Red is reserved — the playhead line, the
+   armed stopwatch and the selected keyframe are the only red things here;
+   everything else uses the neutral bright/muted tokens. Nothing on the lanes
+   animates (Doc 04: zero motion on time-based strips except the playhead). */
+
+.motion-ws {
+  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-rows: minmax(0, 1fr) minmax(140px, 0.55fr);
+  grid-template-areas:
+    'viewer props'
+    'lanes lanes';
+}
+
+.motion-viewer {
+  grid-area: viewer;
+}
+
+.motion-props {
+  grid-area: props;
+}
+
+.motion-lanes {
+  grid-area: lanes;
+}
+
+/* ---------- properties ---------- */
+
+.motion-props-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+}
+
+.motion-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-bright);
+  font-weight: 600;
+  font-size: 12px;
+  padding: 2px 0 4px;
+}
+
+.motion-hint {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.motion-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 72px 20px 24px;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.motion-row-label {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.motion-row.animated .motion-row-label {
+  color: var(--text-bright);
+}
+
+.motion-row-input {
+  width: 100%;
+  padding: 3px 6px;
+  font-size: 12px;
+  text-align: right;
+}
+
+.motion-row-unit {
+  font-size: 11px;
+}
+
+.motion-row-add {
+  padding: 3px;
+  justify-content: center;
+}
+
+/* Stopwatch: off = muted outline, on = red (an ACTIVE recording-style state,
+   which is exactly what red is for). The ring gives a non-color cue too. */
+.motion-stopwatch {
+  padding: 3px;
+  justify-content: center;
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+.motion-stopwatch:hover {
+  color: var(--text-primary);
+  background: var(--bg-raised);
+}
+
+.motion-stopwatch.on {
+  color: var(--text-bright);
+  background: var(--red-tint);
+  border-color: var(--red);
+}
+
+.motion-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* ---------- keyframe lanes ---------- */
+
+.motion-lane-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+}
+
+.motion-kf-inspector {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.motion-kf-inspector select {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
+.motion-lane-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+}
+
+.motion-lane-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.motion-lane-dur {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-align: right;
+}
+
+.motion-lane {
+  position: relative;
+  height: 24px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.motion-lane-playhead {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 1px;
+  background: var(--red);
+  pointer-events: none;
+}
+
+/* A diamond, AE-style: a rotated square. */
+.motion-kf {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 1px;
+  background: var(--text-primary);
+  border: 1px solid var(--bg-base);
+  transform: translate(-50%, -50%) rotate(45deg);
+  cursor: ew-resize;
+  transition: none;
+}
+
+.motion-kf:hover {
+  background: var(--text-bright);
+}
+
+.motion-kf.selected {
+  background: var(--red);
+  border-color: var(--text-bright);
+}
+
+/* Hold keys read as squares, not diamonds — the shape IS the cue, so the
+   ease is legible without relying on color. */
+.motion-kf.hold {
+  transform: translate(-50%, -50%);
+  border-radius: 1px;
+}

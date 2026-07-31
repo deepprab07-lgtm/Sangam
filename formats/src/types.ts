@@ -77,6 +77,55 @@ export interface CropParams {
   feather?: number;
 }
 
+/**
+ * Layer blend modes (Doc 01 §4.10). Our names follow the Photoshop/After
+ * Effects vocabulary creators know; each maps onto an ffmpeg `blend` mode in
+ * the renderer. 'normal' is the default and composites with a plain overlay.
+ */
+export const BLEND_MODES = [
+  'normal',
+  'darken',
+  'multiply',
+  'color_burn',
+  'lighten',
+  'screen',
+  'color_dodge',
+  'add',
+  'overlay',
+  'soft_light',
+  'hard_light',
+  'vivid_light',
+  'linear_light',
+  'pin_light',
+  'hard_mix',
+  'hard_overlay',
+  'difference',
+  'exclusion',
+  'subtract',
+  'divide',
+  'negation',
+  'glow',
+  'reflect',
+  'freeze',
+  'heat',
+  'phoenix',
+  'average',
+  'geometric',
+  'harmonic',
+  'grain_merge',
+  'grain_extract',
+  'stain',
+  'bleach',
+  'extremity',
+  'soft_difference',
+  'interpolate',
+  'and',
+  'or',
+  'xor',
+] as const;
+
+export type BlendMode = (typeof BLEND_MODES)[number];
+
 export interface Clip {
   id: ClipId;
   track: TrackId;
@@ -89,6 +138,8 @@ export interface Clip {
   start: RationalTime;
   fx: EffectId[];
   crop?: CropParams;
+  /** Layer blend mode (Doc 01 §4.10); absent or 'normal' = plain overlay. */
+  blend?: BlendMode;
   /** Playback speed multiplier as a rational (1/1 = normal). */
   speed: RationalTime;
   /** Linear gain 0..2 applied to this clip's audio. */

@@ -62,6 +62,7 @@ export const editOpInput = z.discriminatedUnion('op', [
     crop: cropInput.nullable().optional(),
     speed: timeInput.optional(),
     volume: z.number().min(0).max(2).optional(),
+    blend: z.string().nullable().optional().describe('Layer blend mode, e.g. screen|multiply|add; null or "normal" clears it.'),
   }),
   z.object({
     op: z.literal('add_effect'),
@@ -234,6 +235,7 @@ export function toEditOp(input: EditOpInput): EditOp {
       }
       if (input.speed !== undefined) out.speed = toRational(input.speed);
       if (input.volume !== undefined) out.volume = input.volume;
+      if (input.blend !== undefined) out.blend = input.blend as never;
       return out;
     }
     case 'add_effect': {
