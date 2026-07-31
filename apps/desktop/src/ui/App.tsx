@@ -1,5 +1,8 @@
 import { useState } from 'react';
+import { HelpCircle } from 'lucide-react';
 import { ProjectProvider, useProject } from './store.tsx';
+import { hasOnboarded } from './prefs.ts';
+import { Onboarding } from './panels/Onboarding.tsx';
 import { MediaBin } from './panels/MediaBin.tsx';
 import { Viewer } from './panels/Viewer.tsx';
 import { Timeline } from './panels/Timeline.tsx';
@@ -52,10 +55,12 @@ function HostBanner() {
 export function App() {
   const [workspace, setWorkspace] = useState<Workspace>('Edit');
   const [claudeCollapsed, setClaudeCollapsed] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(() => !hasOnboarded());
 
   return (
     <ProjectProvider>
       <div className="app">
+        {setupOpen && <Onboarding onClose={() => setSetupOpen(false)} />}
         <HostBanner />
         <div className="topbar">
           <div className="brand">
@@ -73,7 +78,15 @@ export function App() {
               </button>
             ))}
           </nav>
-          <div className="topbar-right" />
+          <div className="topbar-right">
+            <button
+              className="ghost"
+              title="Show the setup and capability check again"
+              onClick={() => setSetupOpen(true)}
+            >
+              <HelpCircle size={14} />
+            </button>
+          </div>
         </div>
 
         {workspace === 'Edit' ? (

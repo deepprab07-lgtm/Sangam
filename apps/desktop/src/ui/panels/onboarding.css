@@ -1,0 +1,174 @@
+/* First-run setup (Doc 04 §6). Red only on the primary action and the
+   active step dot — never on the warning rows, which use a shape cue. */
+
+.onboarding-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(14, 15, 18, 0.82);
+  padding: 24px;
+}
+
+.onboarding-card {
+  position: relative;
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.onboarding-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 4px 6px;
+}
+
+.onboarding-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-bright);
+}
+
+.onboarding-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.onboarding-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.onboarding-caps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.onboarding-caps li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  font-size: 12px;
+}
+
+.onboarding-caps li.ok > svg {
+  color: var(--success);
+  flex: none;
+  margin-top: 1px;
+}
+
+.onboarding-caps li.warn > svg {
+  color: var(--text-muted);
+  flex: none;
+  margin-top: 1px;
+}
+
+.onboarding-caps li span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.onboarding-caps strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.onboarding-caps .muted {
+  word-break: break-word;
+}
+
+.onboarding-verdict {
+  color: var(--text-primary);
+  border-left: 2px solid var(--red);
+  padding-left: 10px;
+}
+
+.onboarding-langs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onboarding-lang {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: 0;
+  background: var(--bg-raised);
+}
+
+.onboarding-lang.active {
+  border-color: var(--red);
+}
+
+.onboarding-lang strong {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.onboarding-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.onboarding-steps strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.onboarding-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.onboarding-dots {
+  display: flex;
+  gap: 5px;
+  margin-right: auto;
+}
+
+.onboarding-dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.onboarding-dots span.active {
+  background: var(--red);
+}

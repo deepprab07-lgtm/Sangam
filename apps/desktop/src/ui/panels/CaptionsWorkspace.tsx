@@ -17,7 +17,9 @@ import type { CaptionTrack, RationalTime } from '@sangam/formats';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import type { WireEditOp } from '../../shared/commands.ts';
+import { CaptionGenerator } from './CaptionGenerator.tsx';
 import './claude.css';
+import './captions.css';
 
 const STYLES: Array<{ id: CaptionTrack['style']; name: string }> = [
   { id: 'karaoke_fill', name: 'Karaoke Fill' },
@@ -92,6 +94,8 @@ export function CaptionsWorkspace() {
 
   const [track, setTrack] = useState<CaptionTrack | null>(null);
   const [docLoaded, setDocLoaded] = useState(false);
+  /** Style for a track that does not exist yet — the generator's picker. */
+  const [newStyle, setNewStyle] = useState<CaptionTrack['style']>('karaoke_fill');
   const [editing, setEditing] = useState<{ itemId: string; value: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [applyingStyle, setApplyingStyle] = useState<CaptionTrack['style'] | null>(null);
@@ -227,13 +231,16 @@ export function CaptionsWorkspace() {
 
   if (docLoaded && !track) {
     return (
-      <div className="workspace-grid" style={{ gridTemplateColumns: '1fr' }}>
+      <div className="workspace-grid" style={{ gridTemplateColumns: '1fr minmax(300px, 380px) 1fr' }}>
+        <div />
         <div className="panel">
-          <div className="empty-state">
-            <CaptionsIcon size={20} />
-            <span>Transcribe a clip in the Edit workspace first — or ask Claude.</span>
+          <div className="panel-header">
+            <CaptionsIcon size={13} />
+            Generate captions
           </div>
+          <CaptionGenerator style={newStyle} onStyleChange={setNewStyle} styles={STYLES} />
         </div>
+        <div />
       </div>
     );
   }
