@@ -37,10 +37,12 @@ import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { ClipChip } from '../components/ClipChip.tsx';
 import { TrackHeader } from '../components/TrackHeader.tsx';
+import { TransitionControls, TRANSITION_KIND_LABELS } from '../components/TransitionControls.tsx';
 import './panels.css';
 
 type SummaryTrack = TimelineSummary['tracks'][number];
 type SummaryClip = SummaryTrack['clips'][number];
+type SummaryTransition = TimelineSummary['transitions'][number];
 
 const HEADER_W = 132;
 const RULER_H = 26;
@@ -131,6 +133,7 @@ export function Timeline() {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [issue, setIssue] = useState<string | null>(null);
   const [trackUi, setTrackUi] = useState<Record<string, { locked: boolean; muted: boolean }>>({});
+  const [selectedTransitionId, setSelectedTransitionId] = useState<string | null>(null);
 
   const fps = parseFps(summary?.settings.fps);
   const frameSec = 1 / fps;
@@ -148,6 +151,27 @@ export function Timeline() {
   }, [summary]);
 
   const ticks = useMemo(() => buildTicks(contentSec, zoom, fps), [contentSec, zoom, fps]);
+
+  /** The selected clip touches a next clip on its track exactly (a valid cut for add_transition). */
+  const adjacentForSelectedClip = useMemo(() => {
+    if (summary === null || selectedClipId === null) return null;
+    for (const track of summary.tracks) {
+      const idx = track.clips.findIndex((c) => c.id === selectedClipId);
+      if (idx === -1) continue;
+      const clip = track.clips[idx];
+      const next = track.clips[idx + 1];
+      if (clip && next && Math.abs(next.startSeconds - (clip.startSeconds + clip.durationSeconds)) < 1e-6) {
+        return { fromClip: clip.id };
+      }
+      return null;
+    }
+    return null;
+  }, [summary, selectedClipId]);
+
+  const selectedTransition = useMemo<SummaryTransition | null>(() => {
+    if (summary === null || selectedTransitionId === null) return null;
+    return summary.transitions.find((t) => t.id === selectedTransitionId) ?? null;
+  }, [summary, selectedTransitionId]);
 
   /* ---------- command plumbing ---------- */
 
@@ -297,6 +321,7 @@ export function Timeline() {
       ghostDur: clip.durationSeconds,
       moved: false,
     };
+    setSelectedTransitionId(null);
     dragRef.current = initial;
     setDrag(initial);
     const ctx = snapCtxFor(clip.id);
@@ -374,7 +399,13 @@ export function Timeline() {
       }
       return;
     }
+    setSelectedTransitionId(null);
     setSelectedClipId(clip.id);
+  };
+
+  const onTransitionClick = (id: string): void => {
+    setSelectedClipId(null);
+    setSelectedTransitionId((cur) => (cur === id ? null : id));
   };
 
   const toggleTrackUi = (id: string, key: 'locked' | 'muted'): void => {
@@ -424,6 +455,27 @@ export function Timeline() {
       onTrimStart={(e, edge) => beginClipDrag(e, clip, track.id, edge === 'in' ? 'trim-in' : 'trim-out')}
     />
   );
+
+  const renderTransition = (tr: SummaryTransition) => {
+    const width = Math.max(10, tr.durSeconds * zoom);
+    const left = tr.cutSeconds * zoom - width / 2;
+    return (
+      <div
+        key={tr.id}
+        className={`tl-transition ${tr.id === selectedTransitionId ? 'selected' : ''}`}
+        data-testid={`transition-${tr.id}`}
+        data-selected={tr.id === selectedTransitionId ? 'true' : 'false'}
+        style={{ left, width }}
+        title={`${TRANSITION_KIND_LABELS[tr.kind]} · ${tr.durSeconds.toFixed(2)}s`}
+        role="button"
+        tabIndex={-1}
+        onClick={(e) => {
+          e.stopPropagation();
+          onTransitionClick(tr.id);
+        }}
+      />
+    );
+  };
 
   const hasRows = summary !== null && (displayTracks.length > 0 || summary.captionTracks.length > 0);
 
@@ -489,6 +541,17 @@ export function Timeline() {
         <button className="ghost" aria-label="Scroll to playhead" title="Scroll to playhead" onClick={scrollToPlayhead}>
           <LocateFixed size={14} />
         </button>
+        <TransitionControls
+          adjacent={selectedTransition === null ? adjacentForSelectedClip : null}
+          selected={
+            selectedTransition === null
+              ? null
+              : { id: selectedTransition.id, kind: selectedTransition.kind, durSeconds: selectedTransition.durSeconds }
+          }
+          onApply={applyOps}
+          onAdded={() => undefined}
+          onRemoved={() => setSelectedTransitionId(null)}
+        />
         {issue !== null && (
           <span className="tl-issue muted">
             <AlertTriangle size={12} style={{ flex: 'none' }} />
@@ -573,6 +636,7 @@ export function Timeline() {
                 />
                 <div className="tl-lane">
                   {track.clips.map((clip) => renderClip(track, clip))}
+                  {(summary?.transitions ?? []).filter((tr) => tr.track === track.id).map(renderTransition)}
                   {drag !== null && drag.trackId === track.id && drag.moved && (
                     <div
                       className="tl-ghost"

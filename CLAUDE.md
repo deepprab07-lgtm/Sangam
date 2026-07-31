@@ -333,8 +333,19 @@ BYO API keys always allowed at zero markup.
   toggles, browser save); timeline waveform strips (get_waveform, disk-cached);
   effect lifecycle ops set_effect_params + remove_effect in apply_edits everywhere.
   195 tests (135 TS + 60 Python).
-- Phase 2 remaining: waveform strips→proxies, Rust engine hot paths (the
-  performance release), background removal + real model backends (needs GPU),
-  transitions library, speed ramps/slip/slide, nesting/adjustment layers.
+- **2026-07-31 (Phase 2 wave 3): transitions + proxies SHIPPED.** Optional
+  transitions map in .sangam v1 (additive; adjacency + handle validation, orphan
+  sweep on destructive edits); 20-kind catalog (crossfade/dips/wipes/slides/
+  smooths/circles/radial/pixelize/zoom/dissolve/distance) rendered via xfade in
+  BOTH the frame server and export (per-track chained runs; audio hard-cut v0);
+  add/set/remove_transition ops in apply_edits everywhere; timeline transition
+  chips + TransitionControls UI; 720p all-intra scrubbing proxies (make_proxy job,
+  draft renders auto-switch, PROXY badge in bin). 209 tests (149 TS + 60 Python).
+  Known: formats' id.ts uses node:crypto — browser UI must type-only import from
+  @sangam/formats (TransitionControls documents the pattern).
+- Phase 2 remaining: Rust engine hot paths (the performance release), background
+  removal + real GPU model backends (user's machine), audio crossfades on
+  transitions, speed ramps/slip/slide, nesting/adjustment layers, mixed-run
+  transition test coverage.
 - Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
   Phase 2; then Rust engine hot paths (the performance release).

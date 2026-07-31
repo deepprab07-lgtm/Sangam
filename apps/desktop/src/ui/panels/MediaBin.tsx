@@ -4,11 +4,12 @@
  * a colored kind badge until real thumbnails arrive.
  */
 
-import { useState } from 'react';
-import { AudioLines, Film, Image as ImageIcon, Import, ListPlus } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AudioLines, Film, Image as ImageIcon, Import, ListPlus, Loader2 } from 'lucide-react';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import { baseName, useMediaList, type MediaListItem } from '../hooks/useMediaList.ts';
+import { useAiJob } from '../hooks/useAiJob.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import './panels.css';
@@ -32,8 +33,41 @@ export function MediaBin() {
   const [importPath, setImportPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [proxyingMediaId, setProxyingMediaId] = useState<string | null>(null);
+  const { status: proxyStatus, busy: proxyBusy, start: startProxyJob } = useAiJob();
 
   const selected: MediaListItem | null = items.find((item) => item.id === selectedId) ?? null;
+
+  // Same pattern as AiToolsWorkspace: poll_state's own refresh loop would
+  // eventually pick up the job's completion (its callback bumps seq), but
+  // refreshing here as soon as OUR job settles keeps the row's spinner and
+  // PROXY badge in step without waiting on the 2s poll.
+  useEffect(() => {
+    if (proxyingMediaId === null || proxyBusy || proxyStatus === null) return;
+    if (proxyStatus.state === 'done') {
+      setStatus(`Proxy ready for ${items.find((m) => m.id === proxyingMediaId)?.name ?? proxyingMediaId}`);
+      void refresh();
+    } else if (proxyStatus.state === 'error') {
+      setStatus(proxyStatus.error ?? 'proxy job failed');
+    }
+    setProxyingMediaId(null);
+    // items is intentionally excluded — it would re-run this effect on every
+    // list refresh (including the one this effect itself triggers).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proxyStatus, proxyBusy, proxyingMediaId, refresh]);
+
+  const makeProxyFor = async (mediaId: string): Promise<void> => {
+    if (proxyBusy) return;
+    setProxyingMediaId(mediaId);
+    setStatus(null);
+    try {
+      const res = await invoke('make_proxy', { mediaId });
+      startProxyJob(res.jobId);
+    } catch (err) {
+      setStatus(describeError(err));
+      setProxyingMediaId(null);
+    }
+  };
 
   const doImport = async (): Promise<void> => {
     const path = importPath.trim();
@@ -146,8 +180,31 @@ export function MediaBin() {
                       {item.width}×{item.height}
                     </span>
                   )}
+                  {item.hasProxy && (
+                    <span className="bin-proxy-badge" title="Scrubbing proxy generated">
+                      PROXY
+                    </span>
+                  )}
                 </span>
               </span>
+              {item.kind === 'video' && (
+                <button
+                  className="ghost bin-proxy-btn"
+                  aria-label={`Make proxy for ${item.name}`}
+                  title="Generate a 720p scrubbing proxy (make_proxy)"
+                  disabled={proxyBusy && proxyingMediaId === item.id}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void makeProxyFor(item.id);
+                  }}
+                >
+                  {proxyBusy && proxyingMediaId === item.id ? (
+                    <Loader2 size={12} className="spin" />
+                  ) : (
+                    'Make proxy'
+                  )}
+                </button>
+              )}
             </div>
           ))
         )}

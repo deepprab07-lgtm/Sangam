@@ -15,6 +15,7 @@ import {
   type RationalTime,
   type SangamDocument,
   type Track,
+  type TransitionKind,
 } from '@sangam/formats';
 
 export function sequenceDuration(doc: SangamDocument): RationalTime {
@@ -146,6 +147,15 @@ export interface TimelineSummary {
     wordCount: number;
     firstWords: string;
   }>;
+  /** Transitions sitting on cuts (Doc 01 §4.7); empty when the doc has none. */
+  transitions: Array<{
+    id: string;
+    track: string;
+    fromClip: string;
+    kind: TransitionKind;
+    durSeconds: number;
+    cutSeconds: number;
+  }>;
 }
 
 /**
@@ -195,5 +205,17 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
         .map((w) => w.text)
         .join(' '),
     })),
+    transitions: Object.values(doc.transitions ?? {}).map((tr) => {
+      const fromClip = doc.clips[tr.fromClip];
+      const cutSeconds = fromClip !== undefined ? toSeconds(add(fromClip.start, fromClip.dur)) : 0;
+      return {
+        id: tr.id,
+        track: tr.track,
+        fromClip: tr.fromClip,
+        kind: tr.kind,
+        durSeconds: toSeconds(tr.dur),
+        cutSeconds,
+      };
+    }),
   };
 }

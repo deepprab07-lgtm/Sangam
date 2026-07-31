@@ -97,6 +97,25 @@
   font-size: 11px;
 }
 
+.bin-proxy-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--red);
+  background: var(--red-tint);
+  border: 1px solid #7c343a;
+  border-radius: 3px;
+  padding: 1px 4px;
+  flex: none;
+}
+
+.bin-proxy-btn {
+  flex: none;
+  font-size: 10px;
+  padding: 3px 6px;
+  white-space: nowrap;
+}
+
 .bin-actions {
   flex: none;
   display: flex;
@@ -468,6 +487,41 @@
 .tl-clip:hover .tl-trim,
 .tl-clip.selected .tl-trim {
   background: rgba(255, 255, 255, 0.14);
+}
+
+/* Transition marker: bowtie/hourglass centered on the cut, top edge of the
+   lane, red-tint per the caption-chip convention. Never animates. */
+.tl-transition {
+  position: absolute;
+  top: 0;
+  height: 14px;
+  background: var(--red-tint);
+  border: 1px solid #7c343a;
+  clip-path: polygon(0 0, 100% 0, 0 100%, 100% 100%);
+  cursor: pointer;
+  z-index: 2;
+  transition: none !important;
+}
+
+.tl-transition.selected {
+  border: 2px solid var(--text-bright);
+}
+
+/* Transition controls embedded in the timeline toolbar (add/update/remove). */
+.tl-transition-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tl-transition-controls select,
+.tl-transition-controls input {
+  font-size: 11px;
+  padding: 3px 6px;
+}
+
+.tl-transition-controls input[type='number'] {
+  width: 56px;
 }
 
 /* Ghost outline while dragging: dashed red (Doc 04 pending-change grammar). */

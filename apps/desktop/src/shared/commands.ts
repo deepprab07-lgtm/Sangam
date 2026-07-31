@@ -82,6 +82,8 @@ export interface CommandMap {
         width?: number;
         height?: number;
         hasAudio: boolean;
+        /** True when a 720p scrubbing proxy has been generated (make_proxy). */
+        hasProxy: boolean;
       }>;
     };
   };

@@ -89,6 +89,7 @@ function makeSummary(): TimelineSummary {
       },
     ],
     captionTracks: [],
+    transitions: [],
   };
 }
 

@@ -222,6 +222,7 @@ export function createHandlers(state: HostState): CommandHandlers {
           kind: item.kind,
           durationSeconds: round3(toSeconds(item.dur)),
           hasAudio: item.hasAudio,
+          hasProxy: item.proxy !== undefined,
           ...(item.width !== undefined ? { width: item.width } : {}),
           ...(item.height !== undefined ? { height: item.height } : {}),
         })),

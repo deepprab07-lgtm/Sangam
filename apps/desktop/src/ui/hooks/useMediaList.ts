@@ -17,6 +17,8 @@ export interface MediaListItem {
   kind: string;
   durationSeconds: number;
   hasAudio: boolean;
+  /** True when a 720p scrubbing proxy has been generated (make_proxy). */
+  hasProxy: boolean;
   width?: number;
   height?: number;
 }
@@ -54,6 +56,7 @@ export function useMediaList(): {
             kind: m.kind,
             durationSeconds: m.durationSeconds,
             hasAudio: m.hasAudio,
+            hasProxy: m.hasProxy,
             ...(m.width !== undefined ? { width: m.width } : {}),
             ...(m.height !== undefined ? { height: m.height } : {}),
           })),

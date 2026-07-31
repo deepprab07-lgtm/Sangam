@@ -106,6 +106,7 @@ function makeSummary(): TimelineSummary {
     captionTracks: [
       { id: 'cap_1', style: 'karaoke_fill', lang: 'hi-Latn', wordCount: 12, firstWords: 'namaste doston aaj' },
     ],
+    transitions: [],
   };
 }
 

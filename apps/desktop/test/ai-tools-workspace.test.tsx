@@ -62,6 +62,7 @@ function makeSummary(): TimelineSummary {
     mediaCount: 2,
     tracks: [{ id: 'trk_v1', kind: 'video', name: 'V1', clipCount: 0, clips: [] }],
     captionTracks: [],
+    transitions: [],
   };
 }
 
