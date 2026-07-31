@@ -75,6 +75,10 @@ product (no GPL/AGPL in the shipped binary, no non-commercial models).
 
 ```bash
 pnpm -r test                                        # formats, engine, mcp, desktop
+pnpm goldens                                        # golden-frame renders
 cd ai-worker && PYTHONPATH=src python -m pytest -q  # AI worker
 cd engine-rs && cargo test --release                # Rust engine
 ```
+
+Golden frames are the net for bugs that unit tests structurally cannot catch:
+a valid filter graph and a wrong picture. See [`goldens/README.md`](goldens/README.md).
