@@ -3,3 +3,4 @@ packages:
   - engine
   - mcp
   - apps/*
+  - goldens

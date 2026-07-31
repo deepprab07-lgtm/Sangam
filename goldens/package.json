@@ -1,0 +1,14 @@
+{
+  "name": "@sangam/goldens",
+  "version": "0.0.1",
+  "description": "Golden-frame rendering regression suite",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "dependencies": {
+    "@sangam/engine": "workspace:*",
+    "@sangam/formats": "workspace:*"
+  }
+}

@@ -59,3 +59,30 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('engine-rs/Cargo.toml') }}
       - name: Test
         run: cd engine-rs && cargo test --release
+
+  goldens:
+    name: Golden frames
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      - name: Render and compare
+        run: node goldens/run.mjs
+      # A failure here is a picture change. The renders are uploaded so the
+      # diff can be judged by eye instead of by tolerance number.
+      - name: Upload the frames that differed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-frames
+          path: |
+            goldens/actual
+            goldens/expected
