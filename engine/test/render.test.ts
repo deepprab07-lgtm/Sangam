@@ -186,6 +186,24 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(b).toBeLessThan(60);
   }, 60_000);
 
+  it('composes the clip even when the time falls between source frames', async () => {
+    // 0.95s at 30fps is frame 28.5 — the -ss seek lands off the frame grid,
+    // the first decoded frame carries a small positive PTS, and without PTS
+    // rebasing the overlay emits the bare black base (the contact-sheet
+    // black-tile bug caught by visual verification).
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    const frame = await renderer.renderFrame(doc, { at: rt(19, 20), width: 320 });
+    const raw = await pngToRaw(frame.png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    expect(r).toBeGreaterThan(200);
+    expect(g).toBeLessThan(60);
+    expect(b).toBeLessThan(60);
+  }, 60_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({

@@ -7,6 +7,8 @@ import {
   cmp,
   lte,
   lt,
+  mul,
+  sub,
   toSeconds,
   ZERO,
   type Clip,
@@ -56,6 +58,63 @@ export function sourceTimeAt(clip: Clip, t: RationalTime): RationalTime {
     den: t.den * clip.start.den * clip.speed.den,
   });
   return offset;
+}
+
+export interface SourceWord {
+  text: string;
+  /** Time in the SOURCE media. */
+  start: RationalTime;
+  dur: RationalTime;
+  line: number;
+}
+
+/**
+ * Remap transcript words from source-media time to timeline time through the
+ * clips of that media. A transcript describes the source; after cuts, only
+ * words inside a placed clip's source range survive, shifted (and re-lined)
+ * to where that clip sits on the timeline. Words falling in removed material
+ * are dropped; words spanning a clip's out-point are clamped to it.
+ */
+export function remapWordsToTimeline(
+  doc: SangamDocument,
+  mediaId: string,
+  words: SourceWord[],
+): SourceWord[] {
+  const clips = Object.values(doc.clips)
+    .filter((c) => c.media === mediaId)
+    .sort((a, b) => cmp(a.start, b.start));
+
+  const out: SourceWord[] = [];
+  let lineOffset = 0;
+  let lastSourceLine = -1;
+
+  for (const clip of clips) {
+    const sourceLen = mul(clip.dur, clip.speed);
+    const sourceEnd = add(clip.in, sourceLen);
+    for (const word of words) {
+      if (lt(word.start, clip.in) || !lt(word.start, sourceEnd)) continue;
+      // timeline = clip.start + (word.start - clip.in) / speed
+      const offsetInClip = mul(sub(word.start, clip.in), {
+        num: clip.speed.den,
+        den: clip.speed.num,
+      });
+      const start = add(clip.start, offsetInClip);
+      const wordSourceEnd = add(word.start, word.dur);
+      const clampedDur = lte(wordSourceEnd, sourceEnd)
+        ? mul(word.dur, { num: clip.speed.den, den: clip.speed.num })
+        : mul(sub(sourceEnd, word.start), { num: clip.speed.den, den: clip.speed.num });
+      if (word.line !== lastSourceLine) {
+        // New source line — allocate the next timeline line index so lines
+        // never merge across cut boundaries.
+        lineOffset += 1;
+        lastSourceLine = word.line;
+      }
+      out.push({ text: word.text, start, dur: clampedDur, line: lineOffset - 1 });
+    }
+    // Force a line break at every cut.
+    lastSourceLine = -1;
+  }
+  return out;
 }
 
 export interface TimelineSummary {

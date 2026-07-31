@@ -170,6 +170,39 @@ describe('applyEdits', () => {
   });
 });
 
+describe('remapWordsToTimeline', () => {
+  it('drops words in removed material and shifts survivors through the cuts', async () => {
+    const { remapWordsToTimeline } = await import('../src/timeline.js');
+    const { doc } = setupTimeline();
+    // Timeline: c1 = source 10..30 at timeline 0..20; c2 = source 0..30 (m_b).
+    const words = [
+      { text: 'cut', start: rt(5, 1), dur: rt(1, 2), line: 0 }, // before c1's in-point → dropped
+      { text: 'kya', start: rt(10, 1), dur: rt(1, 2), line: 0 }, // c1 source start → timeline 0
+      { text: 'haal', start: rt(29, 1), dur: rt(2, 1), line: 1 }, // near c1 source end → clamped
+      { text: 'gone', start: rt(50, 1), dur: rt(1, 2), line: 2 }, // past c1 source range → dropped
+    ];
+    const mapped = remapWordsToTimeline(doc, 'm_a', words);
+    expect(mapped.map((w) => w.text)).toEqual(['kya', 'haal']);
+    expect(toSeconds(mapped[0]!.start)).toBe(0);
+    expect(toSeconds(mapped[1]!.start)).toBe(19);
+    expect(toSeconds(mapped[1]!.dur)).toBe(1); // clamped to the clip's out-point
+  });
+
+  it('accounts for clip speed when mapping', async () => {
+    const { remapWordsToTimeline } = await import('../src/timeline.js');
+    const base = setupTimeline();
+    const spedUp = mustApply(base.doc, [
+      { op: 'set_clip_props', clip: base.c1, speed: rt(2, 1) },
+    ]);
+    // c1 at 2x: timeline 0..20 covers source 10..50.
+    const mapped = remapWordsToTimeline(spedUp.doc, 'm_a', [
+      { text: 'fast', start: rt(20, 1), dur: rt(1, 1), line: 0 },
+    ]);
+    expect(toSeconds(mapped[0]!.start)).toBe(5); // (20-10)/2
+    expect(toSeconds(mapped[0]!.dur)).toBe(0.5);
+  });
+});
+
 describe('ProjectStore', () => {
   it('applies, undoes, redoes', () => {
     const store = new ProjectStore(docWithMedia());

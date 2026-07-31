@@ -259,7 +259,26 @@ BYO API keys always allowed at zero markup.
 
 ## Current status (update me)
 
-- **2026-07-31:** Repo initialized; product documents 01–05 ingested into
-  `docs/product/`; this memory file created. **No code exists yet.** Next step per the
-  plan: **Phase 0, Days 1–2** — monorepo scaffold, `.sangam` JSON Schema v1, test
-  footage selection.
+- **2026-07-31:** Product documents 01–05 ingested into `docs/product/`; this memory
+  file created.
+- **2026-07-31 (later):** **Phase 0 core loop is BUILT and passing.** pnpm monorepo:
+  - `formats/` — `.sangam` v1 schema + validation + rational time (16 tests)
+  - `engine/` — TS fast path: transactional stable-ID edit ops, ProjectStore
+    (undo/snapshots/idempotent batches), ffprobe import, FFmpeg renderer (frame
+    server, contact sheets, ASS caption burn in 4 styles, deterministic H.264+AAC
+    export with SRT sidecars), source→timeline word remapping (24 tests)
+  - `mcp/` — stdio MCP server "sangam", 23 tools incl. vision (get_frame,
+    get_contact_sheet, diff_frames, verify-on-edit), job-queued exports, ai-worker
+    bridge, MCPB manifest (8 tests)
+  - `ai-worker/` — Python: mock + faster-whisper (Oriserve) transcription backends,
+    caption line grouping, silence detection (32 tests)
+  - CI on GitHub Actions; demo: `node mcp/scripts/demo-loop.mjs <dir>` runs the full
+    prompt-only pipeline (import → cut → transcribe → captions → frames → export).
+  - Vision-loop validation: frame inspection caught two real bugs (off-frame-grid
+    seeks composing black frames; captions unmapped through cuts) — both fixed with
+    regression tests. The Phase 0 KPI ("frame-verify catches ≥1 real mistake") is met.
+- Known Phase 0 gaps: rounded-crop radius not rendered yet (needs alpha mask path);
+  media paths stored absolute (project-relative pending a renderer baseDir);
+  faster-whisper needs CTranslate2-converted Oriserve weights (SANGAM_ASR_MODEL).
+- Next: record the Phase 0 demo on real footage, then Phase 1 (Electron shell,
+  timeline UI, Claude panel).

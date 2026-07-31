@@ -157,6 +157,11 @@ export class FfmpegRenderer implements Renderer {
           args.push('-i', media.path);
         }
         const steps: string[] = [];
+        // A seek that lands between source frames leaves the first decoded
+        // frame with a small positive PTS; overlay would then emit the bare
+        // base for PTS 0 and -frames:v 1 would capture it. Rebase to 0 so the
+        // first composed frame always carries the clip's picture.
+        steps.push('setpts=PTS-STARTPTS');
         if (clip.crop) steps.push(cropFilter(clip.crop));
         steps.push(fitFilter(seqW, seqH, flags));
         filters.push(`[${inputIndex}:v]${steps.join(',')}[s${inputIndex}]`);

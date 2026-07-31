@@ -14,6 +14,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import {
   DocumentError,
+  remapWordsToTimeline,
   sequenceDuration,
   summarizeTimeline,
   type ContactSheetRequest,
@@ -370,7 +371,10 @@ export function createServer(): McpServer {
       description:
         'Create a caption track from word-timestamped words (e.g. transcribe output). Each word: ' +
         '{text, start, dur, line?} — times as seconds or {num,den}; words sharing a line index render ' +
-        'together. Default style karaoke_fill, lang hi-Latn. Auto-snapshots and auto-saves like apply_edits.',
+        'together. Default style karaoke_fill, lang hi-Latn. Auto-snapshots and auto-saves like apply_edits. ' +
+        'IMPORTANT: transcribe output carries SOURCE-media times; when the timeline is an edit (cuts, ' +
+        'trims, speed), pass remapFromMedia with that media id so words are remapped through the clips — ' +
+        'words in removed material are dropped and survivors land where their footage actually plays.',
       inputSchema: {
         words: z.array(captionWordInput).min(1),
         style: captionStyleInput.optional().describe('Caption style (default karaoke_fill).'),
@@ -381,6 +385,13 @@ export function createServer(): McpServer {
           .max(1)
           .optional()
           .describe('Vertical anchor, 0 top .. 1 bottom (default 0.82).'),
+        remapFromMedia: z
+          .string()
+          .optional()
+          .describe(
+            'Media id whose SOURCE times the words carry (i.e. transcribe output). Remaps word times ' +
+              'through the placed clips of that media before creating the track.',
+          ),
       },
     },
     guarded(
@@ -389,17 +400,47 @@ export function createServer(): McpServer {
         style?: z.infer<typeof captionStyleInput> | undefined;
         lang?: string | undefined;
         verticalPosition?: number | undefined;
+        remapFromMedia?: string | undefined;
       }) => {
         const s = requireSession();
+        let items = args.words.map((w) => ({
+          text: w.text,
+          start: toRational(w.start),
+          dur: toRational(w.dur),
+          line: w.line ?? 0,
+        }));
+        let dropped = 0;
+        if (args.remapFromMedia !== undefined) {
+          const before = items.length;
+          items = remapWordsToTimeline(s.store.doc, args.remapFromMedia, items);
+          dropped = before - items.length;
+        }
+        if (items.length === 0) {
+          return errorResult({
+            ok: false,
+            issues: [
+              {
+                code: 'captions.no_words_on_timeline',
+                path: `/media/${args.remapFromMedia ?? ''}`,
+                message:
+                  'no words remained after remapping — none of the transcript words fall inside ' +
+                  'the placed clips of that media',
+              },
+            ],
+          });
+        }
         const input: EditOpInput = {
           op: 'add_caption_track',
           style: args.style ?? 'karaoke_fill',
           lang: args.lang ?? 'hi-Latn',
-          items: args.words,
+          items,
           ...(args.verticalPosition !== undefined ? { verticalPosition: args.verticalPosition } : {}),
         };
         const { snapshotId, outcome } = await s.applyEdits([toEditOp(input)], {
-          description: `add captions (${args.words.length} words)`,
+          description:
+            `add captions (${items.length} words` +
+            (dropped > 0 ? `, ${dropped} dropped by timeline remap` : '') +
+            ')',
         });
         if (!outcome.ok) {
           return errorResult({ ok: false, issues: outcome.issues, autoSnapshotId: snapshotId });
@@ -407,7 +448,8 @@ export function createServer(): McpServer {
         return jsonResult({
           ok: true,
           captionTrackId: outcome.results[0]?.created[0] ?? null,
-          wordCount: args.words.length,
+          wordCount: items.length,
+          droppedByRemap: dropped,
           autoSnapshotId: snapshotId,
         });
       },
