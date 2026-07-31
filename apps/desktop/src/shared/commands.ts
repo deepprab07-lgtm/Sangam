@@ -263,9 +263,10 @@ export interface CommandMap {
   /**
    * Update an existing effect's params in place (Color workspace only — see
    * apps/desktop/src/ui/hooks/useClipEffects.ts). The engine has no
-   * "replace effect params" edit op and no remove_effect, so apply_edits'
-   * add_effect covers first-create only; this small additive command covers
-   * every update after that without stacking duplicate effects.
+   * "replace effect params" edit op, so apply_edits' add_effect covers
+   * first-create only; this small additive command covers every update after
+   * that without stacking duplicate effects. (Removal goes through the normal
+   * apply_edits remove_effect op.)
    */
   set_effect_params: {
     args: { effectId: string; params: Record<string, number | string | boolean> };

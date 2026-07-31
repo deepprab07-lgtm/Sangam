@@ -1,18 +1,22 @@
 /**
  * Color workspace (Doc 04 §3 — "Color: Lumetri-class + scopes"): a Premiere
- * Color-page-style three-column layout over the color.basic / key.ultra
- * effect models in engine/src/render/effects.ts.
+ * Color-page-style three-column layout over the color.* / key.ultra effect
+ * models in engine/src/render/effects.ts.
  *
  *   LEFT    clip selector — every video clip on the timeline
  *   CENTER  preview monitor (get_frame, includeCaptions:false) + a
  *           Waveform / Vectorscope / Histogram scope row (get_scope)
- *   RIGHT   Basic Correction sliders + an Ultra Key panel
+ *   RIGHT   Lumetri-ordered collapsible sections: Input LUT · Basic
+ *           Correction · Creative · Curves · Color Wheels · Vignette ·
+ *           Ultra Key
  *
- * Persistence: the command surface is frozen and has no get_clip / effect
- * reader, so the current params come from parsing project.sangam via
- * read_preview_file (see hooks/useClipEffects.ts — same pattern as
- * CaptionsWorkspace) and writes go through add_effect (first create) or the
- * small additive set_effect_params command after that.
+ * Persistence: the command surface has no get_clip / effect reader, so the
+ * current params come from parsing project.sangam via read_preview_file (see
+ * hooks/useClipEffects.ts — same pattern as CaptionsWorkspace). Writes go
+ * through add_effect (first create), set_effect_params after that, and
+ * remove_effect (apply_edits) to take a section's effect off the clip.
+ * LUT files are uploaded with import_lut (stored under <project>/luts/) and
+ * re-applied from the list_luts catalog.
  *
  * Sliders update local state on every drag tick but only COMMIT (and only
  * then re-render the frame/scopes) on release — this build does not attempt
@@ -20,8 +24,28 @@
  * last-committed document, matching every other workspace's refresh model.
  */
 
-import { useEffect, useMemo, useState } from 'react';
-import { Droplet, Film, Palette, Wand2 } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
+import {
+  Aperture,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
+  Droplet,
+  FileUp,
+  Film,
+  Palette,
+  Sparkles,
+  Spline,
+  Wand2,
+} from 'lucide-react';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import { useMediaList, baseName } from '../hooks/useMediaList.ts';
@@ -29,9 +53,17 @@ import { describeError } from '../hooks/errors.ts';
 import {
   useClipEffects,
   DEFAULT_BASIC,
+  DEFAULT_CREATIVE,
+  DEFAULT_CURVES,
   DEFAULT_KEY,
+  DEFAULT_VIGNETTE,
+  DEFAULT_WHEELS,
   type BasicParams,
+  type CreativeParams,
+  type CurvesParams,
   type KeyParams,
+  type VignetteParams,
+  type WheelsParams,
 } from '../hooks/useClipEffects.ts';
 import type { CommandMap } from '../../shared/commands.ts';
 import './color.css';
@@ -52,6 +84,47 @@ const BASIC_SLIDERS: Array<{ key: keyof BasicParams; label: string; min: number;
   { key: 'saturation', label: 'Saturation', min: -100, max: 100, step: 1 },
 ];
 
+const CREATIVE_SLIDERS: Array<{ key: keyof CreativeParams; label: string; min: number; max: number }> = [
+  { key: 'fadedFilm', label: 'Faded Film', min: 0, max: 100 },
+  { key: 'sharpen', label: 'Sharpen', min: 0, max: 100 },
+  { key: 'vibrance', label: 'Vibrance', min: -100, max: 100 },
+];
+
+const CURVES_SLIDERS: Array<{ key: keyof CurvesParams; label: string }> = [
+  { key: 'blacks', label: 'Blacks' },
+  { key: 'shadows', label: 'Shadows' },
+  { key: 'mids', label: 'Mids' },
+  { key: 'highlights', label: 'Highlights' },
+  { key: 'whites', label: 'Whites' },
+];
+
+const WHEEL_GROUPS: Array<{ title: string; keys: Array<{ key: keyof WheelsParams; label: string }> }> = [
+  {
+    title: 'Shadows',
+    keys: [
+      { key: 'shadowR', label: 'R' },
+      { key: 'shadowG', label: 'G' },
+      { key: 'shadowB', label: 'B' },
+    ],
+  },
+  {
+    title: 'Midtones',
+    keys: [
+      { key: 'midR', label: 'R' },
+      { key: 'midG', label: 'G' },
+      { key: 'midB', label: 'B' },
+    ],
+  },
+  {
+    title: 'Highlights',
+    keys: [
+      { key: 'highR', label: 'R' },
+      { key: 'highG', label: 'G' },
+      { key: 'highB', label: 'B' },
+    ],
+  },
+];
+
 const KEY_SLIDERS: Array<{ key: 'tolerance' | 'softness' | 'spill'; label: string }> = [
   { key: 'tolerance', label: 'Tolerance' },
   { key: 'softness', label: 'Softness' },
@@ -65,6 +138,19 @@ function formatClock(seconds: number): string {
   const m = Math.floor(s / 60);
   const rem = (s - m * 60).toFixed(1).padStart(4, '0');
   return `${m}:${rem}`;
+}
+
+/** Strip the data-URL prefix: FileReader gives "data:...;base64,XXXX". */
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result ?? '');
+      resolve(result.slice(result.indexOf(',') + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('could not read the file'));
+    reader.readAsDataURL(file);
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -220,6 +306,70 @@ function ParamSlider({
   );
 }
 
+/**
+ * Collapsible Lumetri section: the header title toggles open/closed; the
+ * header-right slot (Reset / Enabled) stays outside the toggle button so it
+ * never fights the collapse click.
+ */
+function Section({
+  icon,
+  title,
+  defaultOpen = false,
+  headerExtra,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  defaultOpen?: boolean;
+  headerExtra?: ReactNode;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="panel color-section">
+      <div className="panel-header color-section-header">
+        <button
+          className="color-section-toggle"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+        >
+          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          {icon}
+          <span>{title}</span>
+        </button>
+        {headerExtra}
+      </div>
+      {open && <div className="panel-body color-section-body">{children}</div>}
+    </div>
+  );
+}
+
+/**
+ * Draft state for one section: local while dragging, reset to the section
+ * default on clip switch (so the panel never shows the previous clip's
+ * values while the new clip's document read is in flight), and resynced
+ * whenever the COMMITTED values actually change — keyed on the serialized
+ * committed params, not object identity, so it never fights an in-progress
+ * drag.
+ */
+function useDraft<T extends Record<string, number | string>>(
+  committed: T,
+  defaults: T,
+  clipId: string | null,
+): [T, Dispatch<SetStateAction<T>>] {
+  const [draft, setDraft] = useState<T>(defaults);
+  useEffect(() => {
+    setDraft(defaults);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clipId]);
+  const committedKey = JSON.stringify(committed);
+  useEffect(() => {
+    setDraft(committed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [committedKey]);
+  return [draft, setDraft];
+}
+
 /* ------------------------------------------------------------------ */
 /* Workspace shell                                                      */
 /* ------------------------------------------------------------------ */
@@ -249,43 +399,23 @@ export function ColorWorkspace() {
     setPlayhead(startSeconds + durationSeconds / 2);
   };
 
-  const {
-    loading: fxLoading,
-    error: fxError,
-    basicParams,
-    keyParams,
-    hasKeyEffect,
-    commitBasic,
-    commitKey,
-  } = useClipEffects(effectiveClipId);
+  const fx = useClipEffects(effectiveClipId);
+  const { loading: fxLoading, error: fxError } = fx;
 
-  const [basicDraft, setBasicDraft] = useState<BasicParams>(DEFAULT_BASIC);
-  const [keyDraft, setKeyDraft] = useState<KeyParams>(DEFAULT_KEY);
-
-  // Reset the draft immediately on clip switch so the panel never shows the
-  // previous clip's values while the new clip's document read is in flight.
-  useEffect(() => {
-    setBasicDraft(DEFAULT_BASIC);
-    setKeyDraft(DEFAULT_KEY);
-  }, [effectiveClipId]);
-
-  // Resync from the document whenever the COMMITTED values actually change
-  // (a fresh doc read after a mutation) — keyed on the primitive fields, not
-  // the params object identity, so this never fights an in-progress drag.
-  useEffect(() => {
-    setBasicDraft(basicParams);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    basicParams.temperature,
-    basicParams.tint,
-    basicParams.exposure,
-    basicParams.contrast,
-    basicParams.saturation,
-  ]);
-  useEffect(() => {
-    setKeyDraft(keyParams);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [keyParams.keyColor, keyParams.tolerance, keyParams.softness, keyParams.spill]);
+  const [basicDraft, setBasicDraft] = useDraft<BasicParams>(fx.basic.params, DEFAULT_BASIC, effectiveClipId);
+  const [creativeDraft, setCreativeDraft] = useDraft<CreativeParams>(
+    fx.creative.params,
+    DEFAULT_CREATIVE,
+    effectiveClipId,
+  );
+  const [curvesDraft, setCurvesDraft] = useDraft<CurvesParams>(fx.curves.params, DEFAULT_CURVES, effectiveClipId);
+  const [wheelsDraft, setWheelsDraft] = useDraft<WheelsParams>(fx.wheels.params, DEFAULT_WHEELS, effectiveClipId);
+  const [vignetteDraft, setVignetteDraft] = useDraft<VignetteParams>(
+    fx.vignette.params,
+    DEFAULT_VIGNETTE,
+    effectiveClipId,
+  );
+  const [keyDraft, setKeyDraft] = useDraft<KeyParams>(fx.key.params, DEFAULT_KEY, effectiveClipId);
 
   const monitorEnabled = effectiveClipId !== null;
   const { frame, loading: frameLoading, error: frameError } = useColorFrame(
@@ -299,37 +429,69 @@ export function ColorWorkspace() {
   const [scopeTab, setScopeTab] = useState<ScopeKind>('waveform');
   const { src: scopeSrc, loading: scopeLoading } = useScopeImage(playhead, scopeTab, revision, monitorEnabled, 400);
 
-  const handleBasicField = (key: keyof BasicParams, value: number): void => {
-    setBasicDraft((prev) => ({ ...prev, [key]: value }));
+  /* ---------------- Input LUT ---------------- */
+
+  const [luts, setLuts] = useState<Array<{ fileName: string; path: string }>>([]);
+  const [lutListRev, setLutListRev] = useState(0);
+  const [lutBusy, setLutBusy] = useState(false);
+  const [lutError, setLutError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!monitorEnabled) return;
+    let cancelled = false;
+    void invoke('list_luts', {})
+      .then((res) => {
+        if (!cancelled) setLuts(res.luts);
+      })
+      .catch(() => {
+        // The LUT catalog is a convenience — uploading still works without it.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [monitorEnabled, lutListRev]);
+
+  const applyLutPath = useCallback(
+    async (path: string): Promise<void> => {
+      setLutError(null);
+      await fx.lut.commit({ path });
+    },
+    [fx.lut],
+  );
+
+  const handleLutUpload = async (file: File): Promise<void> => {
+    setLutBusy(true);
+    setLutError(null);
+    try {
+      const base64 = await fileToBase64(file);
+      const imported = await invoke('import_lut', { fileName: file.name, base64 });
+      await fx.lut.commit({ path: imported.path });
+      setLutListRev((n) => n + 1);
+    } catch (err) {
+      setLutError(describeError(err));
+    } finally {
+      setLutBusy(false);
+    }
   };
-  const commitBasicDraft = (): void => {
-    void commitBasic(basicDraft);
-  };
+
+  /* ---------------- section commit helpers ---------------- */
+
   const resetBasicField = (key: keyof BasicParams): void => {
     const merged: BasicParams = { ...basicDraft, [key]: 0 };
     setBasicDraft(merged);
-    void commitBasic(merged);
+    void fx.basic.commit(merged);
   };
   const resetAllBasic = (): void => {
     setBasicDraft(DEFAULT_BASIC);
-    void commitBasic(DEFAULT_BASIC);
+    void fx.basic.commit(DEFAULT_BASIC);
   };
 
-  const handleKeyField = (key: 'tolerance' | 'softness' | 'spill', value: number): void => {
-    setKeyDraft((prev) => ({ ...prev, [key]: value }));
-  };
-  const commitKeyDraft = (): void => {
-    void commitKey(keyDraft);
-  };
   const commitKeyColor = (): void => {
     if (HEX_RE.test(keyDraft.keyColor)) {
-      void commitKey(keyDraft);
+      void fx.key.commit(keyDraft);
     } else {
-      setKeyDraft((prev) => ({ ...prev, keyColor: keyParams.keyColor }));
+      setKeyDraft((prev) => ({ ...prev, keyColor: fx.key.params.keyColor }));
     }
-  };
-  const enableKey = (): void => {
-    void commitKey(keyDraft);
   };
 
   if (summary === null) {
@@ -427,90 +589,297 @@ export function ColorWorkspace() {
           </div>
         ) : (
           <>
-            <div className="panel color-section">
-              <div className="panel-header">
-                <Palette size={13} />
-                Basic Correction
+            <Section icon={<FileUp size={13} />} title="Input LUT">
+              <label className="color-lut-upload">
+                <input
+                  type="file"
+                  accept=".cube"
+                  aria-label="Upload .cube"
+                  disabled={lutBusy || fxLoading}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleLutUpload(file);
+                  }}
+                />
+                <span className="color-lut-upload-btn">{lutBusy ? 'Importing…' : 'Upload .cube'}</span>
+              </label>
+              <select
+                aria-label="Imported LUTs"
+                value=""
+                disabled={lutBusy || fxLoading || luts.length === 0}
+                onChange={(e) => {
+                  if (e.target.value !== '') void applyLutPath(e.target.value);
+                }}
+              >
+                <option value="">{luts.length > 0 ? 'Apply an imported LUT…' : 'No LUTs imported yet'}</option>
+                {luts.map((l) => (
+                  <option key={l.path} value={l.path}>
+                    {l.fileName}
+                  </option>
+                ))}
+              </select>
+              {fx.lut.hasEffect ? (
+                <div className="color-lut-applied">
+                  <span className="color-param-label">Applied</span>
+                  <span className="color-lut-name">{baseName(fx.lut.params.path)}</span>
+                  <button
+                    className="ghost color-lut-remove"
+                    disabled={fxLoading}
+                    onClick={() => void fx.lut.remove()}
+                  >
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <p className="muted color-hint">No LUT on this clip — upload a .cube or pick one above.</p>
+              )}
+              {lutError && (
+                <div className="color-error-row">
+                  <Droplet size={13} />
+                  <span>{lutError}</span>
+                </div>
+              )}
+            </Section>
+
+            <Section
+              icon={<Palette size={13} />}
+              title="Basic Correction"
+              defaultOpen
+              headerExtra={
                 <button className="ghost color-reset-all" onClick={resetAllBasic} disabled={fxLoading}>
                   Reset All
                 </button>
-              </div>
-              <div className="panel-body color-section-body">
-                {BASIC_SLIDERS.map((s) => (
-                  <ParamSlider
-                    key={s.key}
-                    label={s.label}
-                    min={s.min}
-                    max={s.max}
-                    step={s.step}
-                    value={basicDraft[s.key]}
-                    disabled={fxLoading}
-                    onChange={(v) => handleBasicField(s.key, v)}
-                    onCommit={commitBasicDraft}
-                    onReset={() => resetBasicField(s.key)}
-                  />
-                ))}
-                <p className="muted color-hint">Double-click a slider to reset it to 0.</p>
-              </div>
-            </div>
+              }
+            >
+              {BASIC_SLIDERS.map((s) => (
+                <ParamSlider
+                  key={s.key}
+                  label={s.label}
+                  min={s.min}
+                  max={s.max}
+                  step={s.step}
+                  value={basicDraft[s.key]}
+                  disabled={fxLoading}
+                  onChange={(v) => setBasicDraft((prev) => ({ ...prev, [s.key]: v }))}
+                  onCommit={() => void fx.basic.commit(basicDraft)}
+                  onReset={() => resetBasicField(s.key)}
+                />
+              ))}
+              <p className="muted color-hint">Double-click a slider to reset it to 0.</p>
+            </Section>
 
-            <div className="panel color-section">
-              <div className="panel-header">
-                <Wand2 size={13} />
-                Ultra Key
+            <Section
+              icon={<Sparkles size={13} />}
+              title="Creative"
+              headerExtra={
+                <button
+                  className="ghost color-reset-all"
+                  disabled={fxLoading || !fx.creative.hasEffect}
+                  onClick={() => {
+                    setCreativeDraft(DEFAULT_CREATIVE);
+                    void fx.creative.commit(DEFAULT_CREATIVE);
+                  }}
+                >
+                  Reset
+                </button>
+              }
+            >
+              {CREATIVE_SLIDERS.map((s) => (
+                <ParamSlider
+                  key={s.key}
+                  label={s.label}
+                  min={s.min}
+                  max={s.max}
+                  step={1}
+                  value={creativeDraft[s.key]}
+                  disabled={fxLoading}
+                  onChange={(v) => setCreativeDraft((prev) => ({ ...prev, [s.key]: v }))}
+                  onCommit={() => void fx.creative.commit(creativeDraft)}
+                  onReset={() => {
+                    const merged: CreativeParams = { ...creativeDraft, [s.key]: 0 };
+                    setCreativeDraft(merged);
+                    void fx.creative.commit(merged);
+                  }}
+                />
+              ))}
+            </Section>
+
+            <Section
+              icon={<Spline size={13} />}
+              title="Curves"
+              headerExtra={
+                <button
+                  className="ghost color-reset-all"
+                  disabled={fxLoading || !fx.curves.hasEffect}
+                  onClick={() => {
+                    setCurvesDraft(DEFAULT_CURVES);
+                    void fx.curves.commit(DEFAULT_CURVES);
+                  }}
+                >
+                  Reset
+                </button>
+              }
+            >
+              <p className="muted color-hint">Bends a 5-point master luma curve — blacks through whites.</p>
+              {CURVES_SLIDERS.map((s) => (
+                <ParamSlider
+                  key={s.key}
+                  label={s.label}
+                  min={-100}
+                  max={100}
+                  step={1}
+                  value={curvesDraft[s.key]}
+                  disabled={fxLoading}
+                  onChange={(v) => setCurvesDraft((prev) => ({ ...prev, [s.key]: v }))}
+                  onCommit={() => void fx.curves.commit(curvesDraft)}
+                  onReset={() => {
+                    const merged: CurvesParams = { ...curvesDraft, [s.key]: 0 };
+                    setCurvesDraft(merged);
+                    void fx.curves.commit(merged);
+                  }}
+                />
+              ))}
+            </Section>
+
+            <Section
+              icon={<CircleDot size={13} />}
+              title="Color Wheels"
+              headerExtra={
+                <button
+                  className="ghost color-reset-all"
+                  disabled={fxLoading || !fx.wheels.hasEffect}
+                  onClick={() => {
+                    setWheelsDraft(DEFAULT_WHEELS);
+                    void fx.wheels.commit(DEFAULT_WHEELS);
+                  }}
+                >
+                  Reset
+                </button>
+              }
+            >
+              {WHEEL_GROUPS.map((group) => (
+                <div key={group.title} className="color-wheel-block">
+                  <span className="color-param-label">{group.title}</span>
+                  <div className="color-wheel-group">
+                    {group.keys.map((s) => (
+                      <ParamSlider
+                        key={s.key}
+                        label={`${group.title} ${s.label}`}
+                        min={-100}
+                        max={100}
+                        step={1}
+                        value={wheelsDraft[s.key]}
+                        disabled={fxLoading}
+                        onChange={(v) => setWheelsDraft((prev) => ({ ...prev, [s.key]: v }))}
+                        onCommit={() => void fx.wheels.commit(wheelsDraft)}
+                        onReset={() => {
+                          const merged: WheelsParams = { ...wheelsDraft, [s.key]: 0 };
+                          setWheelsDraft(merged);
+                          void fx.wheels.commit(merged);
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </Section>
+
+            <Section
+              icon={<Aperture size={13} />}
+              title="Vignette"
+              headerExtra={
+                <button
+                  className="ghost color-reset-all"
+                  disabled={fxLoading || !fx.vignette.hasEffect}
+                  onClick={() => {
+                    setVignetteDraft(DEFAULT_VIGNETTE);
+                    void fx.vignette.commit(DEFAULT_VIGNETTE);
+                  }}
+                >
+                  Reset
+                </button>
+              }
+            >
+              <ParamSlider
+                label="Amount"
+                min={0}
+                max={100}
+                step={1}
+                value={vignetteDraft.amount}
+                disabled={fxLoading}
+                onChange={(v) => setVignetteDraft({ amount: v })}
+                onCommit={() => void fx.vignette.commit(vignetteDraft)}
+                onReset={() => {
+                  setVignetteDraft(DEFAULT_VIGNETTE);
+                  void fx.vignette.commit(DEFAULT_VIGNETTE);
+                }}
+              />
+            </Section>
+
+            <Section
+              icon={<Wand2 size={13} />}
+              title="Ultra Key"
+              headerExtra={
                 <label className="color-key-enable">
                   <input
                     type="checkbox"
-                    checked={hasKeyEffect}
-                    disabled={hasKeyEffect || fxLoading}
-                    onChange={enableKey}
+                    checked={fx.key.hasEffect}
+                    disabled={fx.key.hasEffect || fxLoading}
+                    onChange={() => void fx.key.commit(keyDraft)}
                   />
                   Enabled
                 </label>
-              </div>
-              <div className="panel-body color-section-body">
-                {!hasKeyEffect && (
-                  <p className="muted color-hint">
-                    Enable Ultra Key to apply chroma keying to this clip with the defaults below.
-                  </p>
-                )}
-                {hasKeyEffect && (
-                  <p className="muted color-hint">
-                    Ultra Key applied — Sangam has no remove-effect op yet; use Undo (Cmd/Ctrl+Z) to take it off.
-                  </p>
-                )}
-                <label className="color-key-color">
-                  <span className="color-param-label">Key Color</span>
-                  <span className="color-key-color-row">
-                    <span
-                      className="color-swatch"
-                      style={{ background: HEX_RE.test(keyDraft.keyColor) ? keyDraft.keyColor : '#000' }}
-                    />
-                    <input
-                      type="text"
-                      aria-label="Key Color"
-                      value={keyDraft.keyColor}
-                      disabled={!hasKeyEffect || fxLoading}
-                      onChange={(e) => setKeyDraft((prev) => ({ ...prev, keyColor: e.target.value }))}
-                      onBlur={commitKeyColor}
-                    />
-                  </span>
-                </label>
-                {KEY_SLIDERS.map((s) => (
-                  <ParamSlider
-                    key={s.key}
-                    label={s.label}
-                    min={0}
-                    max={100}
-                    step={1}
-                    value={keyDraft[s.key]}
-                    disabled={!hasKeyEffect || fxLoading}
-                    onChange={(v) => handleKeyField(s.key, v)}
-                    onCommit={commitKeyDraft}
+              }
+            >
+              {!fx.key.hasEffect && (
+                <p className="muted color-hint">
+                  Enable Ultra Key to apply chroma keying to this clip with the defaults below.
+                </p>
+              )}
+              {fx.key.hasEffect && (
+                <div className="color-lut-applied">
+                  <p className="muted color-hint">Ultra Key applied — Remove takes it off this clip.</p>
+                  <button
+                    className="ghost color-lut-remove"
+                    disabled={fxLoading}
+                    onClick={() => void fx.key.remove()}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+              <label className="color-key-color">
+                <span className="color-param-label">Key Color</span>
+                <span className="color-key-color-row">
+                  <span
+                    className="color-swatch"
+                    style={{ background: HEX_RE.test(keyDraft.keyColor) ? keyDraft.keyColor : '#000' }}
                   />
-                ))}
-              </div>
-            </div>
+                  <input
+                    type="text"
+                    aria-label="Key Color"
+                    value={keyDraft.keyColor}
+                    disabled={!fx.key.hasEffect || fxLoading}
+                    onChange={(e) => setKeyDraft((prev) => ({ ...prev, keyColor: e.target.value }))}
+                    onBlur={commitKeyColor}
+                  />
+                </span>
+              </label>
+              {KEY_SLIDERS.map((s) => (
+                <ParamSlider
+                  key={s.key}
+                  label={s.label}
+                  min={0}
+                  max={100}
+                  step={1}
+                  value={keyDraft[s.key]}
+                  disabled={!fx.key.hasEffect || fxLoading}
+                  onChange={(v) => setKeyDraft((prev) => ({ ...prev, [s.key]: v }))}
+                  onCommit={() => void fx.key.commit(keyDraft)}
+                />
+              ))}
+            </Section>
           </>
         )}
         {fxError && (

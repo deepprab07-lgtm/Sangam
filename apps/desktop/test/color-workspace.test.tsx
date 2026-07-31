@@ -19,7 +19,11 @@ function b64(value: unknown): string {
 
 const harness = vi.hoisted(() => {
   const sent: Array<{ cmd: string; args: Record<string, unknown> }> = [];
-  const state: { summary: unknown; doc: Record<string, unknown> | null } = { summary: null, doc: null };
+  const state: {
+    summary: unknown;
+    doc: Record<string, unknown> | null;
+    luts: Array<{ fileName: string; path: string }>;
+  } = { summary: null, doc: null, luts: [] };
   return { sent, state };
 });
 
@@ -53,6 +57,10 @@ vi.mock('../src/ui/api.ts', () => {
         return { ok: true, results: [{ op: 'add_effect', created: ['fx_new1'], warnings: [] }] };
       case 'set_effect_params':
         return { ok: true };
+      case 'import_lut':
+        return { path: `/proj/luts/${String(args['fileName'])}`, fileName: args['fileName'] };
+      case 'list_luts':
+        return { luts: harness.state.luts };
       default:
         return {};
     }
@@ -125,6 +133,7 @@ beforeEach(() => {
   harness.sent.length = 0;
   harness.state.summary = makeSummary();
   harness.state.doc = emptyDoc();
+  harness.state.luts = [];
 });
 
 afterEach(() => {
@@ -205,6 +214,124 @@ describe('ColorWorkspace', () => {
     expect((call?.args['params'] as Record<string, unknown>)['temperature']).toBe(30);
     // No duplicate add_effect — the existing effect was reused, not stacked.
     expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(false);
+  });
+
+  it('renders every Lumetri section for a selected clip', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    expect(await screen.findByText('Input LUT')).toBeTruthy();
+    expect(screen.getByText('Basic Correction')).toBeTruthy();
+    expect(screen.getByText('Creative')).toBeTruthy();
+    expect(screen.getByText('Curves')).toBeTruthy();
+    expect(screen.getByText('Color Wheels')).toBeTruthy();
+    expect(screen.getByText('Vignette')).toBeTruthy();
+    expect(screen.getByText('Ultra Key')).toBeTruthy();
+  });
+
+  it('uploading a .cube calls import_lut then add_effect(color.lut) with the returned path', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Input LUT'));
+
+    const input = await screen.findByLabelText('Upload .cube');
+    const file = new File(['LUT_3D_SIZE 2\n0 0 0\n'], 'grade.cube', { type: 'application/octet-stream' });
+    fireEvent.change(input, { target: { files: [file] } });
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'import_lut')).toBe(true));
+    const imported = harness.sent.find((s) => s.cmd === 'import_lut');
+    expect(imported?.args['fileName']).toBe('grade.cube');
+    expect(typeof imported?.args['base64']).toBe('string');
+    expect((imported?.args['base64'] as string).length).toBeGreaterThan(0);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const call = harness.sent.find((s) => s.cmd === 'apply_edits');
+    const ops = call?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['op']).toBe('add_effect');
+    expect(ops[0]?.['type']).toBe('color.lut');
+    expect((ops[0]?.['params'] as Record<string, unknown>)['path']).toBe('/proj/luts/grade.cube');
+  });
+
+  it('Remove on an applied LUT emits remove_effect with that effect id', async () => {
+    harness.state.doc = {
+      ...emptyDoc(),
+      clips: { c1: baseClip(['fx_lut1']) },
+      effects: {
+        fx_lut1: { id: 'fx_lut1', type: 'color.lut', params: { path: '/proj/luts/grade.cube' } },
+      },
+    };
+
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Input LUT'));
+
+    expect(await screen.findByText('grade.cube')).toBeTruthy();
+    fireEvent.click(screen.getByText('Remove'));
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const call = harness.sent.find((s) => s.cmd === 'apply_edits');
+    const ops = call?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['op']).toBe('remove_effect');
+    expect(ops[0]?.['effect']).toBe('fx_lut1');
+  });
+
+  it('committing a Creative slider sends add_effect(color.creative) on first use', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Creative'));
+
+    const slider = await screen.findByLabelText('Vibrance');
+    fireEvent.change(slider, { target: { value: '40' } });
+    fireEvent.blur(slider);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const call = harness.sent.find((s) => s.cmd === 'apply_edits');
+    const ops = call?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['op']).toBe('add_effect');
+    expect(ops[0]?.['type']).toBe('color.creative');
+    const params = ops[0]?.['params'] as Record<string, unknown>;
+    expect(params['vibrance']).toBe(40);
+    expect(params['fadedFilm']).toBe(0);
+    expect(params['sharpen']).toBe(0);
+  });
+
+  it('committing a Color Wheels slider sends add_effect(color.wheels) with the tweaked channel', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Color Wheels'));
+
+    const slider = await screen.findByLabelText('Midtones G');
+    fireEvent.change(slider, { target: { value: '-20' } });
+    fireEvent.blur(slider);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const call = harness.sent.find((s) => s.cmd === 'apply_edits');
+    const ops = call?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['op']).toBe('add_effect');
+    expect(ops[0]?.['type']).toBe('color.wheels');
+    const params = ops[0]?.['params'] as Record<string, unknown>;
+    expect(params['midG']).toBe(-20);
+    expect(params['shadowR']).toBe(0);
+    expect(params['highB']).toBe(0);
+  });
+
+  it('applying an already-imported LUT from the select skips import_lut', async () => {
+    harness.state.luts = [{ fileName: 'teal.cube', path: '/proj/luts/teal.cube' }];
+
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Input LUT'));
+
+    const select = await screen.findByLabelText('Imported LUTs');
+    await waitFor(() => expect(screen.getByText('teal.cube')).toBeTruthy());
+    fireEvent.change(select, { target: { value: '/proj/luts/teal.cube' } });
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const call = harness.sent.find((s) => s.cmd === 'apply_edits');
+    const ops = call?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['op']).toBe('add_effect');
+    expect(ops[0]?.['type']).toBe('color.lut');
+    expect((ops[0]?.['params'] as Record<string, unknown>)['path']).toBe('/proj/luts/teal.cube');
+    expect(harness.sent.some((s) => s.cmd === 'import_lut')).toBe(false);
   });
 
   it('shows a teach line with no project open', async () => {

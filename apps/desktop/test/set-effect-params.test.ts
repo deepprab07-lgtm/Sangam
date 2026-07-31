@@ -2,8 +2,8 @@
 /**
  * set_effect_params host test (src/shared/commands.ts + src/host/handlers.ts):
  * the small additive command the Color workspace uses to update an existing
- * color.basic / key.ultra effect in place, since apply_edits has add_effect
- * (first-create) but no "replace effect params" op and no remove_effect.
+ * effect in place, since apply_edits' add_effect covers first-create only
+ * (removal goes through apply_edits' remove_effect op).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';

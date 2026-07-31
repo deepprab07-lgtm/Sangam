@@ -1,45 +1,85 @@
 /**
- * Reads and writes the two Color-workspace-managed effects — color.basic and
- * key.ultra — for one selected clip.
+ * Reads and writes the Color-workspace-managed effects for one selected clip —
+ * one effect per managed type (a Lumetri-style section each):
+ *
+ *   color.basic · color.lut · color.creative · color.curves · color.wheels ·
+ *   color.vignette · key.ultra
  *
  * Reading: the summary only carries fxCount (Doc 02 §6.1 — never dump the
  * whole document to a token-cheap surface), so the actual effect params are
  * read by parsing project.sangam via read_preview_file, same pattern as
  * CaptionsWorkspace.
  *
- * Writing: apply_edits' add_effect covers first-create only — there is no
- * "replace effect params" edit op and no remove_effect in the engine. This
- * hook manages AT MOST ONE color.basic and ONE key.ultra effect per clip
- * (whichever is first in that clip's fx list): the first commit adds it,
- * every commit after that goes through the small additive set_effect_params
- * host command so this panel never stacks duplicate effects.
- *
- * Known limitation (accepted, not worked around): the engine cannot remove
- * an effect. Once an Ultra Key effect exists on a clip, this panel can only
- * change its params — it cannot be un-applied short of Undo/restore_snapshot.
+ * Writing, per managed type (AT MOST ONE effect of each type per clip —
+ * whichever is first in the clip's fx list):
+ *   - first commit  → apply_edits add_effect (creates the effect)
+ *   - later commits → set_effect_params (the small additive host command, so
+ *     this panel never stacks duplicate effects)
+ *   - remove()      → apply_edits remove_effect (in the engine since Phase 2
+ *     wave 2), then the cached id is cleared so the next commit re-creates.
  */
 
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SangamDocument } from '@sangam/formats';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import { describeError } from './errors.ts';
 import type { WireEditOp } from '../../shared/commands.ts';
 
-export interface BasicParams {
+/* ------------------------------------------------------------------ */
+/* Param models — mirror engine/src/render/effects.ts exactly.         */
+/* Type aliases (not interfaces) so they satisfy Record<string, ...>   */
+/* via the implicit index signature.                                   */
+/* ------------------------------------------------------------------ */
+
+export type BasicParams = {
   temperature: number;
   tint: number;
   exposure: number;
   contrast: number;
   saturation: number;
-}
+};
 
-export interface KeyParams {
+export type LutParams = {
+  path: string;
+};
+
+export type CreativeParams = {
+  fadedFilm: number;
+  sharpen: number;
+  vibrance: number;
+};
+
+export type CurvesParams = {
+  blacks: number;
+  shadows: number;
+  mids: number;
+  highlights: number;
+  whites: number;
+};
+
+export type WheelsParams = {
+  shadowR: number;
+  shadowG: number;
+  shadowB: number;
+  midR: number;
+  midG: number;
+  midB: number;
+  highR: number;
+  highG: number;
+  highB: number;
+};
+
+export type VignetteParams = {
+  amount: number;
+};
+
+export type KeyParams = {
   keyColor: string;
   tolerance: number;
   softness: number;
   spill: number;
-}
+};
 
 export const DEFAULT_BASIC: BasicParams = {
   temperature: 0,
@@ -49,11 +89,62 @@ export const DEFAULT_BASIC: BasicParams = {
   saturation: 0,
 };
 
+export const DEFAULT_LUT: LutParams = { path: '' };
+
+export const DEFAULT_CREATIVE: CreativeParams = { fadedFilm: 0, sharpen: 0, vibrance: 0 };
+
+export const DEFAULT_CURVES: CurvesParams = {
+  blacks: 0,
+  shadows: 0,
+  mids: 0,
+  highlights: 0,
+  whites: 0,
+};
+
+export const DEFAULT_WHEELS: WheelsParams = {
+  shadowR: 0,
+  shadowG: 0,
+  shadowB: 0,
+  midR: 0,
+  midG: 0,
+  midB: 0,
+  highR: 0,
+  highG: 0,
+  highB: 0,
+};
+
+export const DEFAULT_VIGNETTE: VignetteParams = { amount: 0 };
+
 export const DEFAULT_KEY: KeyParams = {
   keyColor: '#00ff00',
   tolerance: 35,
   softness: 10,
   spill: 0,
+};
+
+/* ------------------------------------------------------------------ */
+/* Managed-slot config table                                           */
+/* ------------------------------------------------------------------ */
+
+const SLOT_NAMES = ['basic', 'lut', 'creative', 'curves', 'wheels', 'vignette', 'key'] as const;
+export type SlotName = (typeof SLOT_NAMES)[number];
+
+const SLOTS: Record<SlotName, { type: string; commitLabel: string; removeLabel: string }> = {
+  basic: {
+    type: 'color.basic',
+    commitLabel: 'adjust basic color correction',
+    removeLabel: 'remove basic color correction',
+  },
+  lut: { type: 'color.lut', commitLabel: 'apply LUT', removeLabel: 'remove LUT' },
+  creative: {
+    type: 'color.creative',
+    commitLabel: 'adjust creative color',
+    removeLabel: 'remove creative color',
+  },
+  curves: { type: 'color.curves', commitLabel: 'adjust luma curve', removeLabel: 'remove luma curve' },
+  wheels: { type: 'color.wheels', commitLabel: 'adjust color wheels', removeLabel: 'remove color wheels' },
+  vignette: { type: 'color.vignette', commitLabel: 'adjust vignette', removeLabel: 'remove vignette' },
+  key: { type: 'key.ultra', commitLabel: 'adjust Ultra Key', removeLabel: 'remove Ultra Key' },
 };
 
 function decodeBase64Utf8(base64: string): string {
@@ -64,6 +155,7 @@ function decodeBase64Utf8(base64: string): string {
 }
 
 type EffectParams = Record<string, number | string | boolean>;
+type DocEffect = SangamDocument['effects'][string];
 
 function num(params: EffectParams, key: string, fallback: number): number {
   const v = params[key];
@@ -75,17 +167,53 @@ function str(params: EffectParams, key: string, fallback: string): string {
   return typeof v === 'string' && v.length > 0 ? v : fallback;
 }
 
+/** Typed read: every field in `defaults` pulled from the effect (or default). */
+function readParams<T extends Record<string, number | string>>(
+  effect: DocEffect | null,
+  defaults: T,
+): T {
+  if (!effect) return defaults;
+  const out: Record<string, number | string> = {};
+  for (const [key, fallback] of Object.entries(defaults)) {
+    out[key] =
+      typeof fallback === 'number' ? num(effect.params, key, fallback) : str(effect.params, key, fallback);
+  }
+  return out as T;
+}
+
+function emptyIds(): Record<SlotName, string | null> {
+  return {
+    basic: null,
+    lut: null,
+    creative: null,
+    curves: null,
+    wheels: null,
+    vignette: null,
+    key: null,
+  };
+}
+
+/** One managed effect type on the selected clip. */
+export interface EffectSlot<T extends Record<string, number | string>> {
+  params: T;
+  hasEffect: boolean;
+  /** Full params object — commit sends every field, the engine has no partial update. */
+  commit: (params: T) => Promise<void>;
+  /** apply_edits remove_effect + clears the cached id (no-op when absent). */
+  remove: () => Promise<void>;
+}
+
 export interface UseClipEffects {
   /** True until the first project.sangam read for the current clip settles. */
   loading: boolean;
   error: string | null;
-  basicParams: BasicParams;
-  hasBasicEffect: boolean;
-  keyParams: KeyParams;
-  hasKeyEffect: boolean;
-  /** Full params object — commit sends every field, the engine has no partial update. */
-  commitBasic: (params: BasicParams) => Promise<void>;
-  commitKey: (params: KeyParams) => Promise<void>;
+  basic: EffectSlot<BasicParams>;
+  lut: EffectSlot<LutParams>;
+  creative: EffectSlot<CreativeParams>;
+  curves: EffectSlot<CurvesParams>;
+  wheels: EffectSlot<WheelsParams>;
+  vignette: EffectSlot<VignetteParams>;
+  key: EffectSlot<KeyParams>;
 }
 
 export function useClipEffects(clipId: string | null): UseClipEffects {
@@ -93,8 +221,7 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
   const [doc, setDoc] = useState<SangamDocument | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const basicEffectIdRef = useRef<string | null>(null);
-  const keyEffectIdRef = useRef<string | null>(null);
+  const idsRef = useRef<Record<SlotName, string | null>>(emptyIds());
 
   useEffect(() => {
     if (clipId === null) {
@@ -133,62 +260,43 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
   // its post-mutate doc re-read lands) does not race itself into an
   // add_effect + add_effect duplicate.
   useEffect(() => {
-    basicEffectIdRef.current = null;
-    keyEffectIdRef.current = null;
+    idsRef.current = emptyIds();
   }, [clipId]);
 
   const clip = clipId !== null && doc !== null ? doc.clips[clipId] : undefined;
-  const basicEffect = clip
-    ? (clip.fx.map((id) => doc?.effects[id]).find((e) => e?.type === 'color.basic') ?? null)
-    : null;
-  const keyEffect = clip
-    ? (clip.fx.map((id) => doc?.effects[id]).find((e) => e?.type === 'key.ultra') ?? null)
-    : null;
+  const found = {} as Record<SlotName, DocEffect | null>;
+  for (const name of SLOT_NAMES) {
+    found[name] = clip
+      ? (clip.fx.map((id) => doc?.effects[id]).find((e) => e?.type === SLOTS[name].type) ?? null)
+      : null;
+  }
 
   useEffect(() => {
-    if (basicEffect) basicEffectIdRef.current = basicEffect.id;
-    if (keyEffect) keyEffectIdRef.current = keyEffect.id;
-  }, [basicEffect, keyEffect]);
+    for (const name of SLOT_NAMES) {
+      const effect = found[name];
+      if (effect) idsRef.current[name] = effect.id;
+    }
+    // Keyed on the found effect objects (stable per parsed doc), so the ids
+    // resync as soon as either the clip or the committed document changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, SLOT_NAMES.map((name) => found[name]));
 
-  const basicParams: BasicParams = basicEffect
-    ? {
-        temperature: num(basicEffect.params, 'temperature', 0),
-        tint: num(basicEffect.params, 'tint', 0),
-        exposure: num(basicEffect.params, 'exposure', 0),
-        contrast: num(basicEffect.params, 'contrast', 0),
-        saturation: num(basicEffect.params, 'saturation', 0),
-      }
-    : DEFAULT_BASIC;
-
-  const keyParams: KeyParams = keyEffect
-    ? {
-        keyColor: str(keyEffect.params, 'keyColor', DEFAULT_KEY.keyColor),
-        tolerance: num(keyEffect.params, 'tolerance', DEFAULT_KEY.tolerance),
-        softness: num(keyEffect.params, 'softness', DEFAULT_KEY.softness),
-        spill: num(keyEffect.params, 'spill', DEFAULT_KEY.spill),
-      }
-    : DEFAULT_KEY;
-
-  const commitEffect = useCallback(
-    async (
-      type: 'color.basic' | 'key.ultra',
-      idRef: MutableRefObject<string | null>,
-      params: EffectParams,
-      description: string,
-    ): Promise<void> => {
+  const commitSlot = useCallback(
+    async (name: SlotName, params: EffectParams): Promise<void> => {
       if (clipId === null) return;
       setError(null);
+      const cfg = SLOTS[name];
       try {
-        if (idRef.current !== null) {
-          const effectId = idRef.current;
+        const effectId = idsRef.current[name];
+        if (effectId !== null) {
           const res = await mutate(() => invoke('set_effect_params', { effectId, params }));
           if (!res.ok) throw new Error('set_effect_params failed');
         } else {
-          const ops: WireEditOp[] = [{ op: 'add_effect', clip: clipId, type, params }];
-          const res = await mutate(() => invoke('apply_edits', { ops, description }));
+          const ops: WireEditOp[] = [{ op: 'add_effect', clip: clipId, type: cfg.type, params }];
+          const res = await mutate(() => invoke('apply_edits', { ops, description: cfg.commitLabel }));
           if (!res.ok) throw new Error('add_effect failed');
           const newId = res.results?.[0]?.created[0];
-          if (newId !== undefined) idRef.current = newId;
+          if (newId !== undefined) idsRef.current[name] = newId;
         }
       } catch (err) {
         setError(describeError(err));
@@ -197,27 +305,42 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
     [clipId, mutate],
   );
 
-  // Spread into a fresh object literal: BasicParams/KeyParams are concrete
-  // interfaces (no index signature), and TS only allows assigning a value to
-  // Record<string, ...> when it can see the literal's exact property types.
-  const commitBasic = useCallback(
-    (params: BasicParams) =>
-      commitEffect('color.basic', basicEffectIdRef, { ...params }, 'adjust basic color correction'),
-    [commitEffect],
+  const removeSlot = useCallback(
+    async (name: SlotName): Promise<void> => {
+      const effectId = idsRef.current[name];
+      if (effectId === null) return;
+      setError(null);
+      try {
+        const ops: WireEditOp[] = [{ op: 'remove_effect', effect: effectId }];
+        const res = await mutate(() => invoke('apply_edits', { ops, description: SLOTS[name].removeLabel }));
+        if (!res.ok) throw new Error('remove_effect failed');
+        idsRef.current[name] = null;
+      } catch (err) {
+        setError(describeError(err));
+      }
+    },
+    [mutate],
   );
-  const commitKey = useCallback(
-    (params: KeyParams) => commitEffect('key.ultra', keyEffectIdRef, { ...params }, 'adjust Ultra Key'),
-    [commitEffect],
-  );
+
+  // Spread into a fresh object literal on commit: the param aliases have
+  // concrete property types, and TS wants the literal's exact types when
+  // assigning to Record<string, number | string | boolean>.
+  const slot = <T extends Record<string, number | string>>(name: SlotName, defaults: T): EffectSlot<T> => ({
+    params: readParams(found[name], defaults),
+    hasEffect: found[name] !== null,
+    commit: (params: T) => commitSlot(name, { ...params }),
+    remove: () => removeSlot(name),
+  });
 
   return {
     loading,
     error,
-    basicParams,
-    hasBasicEffect: basicEffect !== null,
-    keyParams,
-    hasKeyEffect: keyEffect !== null,
-    commitBasic,
-    commitKey,
+    basic: slot('basic', DEFAULT_BASIC),
+    lut: slot('lut', DEFAULT_LUT),
+    creative: slot('creative', DEFAULT_CREATIVE),
+    curves: slot('curves', DEFAULT_CURVES),
+    wheels: slot('wheels', DEFAULT_WHEELS),
+    vignette: slot('vignette', DEFAULT_VIGNETTE),
+    key: slot('key', DEFAULT_KEY),
   };
 }

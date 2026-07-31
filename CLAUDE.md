@@ -372,10 +372,14 @@ BYO API keys always allowed at zero markup.
     handlers, ProjectSession, standalone MCP AND live proxy;
     get_export_capabilities probes `ffmpeg -encoders` once; import_lut /
     list_luts store uploads under <project>/luts/ (uniquified, header-sniffed).
-  - UI: Color workspace gained Input LUT (upload/browse/remove) + Creative/
-    Curves/Wheels/Vignette sections; Export workspace gained the full options
-    grid + live estimated file size (pure crf-bpp heuristic, exportEstimate.ts);
-    HDR shown but honestly disabled (SDR pipeline until the GPU compositor).
+  - UI: Color workspace rebuilt as collapsible Lumetri-ordered sections —
+    Input LUT (upload/browse/remove) + Basic/Creative/Curves/Wheels/Vignette +
+    Ultra Key with Remove (useClipEffects generalized to a one-effect-per-type
+    slot table incl. remove_effect); Export workspace gained the full options
+    grid (format⇔encoder gating via get_export_capabilities, CRF-vs-bitrate,
+    fps + interpolation warning, audio) + live estimated file size (pure
+    crf-bpp heuristic, exportEstimate.ts); HDR shown but honestly disabled
+    (SDR pipeline until the GPU compositor). 262 tests (202 TS + 60 Python).
 - Phase 2 remaining: Rust milestones 1-3 (decoder pool/frame service, wgpu
   compositing parity, swap behind the command API — dedicated sessions);
   background removal + real GPU model backends (run on the user's RTX machine);

@@ -177,6 +177,38 @@
   gap: 8px;
 }
 
+/* Collapsible section header: the title itself is the toggle button and
+   inherits the panel-header type treatment; the Reset / Enabled affordance
+   sits outside it on the right. */
+.color-section-header {
+  padding: 0 10px 0 4px;
+}
+
+.color-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 6px;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.color-section-toggle:hover {
+  color: var(--text-primary);
+}
+
+.color-section-toggle[aria-expanded='true'] {
+  color: var(--text-primary);
+}
+
 .color-reset-all {
   margin-left: auto;
   font-size: 11px;
@@ -344,4 +376,88 @@
   color: var(--red);
   font-size: 12px;
   padding: 4px 2px;
+}
+
+/* ---------- Input LUT ---------- */
+
+.color-lut-upload input[type='file'] {
+  /* Visually hidden but still focusable/changeable — the styled span is the
+     visible affordance, the input keeps the accessible name. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+.color-lut-upload {
+  position: relative;
+  display: block;
+}
+
+.color-lut-upload-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.color-lut-upload:hover .color-lut-upload-btn {
+  background: var(--bg-raised-2);
+  color: var(--text-bright);
+}
+
+.color-lut-upload input[type='file']:disabled + .color-lut-upload-btn {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.color-lut-applied {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.color-lut-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.color-lut-remove {
+  flex: none;
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+/* ---------- Color Wheels ---------- */
+
+.color-wheel-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* R/G/B side by side per range — three narrow sliders keep the nine wheel
+   params from stretching the column. */
+.color-wheel-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.color-wheel-group .color-slider-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
