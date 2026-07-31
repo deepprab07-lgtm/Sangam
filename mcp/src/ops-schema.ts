@@ -18,6 +18,7 @@ const cropInput = z.strictObject({
   right: z.number().min(0).max(1),
   bottom: z.number().min(0).max(1),
   radius: z.number().min(0),
+  feather: z.number().min(0).optional(),
 });
 
 export const captionWordInput = z.object({
@@ -173,7 +174,20 @@ export function toEditOp(input: EditOpInput): EditOp {
     case 'set_clip_props': {
       const out: Extract<EditOp, { op: 'set_clip_props' }> = { op: 'set_clip_props', clip: input.clip };
       if (input.opId !== undefined) out.opId = input.opId;
-      if (input.crop !== undefined) out.crop = input.crop;
+      if (input.crop !== undefined) {
+        out.crop =
+          input.crop === null
+            ? null
+            : {
+                left: input.crop.left,
+                top: input.crop.top,
+                right: input.crop.right,
+                bottom: input.crop.bottom,
+                radius: input.crop.radius,
+                // exactOptionalPropertyTypes: omit feather rather than store undefined.
+                ...(input.crop.feather !== undefined ? { feather: input.crop.feather } : {}),
+              };
+      }
       if (input.speed !== undefined) out.speed = toRational(input.speed);
       if (input.volume !== undefined) out.volume = input.volume;
       return out;

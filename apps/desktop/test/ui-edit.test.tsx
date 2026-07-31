@@ -318,3 +318,47 @@ describe('bin → timeline drop', () => {
     window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: null }));
   });
 });
+
+describe('crop controls', () => {
+  it('commits a set_clip_props crop op from the toolbar popover', async () => {
+    await renderTimeline();
+    fireEvent.click(await screen.findByTestId('clip-c1'));
+    fireEvent.click(await screen.findByLabelText('Crop controls'));
+
+    const radius = await screen.findByLabelText('Crop radius pixels');
+    fireEvent.change(radius, { target: { value: '120' } });
+    fireEvent.mouseUp(radius);
+    await waitFor(() => {
+      const sets = appliedOps().filter((op) => op['op'] === 'set_clip_props');
+      expect(sets).toHaveLength(1);
+      expect(sets[0]).toMatchObject({
+        op: 'set_clip_props',
+        clip: 'c1',
+        crop: { left: 0, top: 0, right: 0, bottom: 0, radius: 120 },
+      });
+    });
+
+    const left = screen.getByLabelText('Crop left percent');
+    fireEvent.change(left, { target: { value: '10' } });
+    fireEvent.mouseUp(left);
+    await waitFor(() => {
+      const sets = appliedOps().filter((op) => op['op'] === 'set_clip_props');
+      expect(sets).toHaveLength(2);
+      expect((sets[1] as { crop: Record<string, unknown> }).crop).toMatchObject({ left: 0.1, radius: 120 });
+    });
+  });
+
+  it('zeroing everything sends crop: null (remove)', async () => {
+    await renderTimeline();
+    fireEvent.click(await screen.findByTestId('clip-c1'));
+    fireEvent.click(await screen.findByLabelText('Crop controls'));
+    const radius = await screen.findByLabelText('Crop radius pixels');
+    fireEvent.change(radius, { target: { value: '0' } });
+    fireEvent.mouseUp(radius);
+    await waitFor(() => {
+      const sets = appliedOps().filter((op) => op['op'] === 'set_clip_props');
+      expect(sets).toHaveLength(1);
+      expect(sets[0]!['crop']).toBeNull();
+    });
+  });
+});

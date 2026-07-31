@@ -284,9 +284,9 @@ BYO API keys always allowed at zero markup.
   - Vision-loop validation: frame inspection caught two real bugs (off-frame-grid
     seeks composing black frames; captions unmapped through cuts) — both fixed with
     regression tests. The Phase 0 KPI ("frame-verify catches ≥1 real mistake") is met.
-- Known Phase 0 gaps: rounded-crop radius not rendered yet (needs alpha mask path);
-  media paths stored absolute (project-relative pending a renderer baseDir);
-  faster-whisper needs CTranslate2-converted Oriserve weights (SANGAM_ASR_MODEL).
+- Known Phase 0 gaps: media paths stored absolute (project-relative pending a
+  renderer baseDir); faster-whisper needs CTranslate2-converted Oriserve weights
+  (SANGAM_ASR_MODEL). (Rounded-crop rendering: CLOSED in the crop wave below.)
 - **2026-07-31 (later still): Phase 1 v0 desktop app is BUILT and visually verified.**
   `apps/desktop/`: Vite+React shell with the Doc 04 black/white/red tokens; engine
   host serving the typed command API over HTTP dev server AND Electron IPC (same
@@ -402,6 +402,23 @@ BYO API keys always allowed at zero markup.
     real DragEvent file drop imports into the bin; chunk chaining unit-tested
     (jsdom); H.264 preview plays in real Chrome/Electron (container Chromium
     lacks the codec — expected).
+- **2026-07-31 (crop wave): rounded crop + feather SHIPPED (Doc 01 §4.8).**
+  - Engine: roundedMaskSteps() — geq rounded-rect alpha mask + transparent-pad
+    gblur feather (yuva444p, plane bitmask 8), applied AFTER the fit scale so
+    radius/feather are in output pixels, in the frame server AND export
+    (verified by pixel tests: corner transparent, mid-edge intact, feather
+    roll-off, mask survives encode). Not applied inside transition windows
+    (xfade flattens to yuv420p) — rect crop only there.
+  - Format: CropParams grew optional `feather` (additive; schema + zod).
+    TimelineSummary clips now carry full `crop` params (additive) so UIs edit
+    in place.
+  - UI: CropControls in the timeline toolbar when a clip is selected — L/T/R/B
+    % sliders, radius/feather px, remove; commits set_clip_props through
+    applyOps; red dot marks a cropped clip. Verified live via Playwright
+    driving the popover.
+  - 275 tests (215 TS + 60 Python). Zoom-to-fill, border stroke and shadow
+    (rest of Doc 01 §4.8) wait for the GPU compositor; keyframable crop waits
+    for the keyframe system (Phase 3).
 - Phase 2 remaining: Rust milestones 1-3 (decoder pool/frame service, wgpu
   compositing parity, swap behind the command API — dedicated sessions);
   background removal + real GPU model backends (run on the user's RTX machine);

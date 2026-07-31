@@ -64,8 +64,10 @@ export interface CropParams {
   top: number;
   right: number;
   bottom: number;
-  /** Corner radius in output pixels (0 = square). Rounded crop lands post-Phase-0 in the renderer. */
+  /** Corner radius in output pixels (0 = square). */
   radius: number;
+  /** Edge feather in output pixels (alpha blur; 0/absent = hard edge). */
+  feather?: number;
 }
 
 export interface Clip {

@@ -68,6 +68,7 @@ interface ClipSpec {
   in?: RationalTime;
   speed?: RationalTime;
   volume?: number;
+  crop?: { left: number; top: number; right: number; bottom: number; radius: number; feather?: number };
 }
 
 function makeDoc(opts: {
@@ -103,6 +104,7 @@ function makeDoc(opts: {
       id: c.id, track: 't_v1', media: c.media,
       in: c.in ?? rt(0, 1), dur: c.dur, start: c.start,
       fx: [], speed: c.speed ?? rt(1, 1), volume: c.volume ?? 1,
+      ...(c.crop !== undefined ? { crop: c.crop } : {}),
     };
   }
   if (opts.captions) doc.captionTracks = opts.captions;
@@ -399,6 +401,80 @@ describe('FfmpegRenderer.renderFrame', () => {
     }
   }, 60_000);
 
+  it('renders rounded crop corners as transparent (base shows through)', async () => {
+    const crop = { left: 0, top: 0, right: 0, bottom: 0, radius: 80 };
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1), crop }],
+    });
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 640 });
+    const raw = await pngToRaw(frame.png);
+    // Corner clipped by the radius → the black base canvas shows through.
+    const corner = px(raw, 640, 3, 3);
+    expect(Math.max(...corner)).toBeLessThanOrEqual(20);
+    // Center untouched.
+    const [r, g, b] = px(raw, 640, 320, 180);
+    expect(r).toBeGreaterThan(200);
+    expect(g).toBeLessThan(60);
+    expect(b).toBeLessThan(60);
+    // Mid-edge (left, vertically centered) is outside the corner arcs → red.
+    const [er] = px(raw, 640, 3, 180);
+    expect(er).toBeGreaterThan(200);
+
+    // Control: radius 0 keeps hard square corners.
+    const square = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1), crop: { ...crop, radius: 0 } }],
+    });
+    const squareFrame = await renderer.renderFrame(square, { at: rt(1, 1), width: 640 });
+    const squareRaw = await pngToRaw(squareFrame.png);
+    expect(px(squareRaw, 640, 3, 3)[0]).toBeGreaterThan(200);
+  }, 60_000);
+
+  it('feathers crop edges (soft alpha roll-off at the boundary)', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [
+        {
+          id: 'c_1',
+          media: 'm_red',
+          start: rt(0, 1),
+          dur: rt(5, 1),
+          crop: { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1, radius: 40, feather: 12 },
+        },
+      ],
+    });
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 640 });
+    const raw = await pngToRaw(frame.png);
+    // The cropped region scales back up to fill the frame, so the feathered
+    // boundary sits at the output edge: partial alpha over the black base.
+    const [edgeR] = px(raw, 640, 2, 180);
+    expect(edgeR).toBeGreaterThan(20);
+    expect(edgeR).toBeLessThan(220);
+    // Well inside: full red.
+    expect(px(raw, 640, 320, 180)[0]).toBeGreaterThan(200);
+
+    // Control: same crop without feather is hard red right at the edge.
+    const hard = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [
+        {
+          id: 'c_1',
+          media: 'm_red',
+          start: rt(0, 1),
+          dur: rt(5, 1),
+          crop: { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1, radius: 0 },
+        },
+      ],
+    });
+    const hardFrame = await renderer.renderFrame(hard, { at: rt(1, 1), width: 640 });
+    expect(px(await pngToRaw(hardFrame.png), 640, 2, 180)[0]).toBeGreaterThan(200);
+  }, 60_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({
@@ -505,6 +581,32 @@ describe('FfmpegRenderer.exportSequence', () => {
       expect(srt).toContain('dusri line');
       expect(srt).toContain('-->');
       expect(srt.startsWith('1\n')).toBe(true);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports rounded crop with transparent corners (mask survives encode)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [
+        {
+          id: 'c_1',
+          media: 'm_red',
+          start: rt(0, 1),
+          dur: rt(2, 1),
+          crop: { left: 0, top: 0, right: 0, bottom: 0, radius: 40 },
+        },
+      ],
+    });
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-crop-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      await renderer.exportSequence(doc, { outputPath });
+      const raw = await pngToRaw(await extractFrame(outputPath, 1));
+      expect(Math.max(...px(raw, 320, 2, 2))).toBeLessThanOrEqual(24);
+      expect(px(raw, 320, 160, 90)[0]).toBeGreaterThan(190);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

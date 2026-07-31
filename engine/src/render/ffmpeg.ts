@@ -77,7 +77,7 @@ function sec(t: RationalTime): string {
   return toSeconds(t).toFixed(6);
 }
 
-/** Crop fractions of the source frame, applied BEFORE scaling. Radius ignored (Phase 0). */
+/** Crop fractions of the source frame, applied BEFORE scaling. */
 function cropFilter(crop: CropParams): string {
   const w = Math.max(0.01, 1 - crop.left - crop.right);
   const h = Math.max(0.01, 1 - crop.top - crop.bottom);
@@ -85,6 +85,40 @@ function cropFilter(crop: CropParams): string {
     `crop=iw*${w.toFixed(6)}:ih*${h.toFixed(6)}:` +
     `iw*${crop.left.toFixed(6)}:ih*${crop.top.toFixed(6)}`
   );
+}
+
+/**
+ * Alpha mask for rounded corners and edge feather (Doc 01 §4.8, the podcast-
+ * clip look). Applied AFTER the fit scale so radius/feather are in OUTPUT
+ * pixels, right before the overlay composite (which honors source alpha).
+ * Rounded-rect signed distance in geq: fold the pixel into the corner
+ * quadrant, clamp the radius to the half-extent, keep pixels within R of the
+ * inner corner center. Feather is a gaussian blur on the alpha plane only
+ * (yuva444p plane 3 = bitmask 8). Not applied inside transition windows —
+ * xfade flattens to yuv420p and would drop the alpha anyway.
+ */
+export function roundedMaskSteps(crop: CropParams): string[] {
+  const radius = crop.radius;
+  const feather = crop.feather ?? 0;
+  if (radius <= 0 && feather <= 0) return [];
+  const steps: string[] = ['format=yuva444p'];
+  if (radius > 0) {
+    const expr =
+      `st(0,min(${radius.toFixed(3)},min(W,H)/2));` +
+      `if(lte(hypot(max(abs(X+0.5-W/2)-(W/2-ld(0)),0),max(abs(Y+0.5-H/2)-(H/2-ld(0)),0)),ld(0)),alpha(X,Y),0)`;
+    steps.push(`geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='${expr}'`);
+  }
+  if (feather > 0) {
+    // Blurring a fully-opaque alpha plane does nothing at the frame border,
+    // so pad a transparent margin first — the blur then rolls alpha off
+    // across the straight edges too, not just the rounded-mask boundary.
+    const margin = Math.ceil(feather * 2);
+    steps.push(
+      `pad=w=iw+${2 * margin}:h=ih+${2 * margin}:x=${margin}:y=${margin}:color=black@0`,
+      `gblur=sigma=${feather.toFixed(3)}:planes=8`,
+    );
+  }
+  return steps;
 }
 
 /** Scale to FIT inside w x h preserving aspect (letterbox happens via centered overlay). */
@@ -386,7 +420,9 @@ export class FfmpegRenderer implements Renderer {
         const media = doc.media[clip.media];
         if (!media || media.kind === 'audio') continue;
         const k = addClipInput(clip, media, req.at);
-        filters.push(`[${k}:v]${clipSteps(clip).join(',')},${fitFilter(seqW, seqH, flags)}[s${k}]`);
+        const mask = clip.crop ? roundedMaskSteps(clip.crop) : [];
+        const maskTail = mask.length > 0 ? `,${mask.join(',')}` : '';
+        filters.push(`[${k}:v]${clipSteps(clip).join(',')},${fitFilter(seqW, seqH, flags)}${maskTail}[s${k}]`);
         filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2:y=(H-h)/2[o${k}]`);
         cur = `o${k}`;
       }
@@ -633,6 +669,7 @@ export class FfmpegRenderer implements Renderer {
                 if (effect) steps.push(...effectFilters(effect));
               }
               steps.push(fitFilter(seqW, seqH, 'bicubic'));
+              if (clip.crop) steps.push(...roundedMaskSteps(clip.crop));
               steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
               const i = plainClipIdx++;
               filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);

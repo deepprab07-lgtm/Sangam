@@ -12,6 +12,7 @@ import {
   toSeconds,
   ZERO,
   type Clip,
+  type CropParams,
   type RationalTime,
   type SangamDocument,
   type Track,
@@ -137,6 +138,8 @@ export interface TimelineSummary {
       inSeconds: number;
       speed: string;
       hasCrop: boolean;
+      /** Present when hasCrop — the full params, so UIs can edit in place. */
+      crop?: CropParams;
       fxCount: number;
     }>;
   }>;
@@ -192,6 +195,7 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
           inSeconds: toSeconds(clip.in),
           speed: `${clip.speed.num}/${clip.speed.den}`,
           hasCrop: clip.crop !== undefined,
+          ...(clip.crop !== undefined ? { crop: clip.crop } : {}),
           fxCount: clip.fx.length,
         })),
     })),

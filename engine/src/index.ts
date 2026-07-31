@@ -25,5 +25,5 @@ export type {
   ScopeKind,
   ScopeRequest,
 } from './render/types.js';
-export { FfmpegRenderer, buildEncodeArgs } from './render/ffmpeg.js';
+export { FfmpegRenderer, buildEncodeArgs, roundedMaskSteps } from './render/ffmpeg.js';
 export { effectFilters, filterPath } from './render/effects.js';

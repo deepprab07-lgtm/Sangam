@@ -627,3 +627,46 @@
 .bin-item[draggable='true'] {
   cursor: grab;
 }
+
+/* Crop controls: toolbar toggle + inline popover of L/T/R/B/radius/feather. */
+.crop-controls {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.crop-active-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--red);
+  margin-left: 3px;
+}
+.crop-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+}
+.crop-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+.crop-field input[type='range'] {
+  width: 64px;
+}
+.crop-field .timecode {
+  font-size: 10px;
+  min-width: 30px;
+  text-align: right;
+}

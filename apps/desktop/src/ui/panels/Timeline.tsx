@@ -41,6 +41,7 @@ import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { ClipChip } from '../components/ClipChip.tsx';
 import { TrackHeader } from '../components/TrackHeader.tsx';
 import { TransitionControls, TRANSITION_KIND_LABELS } from '../components/TransitionControls.tsx';
+import { CropControls } from '../components/CropControls.tsx';
 import './panels.css';
 
 type SummaryTrack = TimelineSummary['tracks'][number];
@@ -178,6 +179,15 @@ export function Timeline() {
     if (summary === null || selectedTransitionId === null) return null;
     return summary.transitions.find((t) => t.id === selectedTransitionId) ?? null;
   }, [summary, selectedTransitionId]);
+
+  const selectedClip = useMemo<SummaryClip | null>(() => {
+    if (summary === null || selectedClipId === null) return null;
+    for (const track of summary.tracks) {
+      const clip = track.clips.find((c) => c.id === selectedClipId);
+      if (clip) return clip;
+    }
+    return null;
+  }, [summary, selectedClipId]);
 
   /* ---------- command plumbing ---------- */
 
@@ -619,6 +629,9 @@ export function Timeline() {
         <button className="ghost" aria-label="Scroll to playhead" title="Scroll to playhead" onClick={scrollToPlayhead}>
           <LocateFixed size={14} />
         </button>
+        {selectedClip !== null && (
+          <CropControls clipId={selectedClip.id} crop={selectedClip.crop} onApply={applyOps} />
+        )}
         <TransitionControls
           adjacent={selectedTransition === null ? adjacentForSelectedClip : null}
           selected={
