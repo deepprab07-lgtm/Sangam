@@ -65,6 +65,17 @@ function sec(t: RationalTime): string {
 }
 
 /** Crop fractions of the source frame, applied BEFORE scaling. Radius ignored (Phase 0). */
+/**
+ * Escape a filesystem path for use inside a quoted ffmpeg filter option
+ * (e.g. ass=filename='...'). The filtergraph parser treats ':' as an option
+ * separator and '\' as an escape even inside quotes, so Windows paths like
+ * C:\Users\... break unescaped. Forward slashes are valid path separators on
+ * Windows APIs, and the drive colon needs a backslash escape.
+ */
+function filterPath(p: string): string {
+  return p.replaceAll('\\', '/').replaceAll(':', '\\:');
+}
+
 function cropFilter(crop: CropParams): string {
   const w = Math.max(0.01, 1 - crop.left - crop.right);
   const h = Math.max(0.01, 1 - crop.top - crop.bottom);
@@ -176,7 +187,7 @@ export class FfmpegRenderer implements Renderer {
         await writeFile(assPath, generateAss(doc), 'utf8');
         // The composed frame carries PTS 0; shift it to the requested timeline
         // time so the ass filter picks the events active at that time.
-        tail.push(`setpts=PTS+${sec(req.at)}/TB`, `ass=filename='${assPath}'`);
+        tail.push(`setpts=PTS+${sec(req.at)}/TB`, `ass=filename='${filterPath(assPath)}'`);
       }
       tail.push(`scale=${outW}:${outH}:flags=${flags}`);
       filters.push(`[${cur}]${tail.join(',')}[out]`);
@@ -351,7 +362,7 @@ export class FfmpegRenderer implements Renderer {
       if (burnCaptions) {
         const assPath = join(tmp, 'captions.ass');
         await writeFile(assPath, generateAss(doc), 'utf8');
-        vTail.push(`ass=filename='${assPath}'`);
+        vTail.push(`ass=filename='${filterPath(assPath)}'`);
       }
       vTail.push('format=yuv420p');
       filters.push(`[${cur}]${vTail.join(',')}[vout]`);
