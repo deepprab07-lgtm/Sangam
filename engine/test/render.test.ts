@@ -46,6 +46,12 @@ beforeAll(async () => {
     '-f', 'lavfi', '-i', 'color=c=red:duration=10:size=640x360:rate=30',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', redMp4,
   ]);
+  // Solid green-screen clip for the keyer tests.
+  await ffmpeg([
+    '-f', 'lavfi', '-i', 'color=c=0x00FF00:duration=10:size=640x360:rate=30',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+    join(mediaDir, 'green.mp4'),
+  ]);
   // A PNG still from one testsrc2 frame.
   await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-frames:v', '1', stillPng]);
 }, 120_000);
@@ -232,6 +238,60 @@ describe('FfmpegRenderer.renderFrame', () => {
     const [r2, g2] = px(raw2, 320, 160, 90);
     expect(r2).toBeGreaterThan(200);
     expect(g2).toBeLessThan(60);
+  }, 60_000);
+
+  it('keys out green with key.ultra so the layer below shows through', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_bg', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    // Second video track above, fully green, keyed.
+    doc.media['m_green'] = {
+      id: 'm_green',
+      path: doc.media['m_red']!.path.replace('red', 'green'),
+      kind: 'video',
+      dur: rt(5, 1),
+      hasAudio: false,
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    doc.clips['c_fg'] = {
+      id: 'c_fg',
+      track: 't_v2',
+      media: 'm_green',
+      in: rt(0, 1),
+      dur: rt(5, 1),
+      start: rt(0, 1),
+      fx: ['fx_key'],
+      speed: rt(1, 1),
+      volume: 1,
+    };
+    doc.effects['fx_key'] = {
+      id: 'fx_key',
+      type: 'key.ultra',
+      params: { keyColor: '#00FF00', tolerance: 40, softness: 10, spill: 50 },
+    };
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    const raw = await pngToRaw(frame.png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    // Green keyed out: the red background shows through.
+    expect(r).toBeGreaterThan(180);
+    expect(g).toBeLessThan(80);
+    expect(b).toBeLessThan(80);
+  }, 60_000);
+
+  it('renders Lumetri-class scopes from the composed frame', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    for (const kind of ['waveform', 'vectorscope', 'histogram'] as const) {
+      const scope = await renderer.renderScope(doc, { at: rt(1, 1), kind, width: 320 });
+      expect(scope.png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+      expect(scope.widthPx).toBe(320);
+      expect(scope.heightPx).toBeGreaterThan(10);
+    }
   }, 60_000);
 
   it('respects clip.in and renders deterministically', async () => {

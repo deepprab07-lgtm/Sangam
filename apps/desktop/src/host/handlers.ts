@@ -56,7 +56,11 @@ const MUTATING_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'restore_snapshot',
 ]);
 
-const VISION_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>(['get_frame', 'get_contact_sheet']);
+const VISION_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
+  'get_frame',
+  'get_contact_sheet',
+  'get_scope',
+]);
 
 export type CommandHandlers = {
   [C in CommandName]: (args: CommandMap[C]['args']) => Promise<CommandResponse<C>>;
@@ -269,6 +273,51 @@ export function createHandlers(state: HostState): CommandHandlers {
         heightPx: frame.heightPx,
         atSeconds: frame.atSeconds,
       };
+    }),
+
+    get_scope: guarded(async (args: Args<'get_scope'>) => {
+      const s = requireSession(state);
+      const scope = await s.renderer.renderScope(s.store.doc, {
+        at: parseTime(args.at, 'at'),
+        kind: args.kind,
+        ...(args.width !== undefined ? { width: args.width } : {}),
+      });
+      return {
+        pngBase64: scope.png.toString('base64'),
+        widthPx: scope.widthPx,
+        heightPx: scope.heightPx,
+        atSeconds: scope.atSeconds,
+      };
+    }),
+
+    get_waveform: guarded(async (args: Args<'get_waveform'>) => {
+      const s = requireSession(state);
+      const media = s.store.doc.media[args.mediaId];
+      if (!media) throw new HostError('not_found', `no media ${args.mediaId}`);
+      if (!media.hasAudio) throw new HostError('no_audio', `media ${args.mediaId} has no audio stream`);
+      const width = Math.min(4096, Math.max(64, args.width ?? 1024));
+      const height = Math.min(512, Math.max(16, args.height ?? 64));
+      const cacheDir = resolve(s.directory, 'cache', 'waveforms');
+      const cachePath = resolve(cacheDir, `${args.mediaId}_${width}x${height}.png`);
+      let bytes: Buffer;
+      try {
+        bytes = await readFile(cachePath);
+      } catch {
+        const { mkdir } = await import('node:fs/promises');
+        await mkdir(cacheDir, { recursive: true });
+        await execFileAsync('ffmpeg', [
+          '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+          '-i', media.path,
+          '-filter_complex',
+          `aformat=channel_layouts=mono,showwavespic=s=${width}x${height}:colors=#7BC67E`,
+          '-frames:v', '1',
+          cachePath,
+        ]).catch((err: Error) => {
+          throw new HostError('waveform_failed', `could not render waveform: ${err.message}`);
+        });
+        bytes = await readFile(cachePath);
+      }
+      return { pngBase64: bytes.toString('base64'), widthPx: width, heightPx: height };
     }),
 
     get_contact_sheet: guarded(async (args: Args<'get_contact_sheet'>) => {

@@ -113,6 +113,21 @@ export interface CommandMap {
     args: { count?: number; columns?: number; tileWidth?: number; source?: 'ui' | 'agent' };
     result: { pngBase64: string; widthPx: number; heightPx: number };
   };
+  /** Lumetri-class scopes: analyze the composed frame at a time. */
+  get_scope: {
+    args: {
+      at: WireTime;
+      kind: 'waveform' | 'vectorscope' | 'histogram';
+      width?: number;
+      source?: 'ui' | 'agent';
+    };
+    result: { pngBase64: string; widthPx: number; heightPx: number; atSeconds: number };
+  };
+  /** Audio waveform strip for a media item (cached per media+size). */
+  get_waveform: {
+    args: { mediaId: string; width?: number; height?: number };
+    result: { pngBase64: string; widthPx: number; heightPx: number };
+  };
   transcribe: {
     args: { mediaId: string; backend?: string; langMode?: string };
     result: {

@@ -52,6 +52,16 @@ export interface ExportResult {
   wallTimeSeconds: number;
 }
 
+export type ScopeKind = 'waveform' | 'vectorscope' | 'histogram';
+
+export interface ScopeRequest {
+  /** Timeline time to analyze. */
+  at: RationalTime;
+  kind: ScopeKind;
+  /** Output width (default 640). */
+  width?: number;
+}
+
 export interface Renderer {
   /** Compose the timeline at a single timecode into a PNG. */
   renderFrame(doc: SangamDocument, req: FrameRequest): Promise<FrameResult>;
@@ -59,4 +69,6 @@ export interface Renderer {
   renderContactSheet(doc: SangamDocument, req: ContactSheetRequest): Promise<FrameResult>;
   /** Encode the full sequence to H.264 MP4 (+ optional SRT sidecars). */
   exportSequence(doc: SangamDocument, req: ExportRequest): Promise<ExportResult>;
+  /** Analyze the composed frame at a timecode into a scope image (Lumetri-class scopes). */
+  renderScope(doc: SangamDocument, req: ScopeRequest): Promise<FrameResult>;
 }

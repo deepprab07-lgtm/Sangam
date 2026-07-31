@@ -41,6 +41,7 @@ import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
 import type {
   ContactSheetRequest,
+  ScopeRequest,
   ExportRequest,
   ExportResult,
   FrameRequest,
@@ -214,6 +215,50 @@ export class FfmpegRenderer implements Renderer {
       await runFfmpeg(args);
       const png = await readFile(outPath);
       return { png, widthPx: outW, heightPx: outH, atSeconds: toSeconds(req.at) };
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  async renderScope(doc: SangamDocument, req: ScopeRequest): Promise<FrameResult> {
+    // Two passes keep this simple and exact: compose the frame at full
+    // sequence resolution, then run ffmpeg's video-analysis filter over it.
+    const frame = await this.renderFrame(doc, {
+      at: req.at,
+      width: doc.settings.width,
+      includeCaptions: false,
+    });
+    const scopeFilter =
+      req.kind === 'waveform'
+        ? 'waveform=mode=column:display=stack:graticule=green:flags=numbers'
+        : req.kind === 'vectorscope'
+          ? 'vectorscope=mode=color3:graticule=green'
+          : 'histogram=display_mode=stack';
+    const outW = req.width ?? 640;
+
+    const tmp = await mkdtemp(join(tmpdir(), 'sangam-scope-'));
+    try {
+      const inPath = join(tmp, 'frame.png');
+      const outPath = join(tmp, 'scope.png');
+      await writeFile(inPath, frame.png);
+      await runFfmpeg([
+        '-i',
+        inPath,
+        '-vf',
+        `${scopeFilter},scale=${outW}:-1:flags=bicubic`,
+        '-frames:v',
+        '1',
+        '-f',
+        'image2',
+        '-c:v',
+        'png',
+        outPath,
+      ]);
+      const png = await readFile(outPath);
+      // PNG IHDR carries dimensions at fixed offsets.
+      const widthPx = png.readUInt32BE(16);
+      const heightPx = png.readUInt32BE(20);
+      return { png, widthPx, heightPx, atSeconds: toSeconds(req.at) };
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }

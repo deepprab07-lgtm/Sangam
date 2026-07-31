@@ -20,5 +20,7 @@ export type {
   ContactSheetRequest,
   ExportRequest,
   ExportResult,
+  ScopeKind,
+  ScopeRequest,
 } from './render/types.js';
 export { FfmpegRenderer } from './render/ffmpeg.js';

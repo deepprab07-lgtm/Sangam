@@ -55,11 +55,47 @@ function colorBasicFilters(effect: Effect): string[] {
   return steps;
 }
 
+function str(params: Effect['params'], key: string, fallback: string): string {
+  const v = params[key];
+  return typeof v === 'string' && v.length > 0 ? v : fallback;
+}
+
+/**
+ * key.ultra — Ultra Key v1, the chroma-key subset of Premiere's parameter
+ * model mapped onto ffmpeg's chromakey + despill (documented shader math per
+ * Doc 02 §5.3; the full Matte Generation/Cleanup group lands with the GPU
+ * compositor):
+ *   keyColor    "#RRGGBB"  (default green screen)
+ *   tolerance     0..100 → chroma distance similarity 0.01..0.45
+ *   softness      0..100 → matte edge blend 0..0.35
+ *   spill         0..100 → despill mix (0 = off)
+ * The keyed clip carries alpha; the compositor's overlay honors it.
+ */
+function ultraKeyFilters(effect: Effect): string[] {
+  const color = str(effect.params, 'keyColor', '#00FF00').replace('#', '0x');
+  const tolerance = clamp(num(effect.params, 'tolerance') || 35, 0, 100);
+  const softness = clamp(num(effect.params, 'softness') || 10, 0, 100);
+  const spill = clamp(num(effect.params, 'spill'), 0, 100);
+
+  const similarity = (0.01 + (tolerance / 100) * 0.44).toFixed(4);
+  const blend = ((softness / 100) * 0.35).toFixed(4);
+  const steps = [`chromakey=color=${color}:similarity=${similarity}:blend=${blend}`];
+  if (spill > 0) {
+    // Type follows the key hue: green screens get green despill, else blue.
+    const green = Number.parseInt(color.slice(2), 16);
+    const type = ((green >> 8) & 0xff) >= (green & 0xff) ? 'green' : 'blue';
+    steps.push(`despill=type=${type}:mix=${(spill / 100).toFixed(4)}`);
+  }
+  return steps;
+}
+
 /** Filter steps for one effect; empty when the type is unknown or a no-op. */
 export function effectFilters(effect: Effect): string[] {
   switch (effect.type) {
     case 'color.basic':
       return colorBasicFilters(effect);
+    case 'key.ultra':
+      return ultraKeyFilters(effect);
     default:
       return [];
   }
