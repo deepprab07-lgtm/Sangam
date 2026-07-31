@@ -170,6 +170,32 @@ describe('applyEdits', () => {
   });
 });
 
+describe('effect ops', () => {
+  it('updates and removes effects through apply_edits', () => {
+    const { doc, c1 } = setupTimeline();
+    const added = mustApply(doc, [
+      { op: 'add_effect', clip: c1, type: 'color.basic', params: { saturation: -50 } },
+    ]);
+    const fxId = added.results[0]!.created[0]!;
+
+    const updated = mustApply(added.doc, [
+      { op: 'set_effect_params', effect: fxId, params: { saturation: 20, exposure: 1 } },
+    ]);
+    expect(updated.doc.effects[fxId]!.params).toEqual({ saturation: 20, exposure: 1 });
+
+    const removed = mustApply(updated.doc, [{ op: 'remove_effect', effect: fxId }]);
+    expect(removed.doc.effects[fxId]).toBeUndefined();
+    expect(removed.doc.clips[c1]!.fx).toEqual([]);
+  });
+
+  it('rejects updates to missing effects', () => {
+    const { doc } = setupTimeline();
+    const out = applyEdits(doc, [{ op: 'set_effect_params', effect: 'fx_ghost', params: {} }]);
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.issues[0]?.code).toBe('ref.missing_effect');
+  });
+});
+
 describe('remapWordsToTimeline', () => {
   it('drops words in removed material and shifts survivors through the cuts', async () => {
     const { remapWordsToTimeline } = await import('../src/timeline.js');

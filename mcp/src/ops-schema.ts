@@ -68,6 +68,17 @@ export const editOpInput = z.discriminatedUnion('op', [
     params: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
   }),
   z.object({
+    op: z.literal('set_effect_params'),
+    opId,
+    effect: z.string(),
+    params: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+  }),
+  z.object({
+    op: z.literal('remove_effect'),
+    opId,
+    effect: z.string(),
+  }),
+  z.object({
     op: z.literal('add_caption_track'),
     opId,
     style: captionStyleInput,
@@ -151,6 +162,23 @@ export function toEditOp(input: EditOpInput): EditOp {
         clip: input.clip,
         type: input.type,
         params: input.params,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'set_effect_params': {
+      const out: Extract<EditOp, { op: 'set_effect_params' }> = {
+        op: 'set_effect_params',
+        effect: input.effect,
+        params: input.params,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'remove_effect': {
+      const out: Extract<EditOp, { op: 'remove_effect' }> = {
+        op: 'remove_effect',
+        effect: input.effect,
       };
       if (input.opId !== undefined) out.opId = input.opId;
       return out;

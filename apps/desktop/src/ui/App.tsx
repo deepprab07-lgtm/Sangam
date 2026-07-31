@@ -21,7 +21,6 @@ function PlaceholderWorkspace({ name }: { name: Workspace }) {
   const phase: Record<string, string> = {
     Media: 'Import and organize arrive here in Phase 1 — for now, use the bin in Edit.',
     Motion: 'Keyframes, graph editor and text animators land in Phase 3.',
-    Color: 'The Lumetri-class color workspace lands in Phase 2.',
     Export: 'Preset-driven export UI is coming — exports run from the Edit workspace today.',
   };
   return (

@@ -75,6 +75,13 @@ export type EditOp =
       params: Record<string, number | string | boolean>;
     }
   | {
+      op: 'set_effect_params';
+      opId?: string;
+      effect: string;
+      params: Record<string, number | string | boolean>;
+    }
+  | { op: 'remove_effect'; opId?: string; effect: string }
+  | {
       op: 'add_caption_track';
       opId?: string;
       style: CaptionStyleId;
@@ -394,6 +401,26 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       doc.effects[id] = { id, type: op.type, params: op.params };
       clip.fx.push(id);
       result.created.push(id);
+      return result;
+    }
+
+    case 'set_effect_params': {
+      const effect = doc.effects[op.effect];
+      if (!effect) {
+        fail('ref.missing_effect', `/effects/${op.effect}`, `effect ${op.effect} does not exist`);
+      }
+      effect.params = op.params;
+      return result;
+    }
+
+    case 'remove_effect': {
+      if (!(op.effect in doc.effects)) {
+        fail('ref.missing_effect', `/effects/${op.effect}`, `effect ${op.effect} does not exist`);
+      }
+      delete doc.effects[op.effect];
+      for (const clip of Object.values(doc.clips)) {
+        clip.fx = clip.fx.filter((fxId) => fxId !== op.effect);
+      }
       return result;
     }
 

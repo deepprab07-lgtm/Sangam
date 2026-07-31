@@ -325,7 +325,16 @@ BYO API keys always allowed at zero markup.
     renders in frame server + export; unknown effect types ignored forward-compat.
   - 172 tests (112 TS + 60 Python). E2E verified over HTTP: estimate → run beats →
     run enhance → output auto-imported, seq bumped, bin refreshed.
-- Phase 2 remaining: Ultra Key v1, scopes, waveforms/proxies, Rust engine hot
-  paths, background removal (needs GPU), Color workspace UI, export presets UI.
+- **2026-07-31 (Phase 2 wave 2): color/key/scopes/export SHIPPED.** Ultra Key v1
+  (key.ultra chroma-key via chromakey+despill, alpha through the overlay chain);
+  Lumetri scopes (waveform/vectorscope/histogram) engine-side + get_scope in the
+  command API and both MCP modes; Color workspace (Basic Correction + Ultra Key
+  controls, live scopes); Export workspace (honest presets, CRF tiers, SRT/burn
+  toggles, browser save); timeline waveform strips (get_waveform, disk-cached);
+  effect lifecycle ops set_effect_params + remove_effect in apply_edits everywhere.
+  195 tests (135 TS + 60 Python).
+- Phase 2 remaining: waveform strips→proxies, Rust engine hot paths (the
+  performance release), background removal + real model backends (needs GPU),
+  transitions library, speed ramps/slip/slide, nesting/adjustment layers.
 - Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
   Phase 2; then Rust engine hot paths (the performance release).
