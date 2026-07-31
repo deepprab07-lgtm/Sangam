@@ -17,6 +17,26 @@
 //!            milestone-0 parity scaler), aspect preserved, capped at source
 //!            width. Omitted = source width.
 //!
+//! # Compose requests (milestone 2)
+//!
+//! A line carrying a `compose` object composites a stack of layers instead of
+//! serving one decoded frame — same response framing, so a client tells them
+//! apart only by what it asked for:
+//!
+//!   {"id":2,"compose":{"width":640,"height":360,"layers":[
+//!      {"path":"/abs/bg.mp4","at":1.0},
+//!      {"path":"/abs/top.mp4","at":0.5,
+//!       "crop":{"left":0.1,"top":0.1,"right":0.1,"bottom":0.1,
+//!               "radius":60,"feather":6},
+//!       "transform":{"x":0,"y":0,"scale":100,"rotation":0,"opacity":100},
+//!       "blend":"multiply"}]}}\n
+//!
+//! Layers are BOTTOM-UP; `crop`, `transform` and `blend` are optional; unknown
+//! fields are ignored (forward compatibility). Output is always exactly
+//! `width`x`height` (no aspect adjustment — the caller owns the frame size).
+//! Evaluation order and the blend table live in engine-rs/README.md and
+//! src/compose.rs.
+//!
 //! Each request gets exactly one response on stdout. Success is a JSON header
 //! line followed IMMEDIATELY by exactly `bytes` bytes of raw video data:
 //!
@@ -36,18 +56,25 @@
 //! stream is flushed after every response). The process exits 0 on stdin EOF.
 
 use anyhow::{anyhow, Result};
-use sangam_engine::DecoderPool;
+use sangam_engine::compose::{compose_from_pool, ComposeSpec};
+use sangam_engine::{CpuCompositor, DecoderPool, RgbFrame};
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, BufWriter, Write};
 use std::path::Path;
 
 #[derive(Deserialize)]
-struct Request {
+struct FrameRequest {
     id: u64,
     path: String,
     at: f64,
     width: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct ComposeRequest {
+    id: u64,
+    compose: ComposeSpec,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -69,49 +96,58 @@ fn main() -> Result<()> {
     let stdin = std::io::stdin().lock();
     let mut out = BufWriter::new(std::io::stdout().lock());
 
+    let compositor = CpuCompositor;
+
     for line in stdin.lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<Request>(&line) {
-            Ok(req) => {
-                let width = req.width.unwrap_or(u32::MAX);
-                match pool.frame_at_secs(Path::new(&req.path), req.at, width) {
-                    Ok(frame) => {
-                        writeln!(
-                            out,
-                            "{}",
-                            json!({
-                                "id": req.id,
-                                "ok": true,
-                                "width": frame.width,
-                                "height": frame.height,
-                                "bytes": frame.data.len(),
-                            })
-                        )?;
-                        out.write_all(&frame.data)?;
-                    }
-                    Err(err) => writeln!(
-                        out,
-                        "{}",
-                        json!({ "id": req.id, "ok": false, "error": format!("{err:#}") })
-                    )?,
-                }
+        // Dispatch on the request shape rather than an untagged enum, so a
+        // malformed line still reports WHICH shape failed and why.
+        let value = serde_json::from_str::<serde_json::Value>(&line);
+        let has_compose = value
+            .as_ref()
+            .is_ok_and(|v| v.get("compose").is_some_and(|c| !c.is_null()));
+        let salvaged_id = value
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
+            .unwrap_or(0);
+
+        let served: std::result::Result<(u64, RgbFrame), (u64, String)> = if has_compose {
+            match serde_json::from_str::<ComposeRequest>(&line) {
+                Ok(req) => compose_from_pool(&pool, &req.compose, &compositor)
+                    .map(|frame| (req.id, frame))
+                    .map_err(|err| (req.id, format!("{err:#}"))),
+                Err(err) => Err((salvaged_id, format!("bad compose request: {err}"))),
             }
-            Err(err) => {
-                // Salvage the id when the line is valid JSON with a numeric id
-                // but the wrong shape; otherwise correlate as 0.
-                let id = serde_json::from_str::<serde_json::Value>(&line)
-                    .ok()
-                    .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
-                    .unwrap_or(0);
+        } else {
+            match serde_json::from_str::<FrameRequest>(&line) {
+                Ok(req) => pool
+                    .frame_at_secs(Path::new(&req.path), req.at, req.width.unwrap_or(u32::MAX))
+                    .map(|frame| (req.id, frame))
+                    .map_err(|err| (req.id, format!("{err:#}"))),
+                Err(err) => Err((salvaged_id, format!("bad request: {err}"))),
+            }
+        };
+
+        match served {
+            Ok((id, frame)) => {
                 writeln!(
                     out,
                     "{}",
-                    json!({ "id": id, "ok": false, "error": format!("bad request: {err}") })
+                    json!({
+                        "id": id,
+                        "ok": true,
+                        "width": frame.width,
+                        "height": frame.height,
+                        "bytes": frame.data.len(),
+                    })
                 )?;
+                out.write_all(&frame.data)?;
             }
+            Err((id, error)) => writeln!(out, "{}", json!({ "id": id, "ok": false, "error": error }))?,
         }
         out.flush()?;
     }

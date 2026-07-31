@@ -15,7 +15,9 @@
 //! output byte-for-byte in RGB24 (the parity test in tests/parity.rs holds
 //! this to exact equality; scaling uses the bilinear scaler in both paths).
 
+pub mod compose;
 pub mod pool;
+pub use compose::{ComposeSpec, Compositor, CpuCompositor};
 pub use pool::DecoderPool;
 
 use anyhow::{anyhow, Context, Result};
