@@ -306,5 +306,26 @@ BYO API keys always allowed at zero markup.
   run `pnpm -C apps/desktop add -D electron` on a real machine); Read-only approval
   mode not yet implemented; get_job_status error-shape wart documented in
   apps/desktop/src/host contract notes.
-- Next: Phase 1 polish (export presets UI, silence-removal UI, auto-reframe UI,
-  proxies/waveforms) then Phase 2 (AI suite + Rust engine hot paths).
+- **2026-07-31 (Phase 2 begun): AI suite v0 + MCP live mode SHIPPED.**
+  - MCP live mode: SANGAM_CONNECT_URL turns the MCP server into a proxy onto the
+    running app — Claude Desktop (subscription, no API key) and the user share one
+    timeline; poll_state seq/visionSeq keeps the UI live (docs/engineering/mcp.md).
+  - AI worker modules (docs/engineering/ai-jobs.md): enhance (minterpolate
+    smooth60/90, denoise, upscale2x + guarded RIFE/Real-ESRGAN slots), voice
+    (two-pass loudnorm profiles), beats (energy-flux + librosa slot), reframe
+    (centered 9x16/1x1/4x5 + MediaPipe slot), clips (deterministic Hinglish-aware
+    virality heuristics + PySceneDetect slot). 60 Python tests.
+  - Host/MCP wiring: estimate_ai_job + run_ai_job commands, job queue, outputs
+    auto-imported as new media; MCP tools enhance_media/enhance_voice/auto_reframe/
+    detect_beats/find_viral_clips in standalone AND live modes. Found+fixed a
+    nested-job deadlock (auto-transcribe inside find_viral_clips bypasses queue).
+  - AI Tools workspace UI: six-module rail, honest estimates, job progress,
+    silence-removal timeline apply (pure planSilenceRemoval helper).
+  - Lumetri color v1: color.basic (temperature/tint/exposure/contrast/saturation)
+    renders in frame server + export; unknown effect types ignored forward-compat.
+  - 172 tests (112 TS + 60 Python). E2E verified over HTTP: estimate → run beats →
+    run enhance → output auto-imported, seq bumped, bin refreshed.
+- Phase 2 remaining: Ultra Key v1, scopes, waveforms/proxies, Rust engine hot
+  paths, background removal (needs GPU), Color workspace UI, export presets UI.
+- Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
+  Phase 2; then Rust engine hot paths (the performance release).

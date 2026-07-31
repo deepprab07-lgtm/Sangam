@@ -48,3 +48,21 @@ export async function invoke<C extends CommandName>(
   }
   return payload as CommandMap[C]['result'];
 }
+
+/**
+ * Raw transport for get_job_status only: the frozen contract returns a
+ * top-level `error: string` on a FAILED job, which isCommandError() would
+ * misclassify as a transport-error envelope — callers must check `state`
+ * first (docs/engineering/mcp.md "known warts").
+ */
+export async function invokeRaw(cmd: string, args: unknown): Promise<unknown> {
+  if (window.sangam) {
+    return window.sangam.invoke(cmd, args);
+  }
+  const res = await fetch('/api/command', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cmd, args }),
+  });
+  return res.json();
+}

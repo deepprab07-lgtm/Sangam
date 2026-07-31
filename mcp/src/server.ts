@@ -28,7 +28,14 @@ import {
   type ProjectSettings,
   type SangamDocument,
 } from '@sangam/formats';
+import {
+  AiJobError,
+  estimateAiJob,
+  runAiJob,
+  type AiJobParams,
+} from './ai-jobs.js';
 import { commandFirstLine } from './ffmpeg.js';
+import type { Job } from './jobs.js';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from './ops-schema.js';
 import { ProjectSession } from './project-session.js';
 import { timeInput, toRational, type TimeInput } from './time-input.js';
@@ -72,10 +79,25 @@ function guarded<Args>(fn: (args: Args) => Promise<CallToolResult>): (args: Args
       if (err instanceof DocumentError) {
         return errorResult({ message: err.message, issues: err.issues });
       }
+      if (err instanceof AiJobError) {
+        return errorResult({ code: err.code, message: err.message });
+      }
       return errorResult(err instanceof Error ? err.message : String(err));
     }
   };
 }
+
+/** run_ai_job-style result: job id + note to poll, same shape start_export returns. */
+function aiJobResult(job: Job): CallToolResult {
+  return jsonResult({ ok: true, jobId: job.id, kind: job.kind, state: job.state, note: 'poll get_job_status' });
+}
+
+const aiWordSchema = z.object({
+  text: z.string(),
+  start: z.number().describe('Seconds.'),
+  dur: z.number().describe('Seconds.'),
+  line: z.number().int().min(0).optional(),
+});
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
@@ -741,6 +763,136 @@ export function createServer(): McpServer {
           : null,
       });
     }),
+  );
+
+  server.registerTool(
+    'enhance_media',
+    {
+      description:
+        'Queue Enhance & Smooth (motion-compensated fps smoothing to 60/90, denoise, or 2x upscale) on a ' +
+        'media item — ffmpeg CPU backend always available, RIFE/Real-ESRGAN when a GPU backend is set up. ' +
+        'estimateOnly=true returns {etaSeconds, backend, mode} without running anything (only "enhance" ' +
+        'supports estimates). Otherwise returns a job id — poll get_job_status; success auto-imports the ' +
+        'enhanced clip as new media (result.newMediaId), original untouched.',
+      inputSchema: {
+        mediaId: z.string().describe('Media id from import_media / list_media.'),
+        mode: z.enum(['smooth60', 'smooth90', 'denoise', 'upscale2x']).optional().describe('Default smooth60.'),
+        estimateOnly: z.boolean().optional().describe('Return a time estimate instead of running.'),
+      },
+    },
+    guarded(async (args: { mediaId: string; mode?: string | undefined; estimateOnly?: boolean | undefined }) => {
+      const s = requireSession();
+      const params: AiJobParams = { mode: args.mode ?? 'smooth60' };
+      if (args.estimateOnly) {
+        const est = await estimateAiJob(s, 'enhance', args.mediaId, params);
+        return jsonResult({ ok: true, ...est });
+      }
+      return aiJobResult(runAiJob(s, 'enhance', args.mediaId, params));
+    }),
+  );
+
+  server.registerTool(
+    'enhance_voice',
+    {
+      description:
+        'Queue voice cleanup (denoise + high/low-pass + loudness normalize to targetLufs) on a media item. ' +
+        'Job id — poll get_job_status; success auto-imports the cleaned clip as new media (result.newMediaId).',
+      inputSchema: {
+        mediaId: z.string(),
+        profile: z.enum(['clean', 'podcast']).optional().describe('Default clean.'),
+        targetLufs: z.number().optional().describe('Target loudness, default -14.'),
+      },
+    },
+    guarded(async (args: { mediaId: string; profile?: string | undefined; targetLufs?: number | undefined }) => {
+      const s = requireSession();
+      const params: AiJobParams = { profile: args.profile ?? 'clean' };
+      if (args.targetLufs !== undefined) params.targetLufs = args.targetLufs;
+      return aiJobResult(runAiJob(s, 'voice', args.mediaId, params));
+    }),
+  );
+
+  server.registerTool(
+    'auto_reframe',
+    {
+      description:
+        'Queue an aspect-ratio reframe (9x16 / 1x1 / 4x5) on a media item — centered crop by default, ' +
+        'face-tracked crop when the MediaPipe backend is available (strategy "auto"). Job id — poll ' +
+        'get_job_status; success auto-imports the reframed clip as new media (result.newMediaId).',
+      inputSchema: {
+        mediaId: z.string(),
+        target: z.enum(['9x16', '1x1', '4x5']).optional().describe('Default 9x16.'),
+        strategy: z.enum(['auto', 'center']).optional().describe('Default auto.'),
+      },
+    },
+    guarded(async (args: { mediaId: string; target?: string | undefined; strategy?: string | undefined }) => {
+      const s = requireSession();
+      const params: AiJobParams = { target: args.target ?? '9x16', strategy: args.strategy ?? 'auto' };
+      return aiJobResult(runAiJob(s, 'reframe', args.mediaId, params));
+    }),
+  );
+
+  server.registerTool(
+    'detect_beats',
+    {
+      description:
+        'Queue beat detection (BPM + beat markers) on a media item — deterministic PCM onset picker, ' +
+        'librosa beat tracker when importable. Job id — poll get_job_status; the result is JSON (bpm, beat ' +
+        'times), not new media.',
+      inputSchema: {
+        mediaId: z.string(),
+        minBpm: z.number().positive().optional(),
+        maxBpm: z.number().positive().optional(),
+      },
+    },
+    guarded(async (args: { mediaId: string; minBpm?: number | undefined; maxBpm?: number | undefined }) => {
+      const s = requireSession();
+      const params: AiJobParams = {};
+      if (args.minBpm !== undefined) params.minBpm = args.minBpm;
+      if (args.maxBpm !== undefined) params.maxBpm = args.maxBpm;
+      return aiJobResult(runAiJob(s, 'beats', args.mediaId, params));
+    }),
+  );
+
+  server.registerTool(
+    'find_viral_clips',
+    {
+      description:
+        'Queue viral-moment scoring on a media item: transcript → heuristic scoring (hook words, gap ' +
+        'analysis, line boundaries; PySceneDetect boundary snap when importable) → ranked clip candidates ' +
+        '[{start, dur, score, reason, title}] in SOURCE-media seconds. Omit words to auto-transcribe first ' +
+        '(backend auto). Job id — poll get_job_status; the result is JSON, not new media.',
+      inputSchema: {
+        mediaId: z.string(),
+        words: z.array(aiWordSchema).optional().describe('Pre-transcribed words; omit to auto-transcribe.'),
+        count: z.number().int().positive().optional().describe('Candidate count, default 6.'),
+        minDur: z.number().positive().optional().describe('Seconds, default 15.'),
+        maxDur: z.number().positive().optional().describe('Seconds, default 45.'),
+      },
+    },
+    guarded(
+      async (args: {
+        mediaId: string;
+        words?: Array<z.infer<typeof aiWordSchema>> | undefined;
+        count?: number | undefined;
+        minDur?: number | undefined;
+        maxDur?: number | undefined;
+      }) => {
+        const s = requireSession();
+        const params: AiJobParams = {};
+        if (args.words !== undefined) {
+          params.words = args.words.map((w) => ({
+            text: w.text,
+            start: w.start,
+            dur: w.dur,
+            ...(w.line !== undefined ? { line: w.line } : {}),
+          }));
+        }
+        if (args.count !== undefined) params.count = args.count;
+        if (args.minDur !== undefined) params.minDur = args.minDur;
+        if (args.maxDur !== undefined) params.maxDur = args.maxDur;
+        return aiJobResult(runAiJob(s, 'clips', args.mediaId, params));
+      },
+    ),
   );
 
   return server;

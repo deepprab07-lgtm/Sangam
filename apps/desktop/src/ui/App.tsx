@@ -5,10 +5,12 @@ import { Viewer } from './panels/Viewer.tsx';
 import { Timeline } from './panels/Timeline.tsx';
 import { ClaudePanel } from './panels/ClaudePanel.tsx';
 import { CaptionsWorkspace } from './panels/CaptionsWorkspace.tsx';
+import { AiToolsWorkspace } from './panels/AiToolsWorkspace.tsx';
 
 /**
- * Seven workspaces per Doc 04 §3 — Phase 1 v0 ships Edit and Captions; the
- * rest are honest placeholders whose empty states teach what's coming.
+ * Seven workspaces per Doc 04 §3 — Phase 1 v0 ships Edit, Captions and AI
+ * Tools; the rest are honest placeholders whose empty states teach what's
+ * coming.
  */
 const WORKSPACES = ['Media', 'Edit', 'Motion', 'Color', 'Captions', 'AI Tools', 'Export'] as const;
 type Workspace = (typeof WORKSPACES)[number];
@@ -18,7 +20,6 @@ function PlaceholderWorkspace({ name }: { name: Workspace }) {
     Media: 'Import and organize arrive here in Phase 1 — for now, use the bin in Edit.',
     Motion: 'Keyframes, graph editor and text animators land in Phase 3.',
     Color: 'The Lumetri-class color workspace lands in Phase 2.',
-    'AI Tools': 'Enhance, Viral Clips, Voice and Background modules land in Phase 2.',
     Export: 'Preset-driven export UI is coming — exports run from the Edit workspace today.',
   };
   return (
@@ -76,6 +77,8 @@ export function App() {
           </div>
         ) : workspace === 'Captions' ? (
           <CaptionsWorkspace />
+        ) : workspace === 'AI Tools' ? (
+          <AiToolsWorkspace />
         ) : (
           <PlaceholderWorkspace name={workspace} />
         )}

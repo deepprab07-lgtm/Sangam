@@ -1,0 +1,377 @@
+/**
+ * AI jobs — shared argv builder + Python CLI runner + job-queue integration
+ * for run_ai_job / estimate_ai_job (contract: docs/engineering/ai-jobs.md).
+ *
+ * Used by BOTH the desktop host (apps/desktop/src/host/ai-jobs.ts, via the
+ * '@sangam/mcp/ai-jobs' subpath export) and the MCP standalone server
+ * (server.ts) so argv shape and job semantics never drift between the two.
+ *
+ * Each ai-worker module is `python -m sangam_ai.<module> --input PATH [...]`:
+ * JSON result on stdout, one-line {"error":{"code","message"}} on stderr +
+ * exit 1 on failure. Media-producing kinds (enhance, voice, reframe) write
+ * their output to an explicit --out path and get auto-imported as new
+ * project media on success; data kinds (beats, clips, silence) return JSON
+ * that becomes the job result directly.
+ */
+
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { extname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { fromSeconds } from '@sangam/formats';
+import type { Job } from './jobs.js';
+import type { ProjectSession } from './project-session.js';
+import { AI_WORKER_SRC, PYTHON, runTranscribe } from './transcribe.js';
+
+const execFileAsync = promisify(execFile);
+
+export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'beats' | 'clips' | 'silence';
+
+export const AI_JOB_KINDS: readonly AiJobKind[] = ['enhance', 'voice', 'reframe', 'beats', 'clips', 'silence'];
+
+/** Only "enhance" supports --estimate-only per docs/engineering/ai-jobs.md. */
+export const ESTIMATABLE_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance']);
+
+/** Kinds whose success produces new media that should be auto-imported. */
+export const MEDIA_PRODUCING_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance', 'voice', 'reframe']);
+
+const MODULE_BY_KIND: Record<AiJobKind, string> = {
+  enhance: 'sangam_ai.enhance',
+  voice: 'sangam_ai.voice',
+  reframe: 'sangam_ai.reframe',
+  beats: 'sangam_ai.beats',
+  clips: 'sangam_ai.clips',
+  silence: 'sangam_ai.silence',
+};
+
+export class AiJobError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export interface AiWordInput {
+  text: string;
+  /** Seconds. */
+  start: number;
+  /** Seconds. */
+  dur: number;
+  line?: number;
+}
+
+/** Union of every kind's params, all optional — each buildAiJobArgv branch reads only its own fields. */
+export interface AiJobParams {
+  mode?: string;
+  profile?: string;
+  targetLufs?: number;
+  target?: string;
+  strategy?: string;
+  minBpm?: number;
+  maxBpm?: number;
+  count?: number;
+  minDur?: number;
+  maxDur?: number;
+  threshold?: number;
+  minDuration?: number;
+  words?: AiWordInput[];
+  [key: string]: unknown;
+}
+
+function str(v: unknown, fallback: string): string {
+  return typeof v === 'string' && v.length > 0 ? v : fallback;
+}
+function num(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+/** Output extension mirrors the source file's; falls back to mp4. */
+export function outputExtFor(mediaPath: string): string {
+  const ext = extname(mediaPath).replace(/^\./, '').toLowerCase();
+  return ext.length > 0 ? ext : 'mp4';
+}
+
+export interface BuildArgvOptions {
+  mediaPath?: string;
+  outputPath?: string;
+  wordsPath?: string;
+  params: AiJobParams;
+  estimateOnly?: boolean;
+}
+
+/** Builds the module argv (everything after `-m sangam_ai.<module>`) for one job kind. */
+export function buildAiJobArgv(kind: AiJobKind, opts: BuildArgvOptions): string[] {
+  const { mediaPath, outputPath, wordsPath, params, estimateOnly } = opts;
+  switch (kind) {
+    case 'enhance': {
+      if (mediaPath === undefined) throw new AiJobError('bad_args', 'enhance requires a media path');
+      // sangam_ai.enhance's argparse marks --out required unconditionally
+      // (even with --estimate-only, which never reads it) — always supply one.
+      if (outputPath === undefined) throw new AiJobError('bad_args', 'enhance requires an output path');
+      const argv = ['--input', mediaPath, '--mode', str(params['mode'], 'smooth60'), '--out', outputPath];
+      if (estimateOnly) argv.push('--estimate-only');
+      return argv;
+    }
+    case 'voice': {
+      if (mediaPath === undefined) throw new AiJobError('bad_args', 'voice requires a media path');
+      if (outputPath === undefined) throw new AiJobError('bad_args', 'voice requires an output path');
+      return [
+        '--input',
+        mediaPath,
+        '--profile',
+        str(params['profile'], 'clean'),
+        '--target-lufs',
+        String(num(params['targetLufs'], -14)),
+        '--out',
+        outputPath,
+      ];
+    }
+    case 'reframe': {
+      if (mediaPath === undefined) throw new AiJobError('bad_args', 'reframe requires a media path');
+      if (outputPath === undefined) throw new AiJobError('bad_args', 'reframe requires an output path');
+      return [
+        '--input',
+        mediaPath,
+        '--target',
+        str(params['target'], '9x16'),
+        '--strategy',
+        str(params['strategy'], 'auto'),
+        '--out',
+        outputPath,
+      ];
+    }
+    case 'beats': {
+      if (mediaPath === undefined) throw new AiJobError('bad_args', 'beats requires a media path');
+      const argv = ['--input', mediaPath];
+      if (params['minBpm'] !== undefined) argv.push('--min-bpm', String(num(params['minBpm'], 60)));
+      if (params['maxBpm'] !== undefined) argv.push('--max-bpm', String(num(params['maxBpm'], 200)));
+      return argv;
+    }
+    case 'clips': {
+      if (mediaPath === undefined) throw new AiJobError('bad_args', 'clips requires a media path');
+      if (wordsPath === undefined) throw new AiJobError('bad_args', 'clips requires a transcript');
+      return [
+        '--input',
+        mediaPath,
+        '--words',
+        wordsPath,
+        '--count',
+        String(Math.max(1, Math.round(num(params['count'], 6)))),
+        '--min-dur',
+        String(num(params['minDur'], 15)),
+        '--max-dur',
+        String(num(params['maxDur'], 45)),
+      ];
+    }
+    case 'silence': {
+      if (mediaPath === undefined) throw new AiJobError('bad_args', 'silence requires a media path');
+      const argv = ['--input', mediaPath];
+      if (params['threshold'] !== undefined) argv.push('--threshold-db', String(num(params['threshold'], -35)));
+      if (params['minDuration'] !== undefined) {
+        argv.push('--min-duration', String(num(params['minDuration'], 0.45)));
+      }
+      return argv;
+    }
+  }
+}
+
+async function aiWorkerModulePresent(): Promise<boolean> {
+  try {
+    await execFileAsync(PYTHON, ['-c', 'import sangam_ai'], {
+      env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+      maxBuffer: 1024 * 1024,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Runs one `python -m sangam_ai.<module> <argv>` and returns its parsed JSON stdout. */
+export async function runAiJobProcess(kind: AiJobKind, argv: string[]): Promise<Record<string, unknown>> {
+  const moduleName = MODULE_BY_KIND[kind];
+  if (!(await aiWorkerModulePresent())) {
+    throw new AiJobError(
+      'ai_worker.unavailable',
+      `the Python ai-worker is not installed or importable (PYTHONPATH=${AI_WORKER_SRC}) — ` +
+        `install it so "python -m ${moduleName}" runs`,
+    );
+  }
+  let stdout: string;
+  try {
+    const result = await execFileAsync(PYTHON, ['-m', moduleName, ...argv], {
+      env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+      maxBuffer: 256 * 1024 * 1024,
+    });
+    stdout = result.stdout;
+  } catch (err) {
+    const stderr = ((err as { stderr?: string }).stderr ?? '').trim();
+    const lastLine = stderr.split('\n').filter((l) => l.trim().length > 0).at(-1);
+    if (lastLine !== undefined) {
+      try {
+        const parsed = JSON.parse(lastLine) as { error?: { code?: string; message?: string } };
+        if (parsed.error?.message !== undefined) {
+          throw new AiJobError(parsed.error.code ?? 'ai_worker.failed', parsed.error.message);
+        }
+      } catch (parseErr) {
+        if (parseErr instanceof AiJobError) throw parseErr;
+        // stderr's last line was not a structured error — fall through.
+      }
+    }
+    throw new AiJobError(
+      'ai_worker.failed',
+      `${moduleName} failed: ${stderr.slice(-2000) || (err as Error).message}`,
+    );
+  }
+  try {
+    return JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    throw new AiJobError('ai_worker.bad_output', `${moduleName} did not emit valid JSON on stdout`);
+  }
+}
+
+/**
+ * Writes {words} to a scratch file for sangam_ai.clips --words. sangam_ai's
+ * own time convention is rational {num,den} seconds (never floats — see
+ * ai-worker/src/sangam_ai/times.py's to_seconds()), so start/dur are
+ * converted here even though AiWordInput carries plain seconds (that's the
+ * shape transcribe results and UI/MCP callers hand us). Caller must cleanup().
+ */
+export async function writeWordsTempFile(
+  words: AiWordInput[] | undefined,
+): Promise<{ path: string; cleanup: () => Promise<void> }> {
+  const dir = await mkdtemp(join(tmpdir(), 'sangam-ai-words-'));
+  const path = join(dir, 'words.json');
+  const rationalWords = (words ?? []).map((w) => ({
+    text: w.text,
+    start: fromSeconds(w.start),
+    dur: fromSeconds(w.dur),
+    line: w.line ?? 0,
+  }));
+  await writeFile(path, JSON.stringify({ words: rationalWords }));
+  return { path, cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
+export interface EstimateAiJobResult {
+  etaSeconds: number;
+  backend: string;
+  mode: string;
+}
+
+/** estimate_ai_job: only "enhance" supports --estimate-only. */
+export async function estimateAiJob(
+  session: ProjectSession,
+  kind: AiJobKind,
+  mediaId: string,
+  params: AiJobParams,
+): Promise<EstimateAiJobResult> {
+  if (!ESTIMATABLE_KINDS.has(kind)) {
+    throw new AiJobError('unsupported', `only "enhance" supports estimate_ai_job (got "${kind}")`);
+  }
+  const item = session.store.doc.media[mediaId];
+  if (!item) throw new AiJobError('unknown_media', `unknown media ${mediaId} — call list_media`);
+  const mediaPath = session.resolveMediaPath(item);
+  // sangam_ai.enhance's argparse requires --out even for --estimate-only
+  // (the estimate-only branch returns before ever reading it) — pass a
+  // placeholder path that is never written to.
+  const placeholderOut = join(tmpdir(), 'sangam-ai-estimate.out');
+  const argv = buildAiJobArgv(kind, { mediaPath, outputPath: placeholderOut, params, estimateOnly: true });
+  const raw = await runAiJobProcess(kind, argv);
+  return {
+    etaSeconds: typeof raw['etaSeconds'] === 'number' ? raw['etaSeconds'] : 0,
+    backend: typeof raw['backend'] === 'string' ? raw['backend'] : 'unknown',
+    mode: typeof raw['mode'] === 'string' ? raw['mode'] : str(params['mode'], 'smooth60'),
+  };
+}
+
+/**
+ * Enqueues an AI job on the session's job queue (mirrors ProjectSession.startExport).
+ * Media-producing kinds auto-import their output as new media once the job
+ * succeeds; `onMutated` fires at that point so a host serving multiple
+ * clients (poll_state) can bump its mutation counter even though the import
+ * happens deep inside the async job body, not inside a synchronous command
+ * handler.
+ */
+export function runAiJob(
+  session: ProjectSession,
+  kind: AiJobKind,
+  mediaId: string,
+  params: AiJobParams,
+  onMutated?: () => void,
+): Job {
+  const item = session.store.doc.media[mediaId];
+  if (!item) throw new AiJobError('unknown_media', `unknown media ${mediaId} — call list_media`);
+  const mediaPath = session.resolveMediaPath(item);
+
+  // job.id is minted synchronously inside enqueue() before the work callback
+  // ever runs (it's scheduled on the job queue's promise chain), so this
+  // closure sees the real id by the time the body executes.
+  let jobId = '';
+  const job = session.jobs.enqueue(kind, async (setProgress) => {
+    setProgress(0.05);
+    return runAiJobBody(session, kind, mediaPath, params, jobId, onMutated, setProgress);
+  });
+  jobId = job.id;
+  return job;
+}
+
+async function runAiJobBody(
+  session: ProjectSession,
+  kind: AiJobKind,
+  mediaPath: string,
+  params: AiJobParams,
+  jobId: string,
+  onMutated: (() => void) | undefined,
+  setProgress: (p: number) => void,
+): Promise<Record<string, unknown>> {
+  if (MEDIA_PRODUCING_KINDS.has(kind)) {
+    const cacheAiDir = join(session.cacheDir, 'ai');
+    await mkdir(cacheAiDir, { recursive: true });
+    const outputPath = join(cacheAiDir, `${jobId}-${kind}.${outputExtFor(mediaPath)}`);
+    const argv = buildAiJobArgv(kind, { mediaPath, outputPath, params });
+    const raw = await runAiJobProcess(kind, argv);
+    setProgress(0.85);
+    const { id: newMediaId, item } = await session.importMedia(outputPath, false);
+    onMutated?.();
+    setProgress(1);
+    return { ...raw, outputPath, newMediaId, newMediaKind: item.kind };
+  }
+
+  if (kind === 'clips') {
+    let words = params.words;
+    if (!Array.isArray(words) || words.length === 0) {
+      // NOTE: call runTranscribe() directly, NOT session.transcribe() — the
+      // latter enqueues onto the SAME serial session.jobs queue this 'clips'
+      // job is already running on, which deadlocks (a job can never enqueue
+      // a nested job on its own queue and await it: the queue only starts
+      // the next entry once the current one's work() promise resolves, and
+      // that promise is the one blocked awaiting the nested job).
+      try {
+        const outcome = await runTranscribe(mediaPath, 'auto', 'hinglish');
+        if (!outcome.ok) throw new AiJobError(outcome.code, outcome.message);
+        words = outcome.words.map((w) => ({ text: w.text, start: w.start, dur: w.dur, line: w.line }));
+      } catch (err) {
+        if (err instanceof AiJobError) throw err;
+        throw new AiJobError(
+          'transcribe.failed',
+          `find_viral_clips needs a transcript and auto-transcribe failed: ` +
+            (err instanceof Error ? err.message : String(err)),
+        );
+      }
+    }
+    setProgress(0.4);
+    const { path: wordsPath, cleanup } = await writeWordsTempFile(words);
+    try {
+      const argv = buildAiJobArgv(kind, { mediaPath, wordsPath, params });
+      return await runAiJobProcess(kind, argv);
+    } finally {
+      await cleanup();
+    }
+  }
+
+  // beats, silence: data jobs straight off the media file.
+  const argv = buildAiJobArgv(kind, { mediaPath, params });
+  return runAiJobProcess(kind, argv);
+}

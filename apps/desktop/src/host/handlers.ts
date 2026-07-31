@@ -28,9 +28,11 @@ import {
   type SourceWord,
 } from '@sangam/engine';
 import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
+import { AiJobError } from '@sangam/mcp/ai-jobs';
 import { ProjectSession } from '@sangam/mcp/session';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from '@sangam/mcp/ops-schema';
 import { timeInput, toRational } from '@sangam/mcp/time-input';
+import { estimateAiJobCommand, isAiJobKind, runAiJobCommand } from './ai-jobs.ts';
 import type { CommandError, CommandMap, CommandName, CommandResponse } from '../shared/commands.ts';
 
 /** Mutable host state: one active project session at a time. */
@@ -407,9 +409,39 @@ export function createHandlers(state: HostState): CommandHandlers {
       return {
         state: job.state,
         progress: job.progress,
+        kind: job.kind,
         ...(job.result !== undefined ? { result: job.result } : {}),
         ...(job.error !== undefined ? { error: job.error } : {}),
       };
+    }),
+
+    estimate_ai_job: guarded(async (args: Args<'estimate_ai_job'>) => {
+      const s = requireSession(state);
+      if (!isAiJobKind(args.kind)) {
+        throw new HostError('bad_args', `unknown AI job kind "${String(args.kind)}"`);
+      }
+      try {
+        return await estimateAiJobCommand(s, args.kind, args.mediaId, args.params ?? {});
+      } catch (err) {
+        if (err instanceof AiJobError) return commandError(err.code, err.message);
+        throw err;
+      }
+    }),
+
+    run_ai_job: guarded(async (args: Args<'run_ai_job'>) => {
+      const s = requireSession(state);
+      if (!isAiJobKind(args.kind)) {
+        throw new HostError('bad_args', `unknown AI job kind "${String(args.kind)}"`);
+      }
+      try {
+        const job = runAiJobCommand(s, args.kind, args.mediaId, args.params ?? {}, () => {
+          state.seq = (state.seq ?? 0) + 1;
+        });
+        return { jobId: job.id };
+      } catch (err) {
+        if (err instanceof AiJobError) return commandError(err.code, err.message);
+        throw err;
+      }
     }),
 
     snapshot_project: guarded(async (args: Args<'snapshot_project'>) => {

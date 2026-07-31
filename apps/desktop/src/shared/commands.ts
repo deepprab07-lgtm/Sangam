@@ -12,6 +12,42 @@ import type { TimelineSummary } from '@sangam/engine';
 /** Times cross the wire as {num,den} rationals or plain seconds. */
 export type WireTime = number | { num: number; den: number };
 
+/**
+ * AI jobs (docs/engineering/ai-jobs.md): every kind is a Python
+ * `sangam_ai.<kind>` CLI run through the job queue. Media-producing kinds
+ * (enhance, voice, reframe) auto-import their output as new media; data
+ * kinds (beats, clips, silence) put their JSON straight in the job result.
+ */
+export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'beats' | 'clips' | 'silence';
+
+export interface AiJobWord {
+  text: string;
+  /** Seconds. */
+  start: number;
+  /** Seconds. */
+  dur: number;
+  line?: number;
+}
+
+/** Union of every kind's params — each kind reads only the fields it needs. */
+export interface AiJobParams {
+  mode?: 'smooth60' | 'smooth90' | 'denoise' | 'upscale2x';
+  profile?: 'clean' | 'podcast';
+  targetLufs?: number;
+  target?: '9x16' | '1x1' | '4x5';
+  strategy?: 'auto' | 'center';
+  minBpm?: number;
+  maxBpm?: number;
+  count?: number;
+  minDur?: number;
+  maxDur?: number;
+  threshold?: number;
+  minDuration?: number;
+  /** clips only: pre-transcribed words; omit to auto-transcribe (backend auto). */
+  words?: AiJobWord[];
+  [key: string]: unknown;
+}
+
 export interface WireWord {
   text: string;
   start: WireTime;
@@ -114,9 +150,20 @@ export interface CommandMap {
     result: {
       state: 'queued' | 'running' | 'done' | 'error';
       progress: number;
+      /** Job kind, e.g. "export", "transcribe", or an AiJobKind. */
+      kind?: string;
       result?: unknown;
       error?: string;
     };
+  };
+  /** Only "enhance" supports estimates (docs/engineering/ai-jobs.md). */
+  estimate_ai_job: {
+    args: { kind: 'enhance'; mediaId: string; params: Pick<AiJobParams, 'mode'> };
+    result: { etaSeconds: number; backend: string; mode: string };
+  };
+  run_ai_job: {
+    args: { kind: AiJobKind; mediaId: string; params: AiJobParams };
+    result: { jobId: string };
   };
   snapshot_project: {
     args: { label: string };

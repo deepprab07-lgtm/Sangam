@@ -39,6 +39,9 @@
     },
     "./jobs": {
       "default": "./dist/jobs.js"
+    },
+    "./ai-jobs": {
+      "default": "./dist/ai-jobs.js"
     }
   }
 }
