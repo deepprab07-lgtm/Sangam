@@ -217,6 +217,21 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
   );
 
   server.registerTool(
+    'get_scope',
+    {
+      description:
+        'Lumetri-class scope of the composed frame: waveform (exposure/levels), vectorscope ' +
+        '(color cast/saturation), or histogram. Verify grades after color.basic / key.ultra edits.',
+      inputSchema: {
+        at: timeInput.describe('Time in seconds or {num,den}.'),
+        kind: z.enum(['waveform', 'vectorscope', 'histogram']),
+        width: z.number().int().min(160).max(1280).optional(),
+      },
+    },
+    async (args) => callImage('get_scope', args, `${args.kind} scope`),
+  );
+
+  server.registerTool(
     'render_preview',
     {
       description: 'Render a small mp4 preview of a time range into exports/.',

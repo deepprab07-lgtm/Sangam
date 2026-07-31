@@ -307,6 +307,10 @@ export function createServer(): McpServer {
         'returned so you can fix the batch. Pass verify=<time> to also receive a rendered frame of the ' +
         'result at that time (draft, 640 wide). Op kinds: add_track, add_clip, move_clip, trim_clip, ' +
         'split_clip, delete_clip, set_clip_props, add_effect, add_caption_track, set_caption_style, ' +
+        'remove_caption_track. Renderable effect types for add_effect: "color.basic" (params ' +
+        'temperature/tint -100..100, exposure -5..5 stops, contrast/saturation -100..100) and ' +
+        '"key.ultra" (params keyColor "#RRGGBB", tolerance/softness/spill 0..100) — verify grades ' +
+        'with get_scope and keys with get_frame. Other op notes: ' +
         'remove_caption_track.',
       inputSchema: {
         ops: z.array(editOpInput).min(1).describe('Edit operations, applied in order as one transaction.'),
@@ -599,6 +603,35 @@ export function createServer(): McpServer {
           `${diff.widthPx}x${diff.heightPx}px`,
       );
     }),
+  );
+
+  server.registerTool(
+    'get_scope',
+    {
+      description:
+        'Lumetri-class scope of the composed frame at a time: waveform (luma levels — check exposure ' +
+        'and crushed blacks/clipped whites), vectorscope (color cast and saturation), or histogram. ' +
+        'Use after color.basic / key.ultra apply_edits to verify a grade like a colorist would.',
+      inputSchema: {
+        at: timeInput.describe(TIME_DESC),
+        kind: z.enum(['waveform', 'vectorscope', 'histogram']),
+        width: z.number().int().min(160).max(1280).optional().describe('Output width (default 640).'),
+      },
+    },
+    guarded(
+      async (args: { at: TimeInput; kind: 'waveform' | 'vectorscope' | 'histogram'; width?: number | undefined }) => {
+        const s = requireSession();
+        const scope = await s.renderer.renderScope(s.store.doc, {
+          at: toRational(args.at),
+          kind: args.kind,
+          ...(args.width !== undefined ? { width: args.width } : {}),
+        });
+        return imageResult(
+          scope.png,
+          `${args.kind} at ${scope.atSeconds.toFixed(3)}s — ${scope.widthPx}x${scope.heightPx}px`,
+        );
+      },
+    ),
   );
 
   server.registerTool(
