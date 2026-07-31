@@ -505,6 +505,39 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(og).toBeLessThan(60);
   }, 60_000);
 
+  it('composes a video track ABOVE an adjustment layer (input-index regression)', async () => {
+    // Regression: the adjustment branch used to consume an ffmpeg input
+    // index without adding an input, so any clip on a HIGHER track
+    // referenced a non-existent [N:v] ("Invalid file index"). Layout:
+    // V1 red full-frame · V2 adjustment (desat) · V3 test pattern on top.
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(6, 1) }],
+    });
+    doc.media['m_adj'] = { id: 'm_adj', path: 'adjustment', kind: 'adjustment', dur: rt(86400, 1), hasAudio: false };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
+    doc.clips['c_adj'] = {
+      id: 'c_adj', track: 't_v2', media: 'm_adj', in: rt(0, 1), dur: rt(6, 1), start: rt(0, 1),
+      fx: ['fx_desat'], speed: rt(1, 1), volume: 1,
+    };
+    doc.effects['fx_desat'] = {
+      id: 'fx_desat', type: 'color.basic',
+      params: { temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: -100 },
+    };
+    doc.tracks.push({ id: 't_v3', kind: 'video', name: 'V3', clips: ['c_top'], muted: false, locked: false });
+    doc.clips['c_top'] = {
+      id: 'c_top', track: 't_v3', media: 'm_test', in: rt(0, 1), dur: rt(6, 1), start: rt(0, 1),
+      fx: [], speed: rt(1, 1), volume: 1,
+    };
+    // Must not throw — and the top clip (colored test pattern) must be
+    // visible, unaffected by the adjustment layer beneath it.
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    const raw = await pngToRaw(frame.png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeGreaterThan(20); // not greyscale
+  }, 60_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({

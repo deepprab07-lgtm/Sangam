@@ -6,7 +6,7 @@
  * selected.
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineSummary } from '@sangam/engine';
 import { ProjectProvider } from '../src/ui/store.tsx';
@@ -98,9 +98,12 @@ describe('AiToolsWorkspace', () => {
     expect(run.hasAttribute('disabled')).toBe(true);
 
     const select = await screen.findByLabelText('Media');
+    // The options populate async from list_media — wait for them before
+    // changing, or the change is a silent no-op on an empty select.
+    await screen.findByRole('option', { name: /intro\.mp4/ });
     fireEvent.change(select, { target: { value: 'm1' } });
 
-    expect(run.hasAttribute('disabled')).toBe(false);
+    await waitFor(() => expect(run.hasAttribute('disabled')).toBe(false));
   });
 
   it('switching modules changes the visible module body', async () => {

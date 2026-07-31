@@ -270,6 +270,10 @@ export interface EstimateAiJobResult {
   etaSeconds: number;
   backend: string;
   mode: string;
+  /** Which inference device the model backend would use ('cuda' | 'cpu'). */
+  device?: string;
+  /** Human explanation of the backend choice (e.g. why the mock is running). */
+  backendDetail?: string;
 }
 
 /** estimate_ai_job: only "enhance" supports --estimate-only. */
@@ -298,6 +302,8 @@ export async function estimateAiJob(
     etaSeconds: typeof raw['etaSeconds'] === 'number' ? raw['etaSeconds'] : 0,
     backend: typeof raw['backend'] === 'string' ? raw['backend'] : 'unknown',
     mode: typeof raw['mode'] === 'string' ? raw['mode'] : str(params['mode'], 'smooth60'),
+    ...(typeof raw['device'] === 'string' ? { device: raw['device'] } : {}),
+    ...(typeof raw['backendDetail'] === 'string' ? { backendDetail: raw['backendDetail'] } : {}),
   };
 }
 

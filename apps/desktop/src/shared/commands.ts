@@ -31,7 +31,8 @@ export interface AiJobWord {
 
 /** Union of every kind's params — each kind reads only the fields it needs. */
 export interface AiJobParams {
-  mode?: 'smooth60' | 'smooth90' | 'denoise' | 'upscale2x';
+  /** enhance: smooth60|smooth90|denoise|upscale2x · background: remove|blur|color. */
+  mode?: string;
   profile?: 'clean' | 'podcast';
   targetLufs?: number;
   target?: '9x16' | '1x1' | '4x5';
@@ -218,7 +219,7 @@ export interface CommandMap {
   /** "enhance" and "background" support estimates (docs/engineering/ai-jobs.md). */
   estimate_ai_job: {
     args: { kind: 'enhance' | 'background'; mediaId: string; params: Pick<AiJobParams, 'mode'> };
-    result: { etaSeconds: number; backend: string; mode: string };
+    result: { etaSeconds: number; backend: string; mode: string; device?: string; backendDetail?: string };
   };
   run_ai_job: {
     args: { kind: AiJobKind; mediaId: string; params: AiJobParams };

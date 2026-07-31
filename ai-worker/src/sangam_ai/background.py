@@ -280,12 +280,21 @@ def run(argv: Sequence[str] | None = None) -> int:
             "background.unknown_backend",
             f"unknown SANGAM_BG_BACKEND {backend_env!r}: expected one of {BACKEND_CHOICES}",
         )
+    model_available, availability = model_backend.availability_detail()
     if backend_env:
         chosen = backend_env
     else:
-        chosen = "model" if model_backend.is_available() else "mock"
-        print(f"sangam-ai: auto background backend resolved to {chosen}", file=sys.stderr)
+        chosen = "model" if model_available else "mock"
+        print(f"sangam-ai: auto background backend resolved to {chosen} ({availability})", file=sys.stderr)
     backend_label = "rembg" if chosen == "model" else "mock"
+    device = model_backend.device() if chosen == "model" else None
+    backend_detail = (
+        availability
+        if chosen == "model"
+        else f"mock matte (pipeline test only, NOT a real segmentation) — {availability}"
+    )
+    if chosen == "model" and device == "cpu":
+        backend_detail += f"; {model_backend.CUDA_HINT}"
 
     try:
         info = probe_media(args.input)
@@ -299,7 +308,15 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     if args.estimate_only:
         eta = info.duration_seconds * REALTIME_FACTORS[backend_label][args.mode]
-        print(json.dumps({"etaSeconds": eta, "backend": backend_label, "mode": args.mode}))
+        estimate: dict[str, object] = {
+            "etaSeconds": eta,
+            "backend": backend_label,
+            "mode": args.mode,
+            "backendDetail": backend_detail,
+        }
+        if device is not None:
+            estimate["device"] = device
+        print(json.dumps(estimate))
         return 0
 
     if os.path.realpath(args.output) == os.path.realpath(args.input):
@@ -326,19 +343,19 @@ def run(argv: Sequence[str] | None = None) -> int:
         return _fail(err.code, str(err))
     wall = time.monotonic() - start
 
-    print(
-        json.dumps(
-            {
-                "outputPath": args.output,
-                "backend": backend_label,
-                "mode": args.mode,
-                "wallSeconds": wall,
-                "width": width,
-                "height": height,
-                "durationSeconds": info.duration_seconds,
-            }
-        )
-    )
+    result: dict[str, object] = {
+        "outputPath": args.output,
+        "backend": backend_label,
+        "mode": args.mode,
+        "backendDetail": backend_detail,
+        "wallSeconds": wall,
+        "width": width,
+        "height": height,
+        "durationSeconds": info.duration_seconds,
+    }
+    if device is not None:
+        result["device"] = device
+    print(json.dumps(result))
     return 0
 
 

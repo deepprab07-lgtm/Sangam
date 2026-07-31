@@ -359,6 +359,7 @@ export class FfmpegRenderer implements Renderer {
       const filters: string[] = [];
       let cur = '0:v';
       let inputIndex = 1;
+      let adjLabelIdx = 0;
 
       /** Per-clip chain up to (not including) placement: rebase, crop, fx. */
       const clipSteps = (clip: (typeof doc.clips)[string]): string[] => {
@@ -421,15 +422,18 @@ export class FfmpegRenderer implements Renderer {
         if (!media || media.kind === 'audio') continue;
         if (media.kind === 'adjustment') {
           // Adjustment layer: apply this clip's fx to everything already
-          // composited below it — no source input of its own.
+          // composited below it — no source input of its own. Labels use a
+          // DEDICATED counter: inputIndex counts real `-i` inputs, and
+          // consuming one here desyncs every later [N:v] reference (caught
+          // live: "Invalid file index" with a video track above a layer).
           const fx = clip.fx
             .map((fxId) => doc.effects[fxId])
             .filter((e): e is NonNullable<typeof e> => e !== undefined)
             .flatMap((e) => effectFilters(e));
           if (fx.length > 0) {
-            filters.push(`[${cur}]${fx.join(',')}[adj${inputIndex}]`);
-            cur = `adj${inputIndex}`;
-            inputIndex++;
+            filters.push(`[${cur}]${fx.join(',')}[adj${adjLabelIdx}]`);
+            cur = `adj${adjLabelIdx}`;
+            adjLabelIdx++;
           }
           continue;
         }

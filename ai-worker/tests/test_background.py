@@ -89,6 +89,10 @@ def test_estimate_only_returns_sane_eta_without_running(
     # 2 s source: sane means "positive and bounded", not wall-clock accurate.
     assert 0 < payload["etaSeconds"] < 300
     assert not out.exists()
+    # Backend transparency: the detail says the mock is a pipeline stand-in
+    # and names the interpreter, so env mismatches are visible upstream.
+    assert "pipeline test only" in payload["backendDetail"]
+    assert "device" not in payload  # mock has no inference device
 
 
 def test_color_mode_puts_bg_color_in_corner_subject_in_center(

@@ -33,25 +33,57 @@ MODEL_NAME = "birefnet-general"
 MatteFn = Callable[[bytes, int, int], bytes]
 
 
-def is_available() -> bool:
+def availability_detail() -> tuple[bool, str]:
+    """(available, human detail). The detail names the exact interpreter so a
+    'pip installed into a different Python' mismatch is visible at a glance —
+    the #1 real-world cause of the mock backend running unexpectedly."""
+    import sys
+
     try:
         import rembg  # noqa: F401
         from PIL import Image  # noqa: F401
+    except ImportError as err:
+        return False, f"rembg not importable by {sys.executable}: {err}"
+    return True, f"rembg importable ({sys.executable}), device: {device()}"
+
+
+def is_available() -> bool:
+    return availability_detail()[0]
+
+
+def device() -> str:
+    """'cuda' when onnxruntime lists the CUDA provider, else 'cpu'. Cheap —
+    no session/model download — so estimates can report it honestly."""
+    try:
+        import onnxruntime  # type: ignore[import-untyped]
+
+        if "CUDAExecutionProvider" in onnxruntime.get_available_providers():
+            return "cuda"
     except ImportError:
-        return False
-    return True
+        pass
+    return "cpu"
+
+
+CUDA_HINT = (
+    "onnxruntime has no CUDAExecutionProvider — inference will run on CPU. "
+    'For GPU: pip uninstall onnxruntime && pip install onnxruntime-gpu '
+    "(needs the NVIDIA driver + CUDA runtime the onnxruntime-gpu wheel targets)."
+)
 
 
 def create_matte_fn() -> MatteFn:
     """Return a (rgb24_frame_bytes, width, height) -> alpha_bytes callable
     backed by a shared BiRefNet session, or raise BackendUnavailable."""
-    if not is_available():
-        raise BackendUnavailable(INSTALL_HINT)
+    available, detail = availability_detail()
+    if not available:
+        raise BackendUnavailable(f"{INSTALL_HINT} ({detail})")
 
     from PIL import Image
     from rembg import new_session, remove
 
-    session = new_session(MODEL_NAME)
+    # CUDA-first: onnxruntime silently falls back to CPU when the CUDA
+    # provider is missing, so device() is what reports the truth upstream.
+    session = new_session(MODEL_NAME, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
 
     def matte(frame: bytes, width: int, height: int) -> bytes:
         img = Image.frombytes("RGB", (width, height), frame)

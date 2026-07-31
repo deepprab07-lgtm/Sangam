@@ -399,12 +399,39 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
   const [bgColor, setBgColor] = useState('0x00FF00');
   const [blur, setBlur] = useState(25);
   const [error, setError] = useState<string | null>(null);
+  const [probe, setProbe] = useState<{ backend: string; device?: string; backendDetail?: string } | null>(null);
   const { status, busy, start, reset } = useAiJob();
 
   useEffect(() => {
     reset();
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaId]);
+
+  // Probe which backend WILL run before the user commits to a job — the #1
+  // support question is "why did the mock run / why is my GPU idle".
+  useEffect(() => {
+    if (mediaId === '') {
+      setProbe(null);
+      return;
+    }
+    let cancelled = false;
+    invoke('estimate_ai_job', { kind: 'background', mediaId, params: { mode: 'blur' } })
+      .then((res) => {
+        if (!cancelled) {
+          setProbe({
+            backend: res.backend,
+            ...(res.device !== undefined ? { device: res.device } : {}),
+            ...(res.backendDetail !== undefined ? { backendDetail: res.backendDetail } : {}),
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setProbe(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [mediaId]);
 
   useEffect(() => {
@@ -435,6 +462,21 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
         transparent WebM. Uses the rembg/BiRefNet model on a GPU machine; without it a deterministic mock
         matte runs that only proves the pipeline (the result says which backend ran).
       </p>
+      {probe !== null && probe.backend === 'mock' && (
+        <ErrorRow
+          text={
+            'Real AI matte NOT available — running would use the placeholder rectangle matte. ' +
+            (probe.backendDetail ?? 'Install rembg into the same Python the app launches.')
+          }
+        />
+      )}
+      {probe !== null && probe.backend !== 'mock' && (
+        <p className={probe.device === 'cuda' ? 'muted' : ''}>
+          {probe.device === 'cuda'
+            ? `Model ready: ${probe.backend} on GPU (CUDA).`
+            : `Model found but will run on CPU (slow). ${probe.backendDetail ?? ''}`}
+        </p>
+      )}
       <div className="aitools-controls">
         <label>
           Mode
