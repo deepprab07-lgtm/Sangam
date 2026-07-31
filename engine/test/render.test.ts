@@ -204,6 +204,36 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(b).toBeLessThan(60);
   }, 60_000);
 
+  it('applies color.basic effects (Lumetri Basic v1)', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    doc.effects['fx_desat'] = {
+      id: 'fx_desat',
+      type: 'color.basic',
+      params: { saturation: -100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_desat'];
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    const raw = await pngToRaw(frame.png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    // Fully desaturated red becomes gray: channels converge.
+    expect(Math.abs(r - g)).toBeLessThan(12);
+    expect(Math.abs(g - b)).toBeLessThan(12);
+    expect(r).toBeGreaterThan(30); // not black — luminance survives
+
+    // Unknown effect types are ignored, not fatal.
+    doc.effects['fx_future'] = { id: 'fx_future', type: 'wormhole.warp', params: {} };
+    doc.clips['c_1']!.fx = ['fx_future'];
+    const frame2 = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    const raw2 = await pngToRaw(frame2.png);
+    const [r2, g2] = px(raw2, 320, 160, 90);
+    expect(r2).toBeGreaterThan(200);
+    expect(g2).toBeLessThan(60);
+  }, 60_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({

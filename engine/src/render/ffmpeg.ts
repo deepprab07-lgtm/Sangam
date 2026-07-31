@@ -36,6 +36,7 @@ import {
   type Track,
 } from '@sangam/formats';
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
+import { effectFilters } from './effects.js';
 import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
 import type {
@@ -174,6 +175,10 @@ export class FfmpegRenderer implements Renderer {
         // first composed frame always carries the clip's picture.
         steps.push('setpts=PTS-STARTPTS');
         if (clip.crop) steps.push(cropFilter(clip.crop));
+        for (const fxId of clip.fx) {
+          const effect = doc.effects[fxId];
+          if (effect) steps.push(...effectFilters(effect));
+        }
         steps.push(fitFilter(seqW, seqH, flags));
         filters.push(`[${inputIndex}:v]${steps.join(',')}[s${inputIndex}]`);
         filters.push(`[${cur}][s${inputIndex}]overlay=x=(W-w)/2:y=(H-h)/2[o${inputIndex}]`);
@@ -345,6 +350,10 @@ export class FfmpegRenderer implements Renderer {
         }
         steps.push(`fps=${fps.num}/${fps.den}`);
         if (clip.crop) steps.push(cropFilter(clip.crop));
+        for (const fxId of clip.fx) {
+          const effect = doc.effects[fxId];
+          if (effect) steps.push(...effectFilters(effect));
+        }
         steps.push(fitFilter(seqW, seqH, 'bicubic'));
         steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
         filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);
