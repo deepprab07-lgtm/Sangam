@@ -13,6 +13,12 @@ dependencies = []
 
 [project.optional-dependencies]
 asr = ["faster-whisper>=1.0.0"]
+# Enhance & Smooth GPU model backends (SANGAM_ENHANCE_BACKEND=rife|realesrgan,
+# RTX 4060-class baseline per Doc 03 section 1). Not wired to real inference
+# yet (Phase 2) — these extras exist so the install hint in
+# backends/rife.py / backends/realesrgan.py has something to point at.
+rife = ["rife-ncnn-vulkan-python"]
+realesrgan = ["realesrgan"]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
