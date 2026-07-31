@@ -378,6 +378,45 @@ function transformFilters(effect: Effect): string[] {
   return steps;
 }
 
+/**
+ * text.basic built for EXPORT with animated params as drawtext expressions.
+ * drawtext evaluates fontsize/x/y/alpha per frame, so an animated title
+ * exports exactly rather than being baked. `exprByParam` maps a param name to
+ * an ffmpeg expression over `t` (clip-relative, since the chain rebases PTS).
+ */
+export function textFiltersAnimated(effect: Effect, exprByParam: Record<string, string>): string[] {
+  const text = typeof effect.params['text'] === 'string' ? effect.params['text'] : '';
+  if (text.length === 0) return [];
+  const staticFontSize = clamp(numOr(effect.params, 'fontSize', 72), 4, 2000).toFixed(2);
+  const staticOpacity = (clamp(numOr(effect.params, 'opacity', 100), 0, 100) / 100).toFixed(4);
+  const staticX = numOr(effect.params, 'x', 0).toFixed(2);
+  const staticY = numOr(effect.params, 'y', 0).toFixed(2);
+
+  // Opacity is authored 0..100 but drawtext wants 0..1, so scale the curve.
+  const alphaExpr = exprByParam['opacity'] !== undefined ? `(${exprByParam['opacity']})/100` : staticOpacity;
+  const sizeExpr = exprByParam['fontSize'] ?? staticFontSize;
+  const xExpr = exprByParam['x'] ?? staticX;
+  const yExpr = exprByParam['y'] ?? staticY;
+
+  const borderWidth = Math.max(0, Math.round(numOr(effect.params, 'borderWidth', 0)));
+  const opts = [
+    `fontfile='${filterPath(str(effect.params, 'fontFile', DEFAULT_FONT))}'`,
+    `text='${escapeDrawtext(text)}'`,
+    `fontsize='${sizeExpr}'`,
+    `fontcolor=${str(effect.params, 'color', '0xFFFFFF')}`,
+    `alpha='${alphaExpr}'`,
+    `x='(w-text_w)/2+(${xExpr})'`,
+    `y='(h-text_h)/2+(${yExpr})'`,
+  ];
+  if (borderWidth > 0) {
+    opts.push(`borderw=${borderWidth}`, `bordercolor=${str(effect.params, 'borderColor', '0x000000')}`);
+  }
+  return [`drawtext=${opts.join(':')}`];
+}
+
+/** Params text.basic can animate through drawtext expressions in export. */
+export const TEXT_EXPR_PARAMS = ['opacity', 'x', 'y', 'fontSize'] as const;
+
 /** Like num() but with an explicit neutral default for absent params. */
 function numOr(params: Effect['params'], key: string, fallback: number): number {
   const v = params[key];

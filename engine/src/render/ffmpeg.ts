@@ -53,7 +53,13 @@ import {
   type Transition,
 } from '@sangam/formats';
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
-import { animatedEffectPlan, effectFilters, filterPath } from './effects.js';
+import {
+  TEXT_EXPR_PARAMS,
+  animatedEffectPlan,
+  effectFilters,
+  filterPath,
+  textFiltersAnimated,
+} from './effects.js';
 import { FFMPEG_BLEND_BY_MODE, XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
 import { encodePngRgb24 } from './png.js';
 import { sharedRustFrames, type ComposeLayer } from './rust-frames.js';
@@ -694,8 +700,13 @@ export class FfmpegRenderer implements Renderer {
         if (blendMode !== undefined) {
           // blend needs both inputs at the same size, so pad the (possibly
           // offset) layer onto a full-frame canvas first.
+          // A feathered mask pads the layer BEYOND the frame, so grow-then-
+          // crop: pad only when smaller, then trim to the exact sequence size
+          // (plain `pad` to a smaller size is an ffmpeg error).
           filters.push(
-            `[s${k}]pad=${seqW}:${seqH}:(ow-iw)/2+(${off.x}):(oh-ih)/2+(${off.y}):black[bl${k}]`,
+            `[s${k}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):` +
+              `x=(ow-iw)/2+(${off.x}):y=(oh-ih)/2+(${off.y}):color=black,` +
+              `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2[bl${k}]`,
           );
           filters.push(`[${cur}][bl${k}]blend=all_mode=${blendMode}:shortest=1[o${k}]`);
         } else {
@@ -992,6 +1003,22 @@ export class FfmpegRenderer implements Renderer {
                   effectSteps.push(...effectFilters(effect));
                   continue;
                 }
+                // text.basic animates through drawtext expressions, which
+                // are exact per frame — no sendcmd and nothing baked.
+                if (effect.type === 'text.basic') {
+                  const exprByParam: Record<string, string> = {};
+                  const bakedText: string[] = [];
+                  for (const anim of anims) {
+                    if ((TEXT_EXPR_PARAMS as readonly string[]).includes(anim.param)) {
+                      exprByParam[anim.param] = keyframeExpr(anim.keyframes, 0);
+                    } else {
+                      bakedText.push(`${effect.type}.${anim.param} (not expressible in drawtext)`);
+                    }
+                  }
+                  effectSteps.push(...textFiltersAnimated(effect, exprByParam));
+                  bakedAnimations.push(...bakedText);
+                  continue;
+                }
                 const plan = animatedEffectPlan(
                   effect,
                   anims.map((a) => a.param),
@@ -1035,7 +1062,10 @@ export class FfmpegRenderer implements Renderer {
               const off = transformOffset(doc, clip, toSeconds(clip.dur) / 2, true);
               const blendMode = clip.blend && clip.blend !== 'normal' ? FFMPEG_BLEND_BY_MODE[clip.blend] : undefined;
               if (blendMode !== undefined) {
-                filters.push(`[v${i}]pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black[bp${i}]`);
+                filters.push(
+                  `[v${i}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):x=(ow-iw)/2:y=(oh-ih)/2:color=black,` +
+                    `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2[bp${i}]`,
+                );
                 filters.push(
                   `[${cur}][bp${i}]blend=all_mode=${blendMode}:shortest=1:` +
                     `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,

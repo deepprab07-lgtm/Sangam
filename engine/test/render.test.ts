@@ -800,6 +800,33 @@ describe('FfmpegRenderer.renderFrame', () => {
     }
   }, 180_000);
 
+  it('composes a blend mode together with a feathered mask (pad regression)', async () => {
+    // Regression: a feathered mask pads the layer BEYOND the frame, and the
+    // blend path then tried to pad it back DOWN — ffmpeg rejects that
+    // ("Padded dimensions cannot be smaller than input"). Caught live.
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_grey', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.media['m_grey'] = {
+      id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
+      width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+    doc.clips['c_top'] = {
+      id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+      fx: [], speed: rt(1, 1), volume: 1,
+      blend: 'screen',
+      mask: { shape: 'ellipse', x: 0.5, y: 0.5, width: 0.8, height: 0.7, feather: 8 },
+    };
+    // Must render at all, and the masked centre must be brightened by screen.
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    expect(pngSize(frame.png)).toEqual({ width: 320, height: 180 });
+    const raw = await pngToRaw(frame.png);
+    expect(px(raw, 320, 160, 90)[0]).toBeGreaterThan(180);
+  }, 90_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({
@@ -1071,6 +1098,54 @@ describe('FfmpegRenderer.exportSequence', () => {
       expect(px(tail, 320, 160 + 85, 90)[0]).toBeGreaterThan(150);
       // ...and the block really moved: the left edge is empty at the end.
       expect(Math.max(...px(tail, 320, 160 - 85, 90))).toBeLessThanOrEqual(40);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports an animated title exactly (drawtext expressions, nothing baked)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.media['m_text'] = { id: 'm_text', path: 'text', kind: 'text', dur: rt(86400, 1), hasAudio: false };
+    doc.effects['fx_txt'] = {
+      id: 'fx_txt', type: 'text.basic',
+      params: { text: 'FADE', fontSize: 56, color: '0xFFFFFF', x: 0, y: 0, opacity: 0, borderWidth: 0 },
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
+    doc.clips['c_txt'] = {
+      id: 'c_txt', track: 't_v2', media: 'm_text', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+      fx: ['fx_txt'], speed: rt(1, 1), volume: 1,
+    };
+    doc.animations = {
+      anim_op: {
+        id: 'anim_op', effect: 'fx_txt', param: 'opacity',
+        keyframes: [
+          { t: rt(0, 1), value: 0, ease: 'linear' },
+          { t: rt(4, 1), value: 100, ease: 'linear' },
+        ],
+      },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-title-'));
+    try {
+      const outputPath = join(outDir, 'title.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath });
+      // drawtext evaluates alpha per frame, so nothing needs baking.
+      expect(result.warnings ?? []).toHaveLength(0);
+
+      const countWhite = (raw: Buffer): number => {
+        let n = 0;
+        for (let i = 0; i < raw.length; i += 3) {
+          if (raw[i]! > 200 && raw[i + 1]! > 200 && raw[i + 2]! > 200) n++;
+        }
+        return n;
+      };
+      const head = await pngToRaw(await extractFrame(outputPath, 0.05));
+      const tail = await pngToRaw(await extractFrame(outputPath, 3.8));
+      expect(countWhite(head)).toBeLessThan(40); // invisible at the head
+      expect(countWhite(tail)).toBeGreaterThan(200); // drawn at the tail
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
