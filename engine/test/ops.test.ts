@@ -196,6 +196,30 @@ describe('effect ops', () => {
   });
 });
 
+describe('slip_clip', () => {
+  it('shifts the source window without moving the clip', () => {
+    const { doc, c1 } = setupTimeline();
+    // c1: start 0, dur 20, in 10.
+    const out = mustApply(doc, [{ op: 'slip_clip', clip: c1, delta: rt(5, 1) }]);
+    const clip = out.doc.clips[c1]!;
+    expect(toSeconds(clip.in)).toBe(15);
+    expect(toSeconds(clip.start)).toBe(0);
+    expect(toSeconds(clip.dur)).toBe(20);
+  });
+
+  it('accounts for speed and rejects out-of-bounds slips', () => {
+    const { doc, c1 } = setupTimeline();
+    const spedUp = mustApply(doc, [{ op: 'set_clip_props', clip: c1, speed: rt(2, 1) }]);
+    // At 2x, timeline delta 5 consumes 10 source seconds: in 10 → 20.
+    const out = mustApply(spedUp.doc, [{ op: 'slip_clip', clip: c1, delta: rt(5, 1) }]);
+    expect(toSeconds(out.doc.clips[c1]!.in)).toBe(20);
+
+    const tooFar = applyEdits(doc, [{ op: 'slip_clip', clip: c1, delta: rt(-11, 1) }]);
+    expect(tooFar.ok).toBe(false);
+    if (!tooFar.ok) expect(tooFar.issues[0]?.code).toBe('slip.before_media_start');
+  });
+});
+
 describe('transition ops', () => {
   function timelineWithCut(): { doc: SangamDocument; c1: string; c2: string } {
     const base = docWithMedia();

@@ -87,6 +87,7 @@ export const editOpInput = z.discriminatedUnion('op', [
     kind: z.enum(KINDS),
     dur: timeInput.optional(),
   }),
+  z.object({ op: z.literal('slip_clip'), opId, clip: z.string(), delta: timeInput }),
   z.object({
     op: z.literal('set_transition'),
     opId,
@@ -211,6 +212,15 @@ export function toEditOp(input: EditOpInput): EditOp {
         kind: input.kind,
       };
       if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'slip_clip': {
+      const out: Extract<EditOp, { op: 'slip_clip' }> = {
+        op: 'slip_clip',
+        clip: input.clip,
+        delta: toRational(input.delta),
+      };
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

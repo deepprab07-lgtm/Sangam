@@ -562,4 +562,82 @@ describe('FfmpegRenderer.exportSequence', () => {
       await rm(outDir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it('crossfades audio under a transition (no dead air at the cut)', async () => {
+    // Both sides carry the sine tone; with the audio crossfade the cut window
+    // must stay audible (a hard cut with extended handles would also pass a
+    // naive silence check, so assert level continuity: the cut-window level
+    // is within a few dB of the mid-clip level).
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [
+        { id: 'c_a', media: 'm_test', start: rt(0, 1), dur: rt(4, 1), in: rt(0, 1) },
+        { id: 'c_b', media: 'm_test', start: rt(4, 1), dur: rt(4, 1), in: rt(5, 1) },
+      ],
+    });
+    doc.transitions = {
+      tr_1: { id: 'tr_1', track: 't_v1', fromClip: 'c_a', kind: 'crossfade', dur: rt(1, 1) },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-audiofade-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      await renderer.exportSequence(doc, { outputPath, crf: 28 });
+
+      const meanVolume = async (from: number, to: number): Promise<number> => {
+        const { stderr } = await execFileAsync('ffmpeg', [
+          '-hide_banner', '-nostdin',
+          '-ss', from.toFixed(3), '-to', to.toFixed(3), '-i', outputPath,
+          '-map', 'a:0', '-af', 'volumedetect', '-f', 'null', '-',
+        ]);
+        const m = /mean_volume:\s*(-?[\d.]+) dB/.exec(stderr);
+        if (!m) throw new Error(`no volumedetect output: ${stderr.slice(-400)}`);
+        return Number(m[1]);
+      };
+
+      const midClip = await meanVolume(1.5, 2.5); // steady-state reference
+      const cutWindow = await meanVolume(3.6, 4.4); // spans the transition
+      expect(cutWindow).toBeGreaterThan(-45); // audible, not dead air
+      expect(Math.abs(cutWindow - midClip)).toBeLessThan(6); // level continuity
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports a mixed run: transition on one cut, hard cut on the other', async () => {
+    // Three touching clips A|B|C with a dip_black only on the A|B cut.
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [
+        { id: 'c_a', media: 'm_red', start: rt(0, 1), dur: rt(3, 1) },
+        { id: 'c_b', media: 'm_test', start: rt(3, 1), dur: rt(3, 1), in: rt(4, 1) },
+        { id: 'c_c', media: 'm_red', start: rt(6, 1), dur: rt(2, 1), in: rt(7, 1) },
+      ],
+    });
+    doc.transitions = {
+      tr_1: { id: 'tr_1', track: 't_v1', fromClip: 'c_a', kind: 'dip_black', dur: rt(1, 1) },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-mixedrun-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath, crf: 28 });
+      expect(Math.abs(result.durationSeconds - 8)).toBeLessThan(0.15);
+
+      // Transitioned cut: dark at 3.0.
+      const rawT = await pngToRaw(await extractFrame(outputPath, 3.0));
+      expect(Math.max(...px(rawT, 320, 160, 90))).toBeLessThan(100);
+      // Hard cut at 6.0: just after it, C is pure red (no blend).
+      const rawC = await pngToRaw(await extractFrame(outputPath, 6.3));
+      const [rC, gC] = px(rawC, 320, 160, 90);
+      expect(rC).toBeGreaterThan(200);
+      expect(gC).toBeLessThan(60);
+      // Mid-B is testsrc content, not red-dominated solid.
+      const rawB = await pngToRaw(await extractFrame(outputPath, 4.8));
+      const pixels = [px(rawB, 320, 100, 90), px(rawB, 320, 220, 90)];
+      expect(pixels.some(([r, g, b]) => g > 100 || b > 100)).toBe(true);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

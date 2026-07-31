@@ -306,7 +306,9 @@ export function createServer(): McpServer {
         'reverts it) and auto-saves after. On failure NOTHING is applied and machine-readable issues are ' +
         'returned so you can fix the batch. Pass verify=<time> to also receive a rendered frame of the ' +
         'result at that time (draft, 640 wide). Op kinds: add_track, add_clip, move_clip, trim_clip, ' +
-        'split_clip, delete_clip, set_clip_props, add_effect, set_effect_params, remove_effect, ' +
+        'split_clip, delete_clip, slip_clip (shift the source window without moving the clip), ' +
+        'set_clip_props, add_effect, set_effect_params, remove_effect, ' +
+        'add_transition/set_transition/remove_transition (20 kinds on cuts, dur centered), ' +
         'add_caption_track, set_caption_style, ' +
         'remove_caption_track. Renderable effect types for add_effect: "color.basic" (params ' +
         'temperature/tint -100..100, exposure -5..5 stops, contrast/saturation -100..100) and ' +

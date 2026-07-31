@@ -102,6 +102,13 @@ export type EditOp =
       /** Total duration centered on the cut (default 0.5s). */
       dur?: RationalTime;
     }
+  | {
+      /** Slip: shift the clip's SOURCE window by delta without moving it on the timeline. */
+      op: 'slip_clip';
+      opId?: string;
+      clip: string;
+      delta: RationalTime;
+    }
   | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
   | { op: 'remove_transition'; opId?: string; transition: string };
 
@@ -483,6 +490,28 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       // Adjacency and handle rules are enforced by whole-document validation
       // after the batch, with machine-readable transition.* issue codes.
       result.created.push(id);
+      return result;
+    }
+
+    case 'slip_clip': {
+      const clip = getClip(doc, op.clip);
+      const media = doc.media[clip.media];
+      if (!media) fail('ref.missing_media', `/clips/${clip.id}`, `clip media missing`);
+      const newIn = add(clip.in, mul(op.delta, clip.speed));
+      if (newIn.num < 0) {
+        fail('slip.before_media_start', `/clips/${clip.id}`, `slip would read before the source start`);
+      }
+      if (media.kind !== 'image') {
+        const sourceEnd = add(newIn, mul(clip.dur, clip.speed));
+        if (!lte(sourceEnd, media.dur)) {
+          fail(
+            'slip.past_media_end',
+            `/clips/${clip.id}`,
+            `slip would read past the end of media ${media.id} (${toSeconds(media.dur).toFixed(3)}s)`,
+          );
+        }
+      }
+      clip.in = newIn;
       return result;
     }
 

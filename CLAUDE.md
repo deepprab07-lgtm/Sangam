@@ -343,9 +343,16 @@ BYO API keys always allowed at zero markup.
   draft renders auto-switch, PROXY badge in bin). 209 tests (149 TS + 60 Python).
   Known: formats' id.ts uses node:crypto — browser UI must type-only import from
   @sangam/formats (TransitionControls documents the pattern).
-- Phase 2 remaining: Rust engine hot paths (the performance release), background
-  removal + real GPU model backends (user's machine), audio crossfades on
-  transitions, speed ramps/slip/slide, nesting/adjustment layers, mixed-run
-  transition test coverage.
+- **2026-07-31 (Phase 2 wave 4): transition audio + slip SHIPPED.** Audio under
+  a transition now crossfades (both sides extend dur/2 into handles, equal-power
+  qsin fades summed by the shared amix; level continuity within 6dB verified);
+  slip_clip op end to end (engine + wire schema, speed-aware, bounds-checked);
+  mixed-run transition export covered (transition on one cut, hard cut on the
+  next, in one chained run). 213 tests (153 TS + 60 Python).
+- Phase 2 remaining: **Rust engine hot paths (the performance release)** — needs
+  a dedicated session (libav bindings, persistent decode, golden-frame parity
+  against the TS renderer); background removal + real GPU model backends (run on
+  the user's RTX machine); slide trim verb + slip/slide UI gestures; speed ramps
+  (needs keyframable speed — format addition); nesting/adjustment layers.
 - Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
   Phase 2; then Rust engine hot paths (the performance release).

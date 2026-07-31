@@ -13,8 +13,9 @@
  *    plain per-clip overlay path above unchanged; a run with a transition
  *    becomes one chained xfade stream with extended decode handles, then
  *    that whole run is placed on the timeline as a single overlay (offset
- *    derivation documented at its call site in exportSequence). Audio stays
- *    a hard, per-clip cut through a transition in this v0 (no acrossfade).
+ *    derivation documented at its call site in exportSequence). Audio under
+ *    a transition crossfades too: both sides extend dur/2 into their handles
+ *    with equal-power (qsin) fades, and the shared amix sums them.
  *
  * Determinism: inputs and filters are emitted in stable order (tracks
  * bottom-up, clips by start time), all numbers are fixed-point formatted, and
@@ -650,13 +651,64 @@ export class FfmpegRenderer implements Renderer {
       vTail.push('format=yuv420p');
       filters.push(`[${cur}]${vTail.join(',')}[vout]`);
 
+      // A transition on a cut also crossfades the audio: both sides extend
+      // dur/2 into their handles and fade (equal-power qsin) over the window;
+      // the amix sum of the two fades is the crossfade. Clips not touching a
+      // transition keep the exact original graph.
+      const transitionBeforeClip = (clip: Clip): { dur: RationalTime } | undefined => {
+        for (const tr of Object.values(doc.transitions ?? {})) {
+          if (tr.track !== clip.track) continue;
+          const fromClip = doc.clips[tr.fromClip];
+          if (fromClip && cmp(add(fromClip.start, fromClip.dur), clip.start) === 0) {
+            return { dur: tr.dur };
+          }
+        }
+        return undefined;
+      };
+
       audioEntries.forEach(({ clip, media }, i) => {
-        const k = ensureInput(clip, media);
+        const track = doc.tracks.find((t) => t.id === clip.track);
+        const trAfter = track ? transitionAfterClip(doc, track, clip) : undefined;
+        const trBefore = transitionBeforeClip(clip);
+
+        if (!trAfter && !trBefore) {
+          const k = ensureInput(clip, media);
+          const steps: string[] = ['asetpts=PTS-STARTPTS'];
+          steps.push(...atempoChain(clip.speed));
+          if (clip.volume !== 1) steps.push(`volume=${clip.volume.toFixed(6)}`);
+          steps.push(`aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`);
+          steps.push(`adelay=${Math.round(toSeconds(clip.start) * 1000)}:all=1`);
+          filters.push(`[${k}:a]${steps.join(',')}[a${i}]`);
+          return;
+        }
+
+        const halfBefore: RationalTime = trBefore
+          ? { num: trBefore.dur.num, den: trBefore.dur.den * 2 }
+          : { num: 0, den: 1 };
+        const halfAfter: RationalTime = trAfter
+          ? { num: trAfter.dur.num, den: trAfter.dur.den * 2 }
+          : { num: 0, den: 1 };
+        const extIn = sub(clip.in, mul(halfBefore, clip.speed));
+        const extSourceDur = mul(add(add(clip.dur, halfBefore), halfAfter), clip.speed);
+        const extStart = sub(clip.start, halfBefore);
+        // Extended range differs from the nominal clip range: dedicated input.
+        args.push('-ss', sec(extIn), '-t', sec(extSourceDur), '-i', media.path);
+        const k = nextInput++;
+
+        const timelineLen = add(add(clip.dur, halfBefore), halfAfter);
         const steps: string[] = ['asetpts=PTS-STARTPTS'];
         steps.push(...atempoChain(clip.speed));
+        if (trBefore) {
+          steps.push(`afade=t=in:st=0:d=${sec(trBefore.dur)}:curve=qsin`);
+        }
+        if (trAfter) {
+          steps.push(
+            `afade=t=out:st=${sec(sub(timelineLen, trAfter.dur))}:d=${sec(trAfter.dur)}:curve=qsin`,
+          );
+        }
         if (clip.volume !== 1) steps.push(`volume=${clip.volume.toFixed(6)}`);
         steps.push(`aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`);
-        steps.push(`adelay=${Math.round(toSeconds(clip.start) * 1000)}:all=1`);
+        steps.push(`adelay=${Math.max(0, Math.round(toSeconds(extStart) * 1000))}:all=1`);
         filters.push(`[${k}:a]${steps.join(',')}[a${i}]`);
       });
       if (audioEntries.length > 0) {
