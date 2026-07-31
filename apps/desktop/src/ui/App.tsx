@@ -4,6 +4,8 @@ import { ProjectProvider, useProject } from './store.tsx';
 import { applyReducedMotion, hasOnboarded } from './prefs.ts';
 import { Onboarding } from './panels/Onboarding.tsx';
 import { Settings } from './panels/Settings.tsx';
+import { KeymapCard } from './panels/KeymapCard.tsx';
+import { useShortcutsEnabled } from './keyboardShortcuts.ts';
 import { MediaBin } from './panels/MediaBin.tsx';
 import { Viewer } from './panels/Viewer.tsx';
 import { Timeline } from './panels/Timeline.tsx';
@@ -58,6 +60,8 @@ export function App() {
   const [claudeCollapsed, setClaudeCollapsed] = useState(false);
   const [setupOpen, setSetupOpen] = useState(() => !hasOnboarded());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [keymapOpen, setKeymapOpen] = useState(false);
+  const shortcutsEnabled = useShortcutsEnabled();
 
   // Reflect the reduced-motion preference onto <html> once at startup; the
   // setter keeps it in step afterwards.
@@ -67,6 +71,7 @@ export function App() {
     <ProjectProvider>
       <div className="app">
         {setupOpen && <Onboarding onClose={() => setSetupOpen(false)} />}
+        {keymapOpen && <KeymapCard enabled={shortcutsEnabled} onClose={() => setKeymapOpen(false)} />}
         <HostBanner />
         <div className="topbar">
           <div className="brand">
@@ -94,7 +99,11 @@ export function App() {
               <SettingsIcon size={14} />
             </button>
             {settingsOpen && (
-              <Settings onClose={() => setSettingsOpen(false)} onShowSetup={() => setSetupOpen(true)} />
+              <Settings
+                onClose={() => setSettingsOpen(false)}
+                onShowSetup={() => setSetupOpen(true)}
+                onShowKeymap={() => setKeymapOpen(true)}
+              />
             )}
           </div>
         </div>

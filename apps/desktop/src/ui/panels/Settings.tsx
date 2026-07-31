@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, RotateCcw, Sparkle } from 'lucide-react';
+import { Keyboard, RotateCcw, Sparkle, SquareChevronRight } from 'lucide-react';
 import {
   LANG_PAIRS,
   getLangMode,
@@ -18,7 +18,15 @@ import {
   setShortcutsEnabled,
 } from '../prefs.ts';
 
-export function Settings({ onClose, onShowSetup }: { onClose: () => void; onShowSetup: () => void }) {
+export function Settings({
+  onClose,
+  onShowSetup,
+  onShowKeymap,
+}: {
+  onClose: () => void;
+  onShowSetup: () => void;
+  onShowKeymap: () => void;
+}) {
   const [shortcuts, setShortcuts] = useState(() => getShortcutsEnabled());
   const [motion, setMotion] = useState(() => getReducedMotion());
   const [lang, setLang] = useState(() => getLangMode());
@@ -95,6 +103,17 @@ export function Settings({ onClose, onShowSetup }: { onClose: () => void; onShow
           ))}
         </select>
       </div>
+
+      <button
+        className="ghost settings-setup"
+        onClick={() => {
+          onShowKeymap();
+          onClose();
+        }}
+      >
+        <SquareChevronRight size={13} />
+        Keyboard shortcut card
+      </button>
 
       <button
         className="ghost settings-setup"

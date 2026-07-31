@@ -219,7 +219,7 @@ describe('settings', () => {
     const { getReducedMotion, getShortcutsEnabled } = await import('../src/ui/prefs.ts');
     // Shortcuts default ON — editors live on JKL.
     expect(getShortcutsEnabled()).toBe(true);
-    render(<Settings onClose={() => {}} onShowSetup={() => {}} />);
+    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} />);
 
     fireEvent.click(screen.getByLabelText('Editor keyboard shortcuts'));
     expect(getShortcutsEnabled()).toBe(false);
@@ -234,9 +234,26 @@ describe('settings', () => {
     const { hasOnboarded, markOnboarded } = await import('../src/ui/prefs.ts');
     markOnboarded();
     const onShowSetup = vi.fn();
-    render(<Settings onClose={() => {}} onShowSetup={onShowSetup} />);
+    render(<Settings onClose={() => {}} onShowSetup={onShowSetup} onShowKeymap={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /Run the setup check again/ }));
     expect(onShowSetup).toHaveBeenCalled();
     expect(hasOnboarded()).toBe(false);
+  });
+});
+
+describe('keyboard card', () => {
+  it('lists a shortcut from every group', async () => {
+    const { KeymapCard } = await import('../src/ui/panels/KeymapCard.tsx');
+    render(<KeymapCard enabled onClose={() => {}} />);
+    expect(screen.getByText('Play / pause the program monitor')).toBeTruthy();
+    expect(screen.getByText('Razor tool')).toBeTruthy();
+    expect(screen.getByText('Ripple delete (closes the gap)')).toBeTruthy();
+    expect(screen.getByText('Zoom to fit the sequence')).toBeTruthy();
+  });
+
+  it('says so when the keymap is switched off, instead of listing dead keys', async () => {
+    const { KeymapCard } = await import('../src/ui/panels/KeymapCard.tsx');
+    render(<KeymapCard enabled={false} onClose={() => {}} />);
+    expect(screen.getByText(/switched off in Settings/)).toBeTruthy();
   });
 });
