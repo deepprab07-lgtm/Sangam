@@ -51,6 +51,7 @@ import {
   type ConversationMessage,
 } from '../agent/provider.ts';
 import { buildSystemPrompt, run, type ApprovalMode, type PendingApproval } from '../agent/loop.ts';
+import { KEYBOARD_SHORTCUTS_ENABLED } from '../keyboardShortcuts.ts';
 import { createAgentTools } from '../agent/tools.ts';
 import './claude.css';
 
@@ -156,6 +157,7 @@ export function ClaudePanel({
 
   // Cmd/Ctrl+J focuses the send box (Doc 04 keyboard map), expanding first.
   useEffect(() => {
+    if (!KEYBOARD_SHORTCUTS_ENABLED) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === 'j' || e.key === 'J')) {
         e.preventDefault();

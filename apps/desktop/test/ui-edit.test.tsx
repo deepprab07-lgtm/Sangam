@@ -23,6 +23,11 @@ const harness = vi.hoisted(() => {
   return { sent, state };
 });
 
+// The app currently ships with the global keymap off (see
+// src/ui/keyboardShortcuts.ts); force it on here so the keymap logic itself
+// stays covered for when the switch flips back.
+vi.mock('../src/ui/keyboardShortcuts.ts', () => ({ KEYBOARD_SHORTCUTS_ENABLED: true }));
+
 vi.mock('../src/ui/api.ts', () => {
   class ApiError extends Error {
     code: string;

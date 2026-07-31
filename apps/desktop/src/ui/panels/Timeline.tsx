@@ -32,6 +32,7 @@ import type { WireEditOp } from '../../shared/commands.ts';
 import { useProject } from '../store.tsx';
 import { useMediaList } from '../hooks/useMediaList.ts';
 import { useEditorKeys } from '../hooks/useEditorKeys.ts';
+import { KEYBOARD_SHORTCUTS_ENABLED } from '../keyboardShortcuts.ts';
 import { snapClipStart, type SnapContext } from '../hooks/snapping.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
@@ -436,7 +437,7 @@ export function Timeline() {
     onZoomFit: zoomFit,
     onHome: () => setPlayhead(0),
     onEnd: () => setPlayhead(round3(duration)),
-  });
+  }, KEYBOARD_SHORTCUTS_ENABLED);
 
   /* ---------- render ---------- */
 
