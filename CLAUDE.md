@@ -458,6 +458,34 @@ BYO API keys always allowed at zero markup.
     engine-rs/README.md has the protocol spec.
   - E2E verified over HTTP: ramp splits + adjustment media/clip + background
     estimate/job (mock) + auto-import. 309 tests (229 TS + 71 Python + 9 Rust).
+- **2026-08-01 (PHASE 3 STARTED — motion graphics): 4 waves shipped.**
+  See `docs/engineering/animation.md` for the full subsystem record.
+  - **Wave 1 — keyframe core.** formats/src/animate.ts: Keyframe/Animation,
+    6 eases (hold/linear/ease_in/out/in_out/bezier with a bisection cubic
+    solver), pure evaluators shared by engine+renderer+UI. doc.animations
+    additive to v1; times are CLIP-RELATIVE so animation survives moves and
+    trims. Ops set_animation (create/replace/clear, sorts keys, rejects dup
+    times + unknown params) and remove_animation; remove_effect sweeps
+    orphans. Frame server animates ANY param exactly; export drives
+    runtime-commandable options via a de-duplicated per-clip sendcmd script
+    and REPORTS anything it had to bake in ExportResult.warnings.
+  - **Wave 2 — transform effect.** x/y/scale/rotation/opacity. Position
+    rides the compositing overlay so animated motion exports exactly;
+    keyframeExpr() compiles curves into ffmpeg expressions (eased segments
+    subdivided into 8 linear pieces).
+  - **Wave 3 — text layers.** Virtual MediaKind 'text' + add_text_clip +
+    text.basic (drawtext on a transparent canvas, filtergraph-escaped,
+    position/size/alpha as expressions). Animated opacity fade verified.
+  - **Wave 4 — blend modes.** 39 Photoshop/AE-named modes mapped onto
+    ffmpeg blend; Clip.blend additive; pads to full frame then blends in
+    frame server AND export (enable-gated).
+  - Motion workspace UI (keyframe lanes + stopwatch properties) built in
+    apps/desktop/src/ui/panels/MotionWorkspace.tsx.
+  - 260 tests (26 formats + 96 engine + 18 mcp + 120 desktop), 1 skipped
+    (Rust compose parity, pending the milestone-2 binary).
+- Phase 3 remaining: masks/mattes, shape layers, per-word text animators
+  (kinetic caption styles beyond the 4 ASS presets), expressions (2.0),
+  3D + planar tracking (2.0), graph-editor curve handles in the UI.
 - Phase 2 remaining (needs hardware/dedicated sessions — the ONLY items left):
   Rust milestones 2-3 (wgpu compositing parity, then the swap behind the
   command API); real GPU model backends validated on the user's RTX machine
