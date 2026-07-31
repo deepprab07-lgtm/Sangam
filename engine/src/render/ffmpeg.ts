@@ -48,6 +48,8 @@ import {
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
 import { effectFilters, filterPath } from './effects.js';
 import { XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
+import { encodePngRgb24 } from './png.js';
+import { sharedRustFrames, type ComposeLayer } from './rust-frames.js';
 import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
 import type {
@@ -341,12 +343,83 @@ function srtPathFor(outputPath: string, cap: CaptionTrack, multiple: boolean): s
 }
 
 export class FfmpegRenderer implements Renderer {
+  /**
+   * Rust frame-service fast path: returns a composed frame when every
+   * visible element at req.at is a plain video clip (rect/rounded crop OK;
+   * no fx, no transitions, no stills/adjustment layers, no caption burn) —
+   * null otherwise, or on any service failure (ffmpeg remains the fallback
+   * and the correctness reference).
+   */
+  private async tryRustFrame(
+    doc: SangamDocument,
+    req: FrameRequest,
+    outW: number,
+    outH: number,
+  ): Promise<FrameResult | null> {
+    if (process.env['SANGAM_RUST_FRAMES'] !== '1') return null;
+    const service = sharedRustFrames();
+    if (!service.available()) return null;
+    const wantCaptions = req.includeCaptions !== false;
+    if (wantCaptions && doc.captionTracks.some((t) => t.items.length > 0)) return null;
+
+    const { width: seqW } = doc.settings;
+    // Crop radius/feather are authored in sequence pixels; this compose
+    // renders directly at the output size, so scale them accordingly.
+    const maskScale = outW / seqW;
+    const layers: ComposeLayer[] = [];
+    for (const track of videoTracksBottomUp(doc)) {
+      if (track.muted) continue;
+      if (transitionAt(doc, track, req.at)) return null;
+      const clip = clipAt(doc, track, req.at);
+      if (!clip) continue;
+      if (clip.fx.length > 0) return null;
+      const media = doc.media[clip.media];
+      if (!media) continue;
+      if (media.kind === 'audio') continue;
+      if (media.kind !== 'video') return null; // stills/adjustment: ffmpeg path
+      const path = req.quality === 'draft' && media.proxy ? media.proxy : media.path;
+      const layer: ComposeLayer = { path, at: toSeconds(sourceTimeAt(clip, req.at)) };
+      if (clip.crop) {
+        layer.crop = {
+          left: clip.crop.left,
+          top: clip.crop.top,
+          right: clip.crop.right,
+          bottom: clip.crop.bottom,
+          radius: clip.crop.radius * maskScale,
+          feather: (clip.crop.feather ?? 0) * maskScale,
+        };
+      }
+      layers.push(layer);
+    }
+    if (layers.length === 0) return null;
+
+    try {
+      const composed = await service.compose({ width: outW, height: outH, layers });
+      return {
+        png: encodePngRgb24(composed.rgb, composed.width, composed.height),
+        widthPx: composed.width,
+        heightPx: composed.height,
+        atSeconds: toSeconds(req.at),
+      };
+    } catch {
+      // Service hiccup (crash, protocol mismatch) — ffmpeg path takes over.
+      return null;
+    }
+  }
+
   async renderFrame(doc: SangamDocument, req: FrameRequest): Promise<FrameResult> {
     const { width: seqW, height: seqH, fps } = doc.settings;
     // Never upscale beyond the sequence size.
     const outW = Math.min(req.width ?? 1280, seqW);
     const outH = Math.max(1, Math.round((outW * seqH) / seqW));
     const flags = req.quality === 'draft' ? 'fast_bilinear' : 'bicubic';
+
+    // Rust fast path (milestone 3, SANGAM_RUST_FRAMES=1): the persistent
+    // decoder+compositor service serves plain compositions ~40x faster than
+    // an ffmpeg spawn. Falls back to ffmpeg for anything it can't express
+    // (fx, transitions, captions, stills, adjustment layers) or on error.
+    const rust = await this.tryRustFrame(doc, req, outW, outH);
+    if (rust !== null) return rust;
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-frame-'));
     try {
