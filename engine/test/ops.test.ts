@@ -196,6 +196,31 @@ describe('effect ops', () => {
   });
 });
 
+describe('auto-conform', () => {
+  it('first clip on an empty timeline sets the sequence format', () => {
+    const base = docWithMedia();
+    base.media['m_wide'] = {
+      id: 'm_wide', path: 'wide.mp4', kind: 'video', dur: rt(60, 1),
+      width: 1920, height: 1080, fps: rt(25, 1), hasAudio: true,
+    };
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    // Sequence starts 1080x1920@30; first wide clip conforms it.
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_wide', start: rt(0, 1), dur: rt(10, 1) },
+    ]);
+    expect(r2.doc.settings.width).toBe(1920);
+    expect(r2.doc.settings.height).toBe(1080);
+    expect(r2.doc.settings.fps).toEqual({ num: 25, den: 1 });
+    expect(r2.results[0]!.warnings.some((w) => w.includes('conformed'))).toBe(true);
+    // Second clip does NOT re-conform.
+    const r3 = mustApply(r2.doc, [
+      { op: 'add_clip', track, media: 'm_a', start: rt(10, 1), dur: rt(10, 1) },
+    ]);
+    expect(r3.doc.settings.width).toBe(1920);
+  });
+});
+
 describe('slip_clip', () => {
   it('shifts the source window without moving the clip', () => {
     const { doc, c1 } = setupTimeline();

@@ -259,6 +259,21 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         }
       }
       assertNoOverlap(doc, track, op.start, dur);
+      // Auto-conform (Doc 01 §4.12): the FIRST clip on an empty timeline sets
+      // the sequence format — a horizontal source makes a horizontal sequence.
+      if (Object.keys(doc.clips).length === 0 && media.width && media.height) {
+        const changed =
+          doc.settings.width !== media.width || doc.settings.height !== media.height;
+        doc.settings.width = media.width;
+        doc.settings.height = media.height;
+        if (media.fps) doc.settings.fps = media.fps;
+        if (changed) {
+          result.warnings.push(
+            `sequence conformed to first clip: ${media.width}x${media.height}` +
+              (media.fps ? ` @ ${media.fps.num}/${media.fps.den} fps` : ''),
+          );
+        }
+      }
       const id = newClipId();
       doc.clips[id] = {
         id,
