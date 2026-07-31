@@ -164,8 +164,45 @@ export interface CommandMap {
     result: { path: string; durationSeconds: number };
   };
   start_export: {
-    args: { fileName?: string; crf?: number; writeSrt?: boolean; burnCaptions?: boolean; overwrite?: boolean };
+    args: {
+      fileName?: string;
+      /** Quality-mode rate control (ignored when videoBitrateKbps is set). */
+      crf?: number;
+      /** Bitrate-mode rate control: average video bitrate in kbps. */
+      videoBitrateKbps?: number;
+      /** x264 = CPU H.264 (default); *_nvenc = NVIDIA GPU; vp9 = CPU WebM. */
+      encoder?: 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9';
+      format?: 'mp4' | 'mov' | 'mkv' | 'webm';
+      /** Output frame rate (24/30/60/90/120…); default = sequence fps. */
+      fps?: number;
+      /** duplicate = repeat frames (fast); interpolate = optical-flow (slow). */
+      fpsMode?: 'duplicate' | 'interpolate';
+      audioBitrateKbps?: number;
+      audioSampleRate?: number;
+      audioChannels?: 1 | 2;
+      writeSrt?: boolean;
+      burnCaptions?: boolean;
+      overwrite?: boolean;
+    };
     result: { jobId: string };
+  };
+  /**
+   * Which export encoders the local ffmpeg actually has (NVENC exists only
+   * on NVIDIA machines with a matching driver). Probed once and cached for
+   * the host's lifetime.
+   */
+  get_export_capabilities: {
+    args: Record<string, never>;
+    result: { encoders: { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean } };
+  };
+  /** Store an uploaded .cube LUT under <project>/luts/ for color.lut effects. */
+  import_lut: {
+    args: { fileName: string; base64: string };
+    result: { path: string; fileName: string };
+  };
+  list_luts: {
+    args: Record<string, never>;
+    result: { luts: Array<{ fileName: string; path: string }> };
   };
   get_job_status: {
     args: { jobId: string };

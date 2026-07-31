@@ -665,13 +665,23 @@ export function createServer(): McpServer {
     'start_export',
     {
       description:
-        'Queue a full-quality H.264+AAC export of the sequence to exports/<fileName> (default ' +
-        'export.mp4). Returns a job id immediately — poll get_job_status. Refuses to overwrite an ' +
-        'existing file unless overwrite=true. writeSrt writes SRT sidecar(s) next to the output; ' +
-        'burnCaptions=false keeps captions out of the picture.',
+        'Queue a full-quality export of the sequence to exports/<fileName> (default export.mp4). ' +
+        'Returns a job id immediately — poll get_job_status. Refuses to overwrite an existing file ' +
+        'unless overwrite=true. Rate control: crf (quality, default 20) or videoBitrateKbps (VBR). ' +
+        'Encoders: x264 (CPU, default) / h264_nvenc / hevc_nvenc (NVIDIA GPU) / vp9 (WebM). ' +
+        'fps + fpsMode ("interpolate" = optical-flow, slow) retime the output. writeSrt writes SRT ' +
+        'sidecar(s); burnCaptions=false keeps captions out of the picture.',
       inputSchema: {
         fileName: z.string().optional().describe('Plain file name inside exports/ (default export.mp4).'),
-        crf: z.number().int().min(0).max(51).optional().describe('H.264 CRF (default 20; lower = larger/better).'),
+        crf: z.number().int().min(0).max(51).optional().describe('Quality-mode CRF (default 20; lower = larger/better).'),
+        videoBitrateKbps: z.number().int().positive().optional().describe('Bitrate-mode target in kbps (overrides crf).'),
+        encoder: z.enum(['x264', 'h264_nvenc', 'hevc_nvenc', 'vp9']).optional().describe('Video encoder (default x264; *_nvenc need an NVIDIA GPU).'),
+        format: z.enum(['mp4', 'mov', 'mkv', 'webm']).optional().describe('Container (default from fileName extension; webm implies vp9).'),
+        fps: z.number().positive().optional().describe('Output frame rate, e.g. 24/30/60/90/120 (default: sequence fps).'),
+        fpsMode: z.enum(['duplicate', 'interpolate']).optional().describe('How to reach a higher fps: duplicate frames (fast, default) or motion-interpolate (slow).'),
+        audioBitrateKbps: z.number().int().positive().optional().describe('Audio bitrate in kbps (default 192).'),
+        audioSampleRate: z.number().int().positive().optional().describe('Audio sample rate in Hz (default: sequence rate).'),
+        audioChannels: z.union([z.literal(1), z.literal(2)]).optional().describe('1 = mono downmix, 2 = stereo (default).'),
         writeSrt: z.boolean().optional().describe('Also write SRT sidecar(s) (default false).'),
         burnCaptions: z.boolean().optional().describe('Burn captions into the picture (default true).'),
         overwrite: z.boolean().optional().describe('Allow replacing an existing output file (default false).'),
@@ -681,22 +691,24 @@ export function createServer(): McpServer {
       async (args: {
         fileName?: string | undefined;
         crf?: number | undefined;
+        videoBitrateKbps?: number | undefined;
+        encoder?: 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9' | undefined;
+        format?: 'mp4' | 'mov' | 'mkv' | 'webm' | undefined;
+        fps?: number | undefined;
+        fpsMode?: 'duplicate' | 'interpolate' | undefined;
+        audioBitrateKbps?: number | undefined;
+        audioSampleRate?: number | undefined;
+        audioChannels?: 1 | 2 | undefined;
         writeSrt?: boolean | undefined;
         burnCaptions?: boolean | undefined;
         overwrite?: boolean | undefined;
       }) => {
         const s = requireSession();
-        const options: {
-          fileName: string;
-          crf?: number;
-          writeSrt?: boolean;
-          burnCaptions?: boolean;
-          overwrite?: boolean;
-        } = { fileName: args.fileName ?? 'export.mp4' };
-        if (args.crf !== undefined) options.crf = args.crf;
-        if (args.writeSrt !== undefined) options.writeSrt = args.writeSrt;
-        if (args.burnCaptions !== undefined) options.burnCaptions = args.burnCaptions;
-        if (args.overwrite !== undefined) options.overwrite = args.overwrite;
+        const { fileName, ...rest } = args;
+        const options: Parameters<typeof s.startExport>[0] = { fileName: fileName ?? 'export.mp4' };
+        for (const [key, value] of Object.entries(rest)) {
+          if (value !== undefined) (options as Record<string, unknown>)[key] = value;
+        }
         const { job, outputPath } = await s.startExport(options);
         return jsonResult({ ok: true, jobId: job.id, state: job.state, outputPath, note: 'poll get_job_status' });
       },

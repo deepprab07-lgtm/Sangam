@@ -179,6 +179,8 @@ async function aiWorkerAvailable(): Promise<boolean> {
 export function createHandlers(state: HostState): CommandHandlers {
   state.seq ??= 0;
   state.visionSeq ??= 0;
+  // Probed once per host lifetime; ffmpeg's encoder list cannot change underneath us.
+  let encoderCapabilities: Promise<CommandMap['get_export_capabilities']['result']> | null = null;
   const base: CommandHandlers = {
     poll_state: guarded(async (_args: Args<'poll_state'>) =>
       Promise.resolve({
@@ -447,19 +449,69 @@ export function createHandlers(state: HostState): CommandHandlers {
 
     start_export: guarded(async (args: Args<'start_export'>) => {
       const s = requireSession(state);
-      const options: {
-        fileName: string;
-        crf?: number;
-        writeSrt?: boolean;
-        burnCaptions?: boolean;
-        overwrite?: boolean;
-      } = { fileName: args.fileName ?? 'export.mp4' };
-      if (args.crf !== undefined) options.crf = args.crf;
-      if (args.writeSrt !== undefined) options.writeSrt = args.writeSrt;
-      if (args.burnCaptions !== undefined) options.burnCaptions = args.burnCaptions;
-      if (args.overwrite !== undefined) options.overwrite = args.overwrite;
+      if (args.fps !== undefined && (!Number.isFinite(args.fps) || args.fps <= 0)) {
+        throw new HostError('bad_args', 'fps must be a positive number');
+      }
+      if (args.videoBitrateKbps !== undefined) {
+        requirePositiveInt(args.videoBitrateKbps, 'videoBitrateKbps');
+      }
+      // Everything beyond fileName/overwrite passes straight through to the
+      // renderer's ExportRequest (encoder/format validation lives there).
+      const options: Parameters<typeof s.startExport>[0] = { fileName: args.fileName ?? 'export.mp4' };
+      for (const key of [
+        'crf',
+        'videoBitrateKbps',
+        'encoder',
+        'format',
+        'fps',
+        'fpsMode',
+        'audioBitrateKbps',
+        'audioSampleRate',
+        'audioChannels',
+        'writeSrt',
+        'burnCaptions',
+        'overwrite',
+      ] as const) {
+        if (args[key] !== undefined) (options as Record<string, unknown>)[key] = args[key];
+      }
       const { job } = await s.startExport(options);
       return { jobId: job.id };
+    }),
+
+    get_export_capabilities: guarded(async (_args: Args<'get_export_capabilities'>) => {
+      encoderCapabilities ??= (async () => {
+        const { stdout } = await execFileAsync('ffmpeg', ['-hide_banner', '-encoders'], {
+          maxBuffer: 4 * 1024 * 1024,
+        }).catch(() => ({ stdout: '' }));
+        const has = (name: string): boolean => new RegExp(`\\s${name}\\s`).test(stdout);
+        return {
+          encoders: {
+            x264: has('libx264'),
+            // ffmpeg lists NVENC when compiled in, but the encoder still fails
+            // without an NVIDIA driver at runtime — the UI treats this as
+            // "worth offering", and a failed export reports honestly.
+            h264_nvenc: has('h264_nvenc'),
+            hevc_nvenc: has('hevc_nvenc'),
+            vp9: has('libvpx-vp9'),
+          },
+        };
+      })();
+      return encoderCapabilities;
+    }),
+
+    import_lut: guarded(async (args: Args<'import_lut'>) => {
+      const s = requireSession(state);
+      if (typeof args.fileName !== 'string' || typeof args.base64 !== 'string' || args.base64.length === 0) {
+        return commandError('bad_args', 'import_lut needs { fileName, base64 }');
+      }
+      if (args.base64.length > 24 * 1024 * 1024) {
+        return commandError('too_large', 'LUT file exceeds 16 MB — that is not a .cube LUT');
+      }
+      return s.importLut(args.fileName, Buffer.from(args.base64, 'base64'));
+    }),
+
+    list_luts: guarded(async (_args: Args<'list_luts'>) => {
+      return { luts: await requireSession(state).listLuts() };
     }),
 
     get_job_status: guarded(async (args: Args<'get_job_status'>) => {

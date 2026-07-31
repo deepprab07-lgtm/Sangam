@@ -62,6 +62,19 @@ restore_snapshot, list_snapshots, undo, get_history, check_health.
 Live proxy (17): the same minus get_timeline, get_clip, diff_frames,
 list_snapshots and with create/open forwarding to the app.
 
+`start_export` (both modes) carries the full Premiere-style option set:
+`crf` (quality mode) or `videoBitrateKbps` (VBR), `encoder`
+(x264 | h264_nvenc | hevc_nvenc | vp9 — NVENC needs an NVIDIA GPU; there is
+deliberately no software HEVC per the license guardrails), `format`
+(mp4 | mov | mkv | webm; webm ⇔ vp9), `fps` + `fpsMode`
+('duplicate' fast / 'interpolate' = minterpolate optical flow, slow), and
+`audioBitrateKbps` / `audioSampleRate` / `audioChannels` (webm forces Opus at
+48 kHz). The desktop command API additionally exposes
+`get_export_capabilities` (which encoders the local ffmpeg lists) and
+`import_lut` / `list_luts` (store uploaded .cube files under
+`<project>/luts/` for `color.lut` effects — Claude over MCP can instead
+`add_effect` with any absolute .cube path directly).
+
 ## Known warts (carried intentionally)
 
 - `get_job_status` on a failed job returns a top-level `error: string`, which

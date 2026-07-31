@@ -23,6 +23,7 @@ import {
   type ApplyError,
   type ApplyResult,
   type EditOp,
+  type ExportRequest,
   type ExportResult,
 } from '@sangam/engine';
 import {
@@ -303,35 +304,74 @@ export class ProjectSession {
   /**
    * Queue an export job against a snapshot of the current document. Refuses to
    * overwrite an existing file unless overwrite is set; the file name must be
-   * a plain name inside exports/.
+   * a plain name inside exports/. Beyond fileName/overwrite, options pass
+   * straight through to the renderer's ExportRequest (encoder, bitrate,
+   * container format, output fps + interpolation, audio settings — see
+   * engine/src/render/types.ts).
    */
-  async startExport(options: {
-    fileName: string;
-    crf?: number;
-    writeSrt?: boolean;
-    burnCaptions?: boolean;
-    overwrite?: boolean;
-  }): Promise<{ job: Job; outputPath: string }> {
-    const { fileName } = options;
+  async startExport(
+    options: { fileName: string; overwrite?: boolean } & Omit<ExportRequest, 'outputPath'>,
+  ): Promise<{ job: Job; outputPath: string }> {
+    const { fileName, overwrite, ...exportOptions } = options;
     if (fileName !== basename(fileName) || fileName.includes('..') || fileName.length === 0) {
       throw new Error(`fileName must be a plain file name inside exports/, got "${fileName}"`);
     }
     const outputPath = join(this.exportsDir, fileName);
-    if (!options.overwrite && (await exists(outputPath))) {
+    if (!overwrite && (await exists(outputPath))) {
       throw new Error(`${outputPath} already exists — pass overwrite: true to replace it`);
     }
     const doc = structuredClone(this.store.doc);
-    const req: { outputPath: string; crf?: number; writeSrt?: boolean; burnCaptions?: boolean } = {
-      outputPath,
-    };
-    if (options.crf !== undefined) req.crf = options.crf;
-    if (options.writeSrt !== undefined) req.writeSrt = options.writeSrt;
-    if (options.burnCaptions !== undefined) req.burnCaptions = options.burnCaptions;
+    const req: ExportRequest = { outputPath };
+    for (const [key, value] of Object.entries(exportOptions)) {
+      if (value !== undefined) (req as unknown as Record<string, unknown>)[key] = value;
+    }
     const job = this.jobs.enqueue('export', async (setProgress): Promise<ExportResult> => {
       setProgress(0.05);
       return this.renderer.exportSequence(doc, req);
     });
     return { job, outputPath };
+  }
+
+  get lutsDir(): string {
+    return join(this.directory, 'luts');
+  }
+
+  /**
+   * Store an uploaded .cube LUT under <project>/luts/ (never overwriting an
+   * existing file — the name is uniquified like media imports) and return its
+   * absolute path for use in a color.lut effect.
+   */
+  async importLut(fileName: string, bytes: Buffer): Promise<{ path: string; fileName: string }> {
+    const name = basename(fileName);
+    if (name !== fileName || name.length === 0 || name.includes('..')) {
+      throw new Error(`LUT fileName must be a plain file name, got "${fileName}"`);
+    }
+    if (extname(name).toLowerCase() !== '.cube') {
+      throw new Error(`only .cube LUTs are supported, got "${name}"`);
+    }
+    // Cheap sanity check so a mis-picked file fails at import, not at render.
+    const head = bytes.subarray(0, 4096).toString('utf8');
+    if (!/^\s*(TITLE|LUT_3D_SIZE|LUT_1D_SIZE|DOMAIN_MIN|#)/m.test(head)) {
+      throw new Error(`"${name}" does not look like a .cube LUT (no LUT_3D_SIZE/TITLE header found)`);
+    }
+    await mkdir(this.lutsDir, { recursive: true });
+    const ext = extname(name);
+    const stem = basename(name, ext);
+    let candidate = join(this.lutsDir, name);
+    for (let n = 2; await exists(candidate); n++) {
+      candidate = join(this.lutsDir, `${stem}_${n}${ext}`);
+    }
+    await writeFile(candidate, bytes);
+    return { path: candidate, fileName: basename(candidate) };
+  }
+
+  /** LUTs previously imported into <project>/luts/, name-sorted. */
+  async listLuts(): Promise<Array<{ fileName: string; path: string }>> {
+    const entries = await readdir(this.lutsDir).catch(() => [] as string[]);
+    return entries
+      .filter((e) => extname(e).toLowerCase() === '.cube')
+      .sort()
+      .map((e) => ({ fileName: e, path: join(this.lutsDir, e) }));
   }
 
   /**

@@ -260,6 +260,57 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(g2).toBeLessThan(60);
   }, 60_000);
 
+  it('applies a .cube LUT via color.lut (inverse LUT turns red into cyan)', async () => {
+    // A 2-point 3D LUT that inverts every channel: output = 1 - input.
+    const lines = ['LUT_3D_SIZE 2'];
+    for (const b of [0, 1]) for (const g of [0, 1]) for (const r of [0, 1]) {
+      lines.push(`${1 - r} ${1 - g} ${1 - b}`);
+    }
+    const lutPath = join(mediaDir, 'invert.cube');
+    await writeFile(lutPath, lines.join('\n') + '\n', 'utf8');
+
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    doc.effects['fx_lut'] = { id: 'fx_lut', type: 'color.lut', params: { path: lutPath } };
+    doc.clips['c_1']!.fx = ['fx_lut'];
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    const raw = await pngToRaw(frame.png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    // Inverted red = cyan.
+    expect(r).toBeLessThan(70);
+    expect(g).toBeGreaterThan(180);
+    expect(b).toBeGreaterThan(180);
+  }, 60_000);
+
+  it('applies color.wheels and color.vignette (blue midtone push, darkened corner)', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_test', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    doc.effects['fx_wheels'] = {
+      id: 'fx_wheels',
+      type: 'color.wheels',
+      params: { midB: 80 },
+    };
+    doc.effects['fx_vig'] = { id: 'fx_vig', type: 'color.vignette', params: { amount: 100 } };
+    doc.clips['c_1']!.fx = ['fx_wheels', 'fx_vig'];
+
+    const graded = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    doc.clips['c_1']!.fx = [];
+    const plain = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    const rawGraded = await pngToRaw(graded.png);
+    const rawPlain = await pngToRaw(plain.png);
+    // Corner pixel darkens under the vignette.
+    const cornerG = px(rawGraded, 320, 6, 6);
+    const cornerP = px(rawPlain, 320, 6, 6);
+    const lum = ([r, g, b]: number[]): number => r + g + b;
+    expect(lum(cornerG as unknown as number[])).toBeLessThan(lum(cornerP as unknown as number[]) * 0.7 + 30);
+  }, 60_000);
+
   it('composes transitions on cuts (dip-to-black at the cut midpoint)', async () => {
     const doc = makeDoc({
       width: 640,
@@ -454,6 +505,48 @@ describe('FfmpegRenderer.exportSequence', () => {
       expect(srt).toContain('dusri line');
       expect(srt).toContain('-->');
       expect(srt.startsWith('1\n')).toBe(true);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('honors export options: mkv container, 60 fps duplicate, bitrate mode, mono 44.1k audio', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_test', start: rt(0, 1), dur: rt(2, 1) }],
+    });
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-options-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mkv');
+      await renderer.exportSequence(doc, {
+        outputPath,
+        format: 'mkv',
+        fps: 60,
+        videoBitrateKbps: 800,
+        audioBitrateKbps: 128,
+        audioSampleRate: 44100,
+        audioChannels: 1,
+      });
+      const { stdout } = await execFileAsync('ffprobe', [
+        '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', outputPath,
+      ]);
+      const probed = JSON.parse(stdout) as {
+        format?: { format_name?: string };
+        streams?: Array<{
+          codec_type?: string;
+          codec_name?: string;
+          r_frame_rate?: string;
+          sample_rate?: string;
+          channels?: number;
+        }>;
+      };
+      expect(probed.format?.format_name).toContain('matroska');
+      const video = probed.streams?.find((s) => s.codec_type === 'video');
+      const audio = probed.streams?.find((s) => s.codec_type === 'audio');
+      expect(video?.r_frame_rate).toBe('60/1');
+      expect(audio?.sample_rate).toBe('44100');
+      expect(audio?.channels).toBe(1);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

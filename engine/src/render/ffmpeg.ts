@@ -46,7 +46,7 @@ import {
   type Transition,
 } from '@sangam/formats';
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
-import { effectFilters } from './effects.js';
+import { effectFilters, filterPath } from './effects.js';
 import { XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
 import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
@@ -78,17 +78,6 @@ function sec(t: RationalTime): string {
 }
 
 /** Crop fractions of the source frame, applied BEFORE scaling. Radius ignored (Phase 0). */
-/**
- * Escape a filesystem path for use inside a quoted ffmpeg filter option
- * (e.g. ass=filename='...'). The filtergraph parser treats ':' as an option
- * separator and '\' as an escape even inside quotes, so Windows paths like
- * C:\Users\... break unescaped. Forward slashes are valid path separators on
- * Windows APIs, and the drive colon needs a backslash escape.
- */
-function filterPath(p: string): string {
-  return p.replaceAll('\\', '/').replaceAll(':', '\\:');
-}
-
 function cropFilter(crop: CropParams): string {
   const w = Math.max(0.01, 1 - crop.left - crop.right);
   const h = Math.max(0.01, 1 - crop.top - crop.bottom);
@@ -218,6 +207,97 @@ function activeVideoClipsAt(doc: SangamDocument, at: RationalTime): ClipWithMedi
     active.push({ clip, media });
   }
   return active;
+}
+
+/** Container from the outputPath extension when req.format is absent. */
+function inferFormat(outputPath: string, format?: string): 'mp4' | 'mov' | 'mkv' | 'webm' {
+  if (format === 'mp4' || format === 'mov' || format === 'mkv' || format === 'webm') return format;
+  const ext = extname(outputPath).replace(/^\./, '').toLowerCase();
+  if (ext === 'mov' || ext === 'mkv' || ext === 'webm') return ext;
+  return 'mp4';
+}
+
+/**
+ * Encoding arguments (video codec + rate control + audio + container flags)
+ * for an export. Pure and exported for tests: same request, same argv.
+ * Throws on impossible combinations (webm without vp9 and vice versa) rather
+ * than letting ffmpeg fail with a cryptic mux error.
+ */
+export function buildEncodeArgs(
+  req: Pick<
+    ExportRequest,
+    | 'outputPath'
+    | 'crf'
+    | 'videoBitrateKbps'
+    | 'encoder'
+    | 'format'
+    | 'audioBitrateKbps'
+    | 'audioSampleRate'
+    | 'audioChannels'
+  >,
+  sequenceSampleRate: number,
+): string[] {
+  const format = inferFormat(req.outputPath, req.format);
+  const encoder = req.encoder ?? (format === 'webm' ? 'vp9' : 'x264');
+  if (format === 'webm' && encoder !== 'vp9') {
+    throw new Error(`webm requires the vp9 encoder, got "${encoder}" — pick mp4/mov/mkv or vp9`);
+  }
+  if (encoder === 'vp9' && format !== 'webm' && format !== 'mkv') {
+    throw new Error(`vp9 needs a webm or mkv container, got "${format}"`);
+  }
+
+  const crf = req.crf ?? 20;
+  const kbps = req.videoBitrateKbps;
+  const args: string[] = [];
+
+  switch (encoder) {
+    case 'x264':
+      args.push('-c:v', 'libx264', '-preset', 'veryfast');
+      if (kbps !== undefined) {
+        // VBR with a 1.5x ceiling — the Premiere "Target/Maximum bitrate" feel.
+        args.push('-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`, '-bufsize', `${kbps * 2}k`);
+      } else {
+        args.push('-crf', String(crf));
+      }
+      break;
+    case 'h264_nvenc':
+    case 'hevc_nvenc':
+      args.push('-c:v', encoder, '-preset', 'p5');
+      if (kbps !== undefined) {
+        args.push('-rc', 'vbr', '-b:v', `${kbps}k`, '-maxrate', `${Math.round(kbps * 1.5)}k`);
+      } else {
+        // NVENC's constant-quality mode; -b:v 0 releases the bitrate cap.
+        args.push('-rc', 'vbr', '-cq', String(crf), '-b:v', '0');
+      }
+      if (encoder === 'hevc_nvenc' && (format === 'mp4' || format === 'mov')) {
+        // hvc1 (not hev1) is what QuickTime/Apple players require.
+        args.push('-tag:v', 'hvc1');
+      }
+      break;
+    case 'vp9':
+      args.push('-c:v', 'libvpx-vp9', '-row-mt', '1');
+      if (kbps !== undefined) {
+        args.push('-b:v', `${kbps}k`);
+      } else {
+        args.push('-crf', String(crf), '-b:v', '0');
+      }
+      break;
+  }
+
+  if (format === 'mp4' || format === 'mov') {
+    args.push('-movflags', '+faststart');
+  }
+
+  // Audio: Opus in webm, AAC everywhere else. Opus only accepts 48 kHz.
+  const audioRate = format === 'webm' ? 48000 : (req.audioSampleRate ?? sequenceSampleRate);
+  args.push('-c:a', format === 'webm' ? 'libopus' : 'aac');
+  args.push('-b:a', `${req.audioBitrateKbps ?? 192}k`);
+  args.push('-ar', String(audioRate));
+  if (req.audioChannels === 1) args.push('-ac', '1');
+
+  // mkv/webm need an explicit muxer when the outputPath extension disagrees.
+  args.push('-f', format === 'mkv' ? 'matroska' : format);
+  return args;
 }
 
 function srtPathFor(outputPath: string, cap: CaptionTrack, multiple: boolean): string {
@@ -648,6 +728,18 @@ export class FfmpegRenderer implements Renderer {
         await writeFile(assPath, generateAss(doc), 'utf8');
         vTail.push(`ass=filename='${filterPath(assPath)}'`);
       }
+      if (req.fps !== undefined) {
+        if (!Number.isFinite(req.fps) || req.fps <= 0) {
+          throw new Error(`export fps must be a positive number, got ${req.fps}`);
+        }
+        // 'interpolate' synthesizes true in-between frames via motion
+        // estimation (slow); 'duplicate' (default) repeats/drops frames.
+        vTail.push(
+          req.fpsMode === 'interpolate'
+            ? `minterpolate=fps=${req.fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir`
+            : `fps=${req.fps}`,
+        );
+      }
       vTail.push('format=yuv420p');
       filters.push(`[${cur}]${vTail.join(',')}[vout]`);
 
@@ -723,6 +815,9 @@ export class FfmpegRenderer implements Renderer {
       }
 
       await mkdir(dirname(req.outputPath), { recursive: true });
+      // libx264 is fine for the dev container; shipped builds route H.264
+      // through hardware/OS encoders per the license guardrails (never a
+      // bundled GPL x264). NVENC/VP9/containers: buildEncodeArgs above.
       args.push(
         '-filter_complex',
         filters.join(';'),
@@ -730,23 +825,7 @@ export class FfmpegRenderer implements Renderer {
         '[vout]',
         '-map',
         '[aout]',
-        // libx264 is fine for the dev container; shipped builds route H.264
-        // through hardware/OS encoders per the license guardrails (never a
-        // bundled GPL x264).
-        '-c:v',
-        'libx264',
-        '-crf',
-        String(req.crf ?? 20),
-        '-preset',
-        'veryfast',
-        '-movflags',
-        '+faststart',
-        '-c:a',
-        'aac',
-        '-b:a',
-        '192k',
-        '-ar',
-        String(sampleRate),
+        ...buildEncodeArgs(req, sampleRate),
         req.outputPath,
       );
       await runFfmpeg(args);

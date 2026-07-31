@@ -356,6 +356,26 @@ BYO API keys always allowed at zero markup.
   off-grid timestamps, and 15.9x speedup (7.0 vs 111.5 ms/frame) over
   spawn-per-frame. CI job added. Roadmap in engine-rs/README.md: decoder pool +
   frame service → wgpu compositing parity → swap behind the command API.
+- **2026-07-31 (Phase 2 wave 5): LUTs, full Lumetri sections, Premiere-style
+  export options SHIPPED** (built to Prabhdeep's Windows-testing feedback).
+  - Effects: color.lut (.cube via lut3d, tetrahedral per Doc 01 §4.5),
+    color.creative (fadedFilm/sharpen/vibrance), color.curves (5-point master
+    luma), color.wheels (3x3 colorbalance sliders), color.vignette — all in
+    engine/src/render/effects.ts, rendered in frame server AND export;
+    filterPath (Windows path escaping) now lives in effects.ts, exported.
+  - Export: ExportRequest grew encoder (x264/h264_nvenc/hevc_nvenc/vp9 — no
+    software HEVC by license), crf OR videoBitrateKbps (VBR 1.5x maxrate),
+    format (mp4/mov/mkv/webm; webm⇔vp9, Opus 48k), fps 24-120 with fpsMode
+    duplicate|interpolate (minterpolate), audio bitrate/rate/channels;
+    buildEncodeArgs is pure + unit-tested; impossible combos throw early.
+  - Host/MCP: start_export passes the full option set in commands.ts,
+    handlers, ProjectSession, standalone MCP AND live proxy;
+    get_export_capabilities probes `ffmpeg -encoders` once; import_lut /
+    list_luts store uploads under <project>/luts/ (uniquified, header-sniffed).
+  - UI: Color workspace gained Input LUT (upload/browse/remove) + Creative/
+    Curves/Wheels/Vignette sections; Export workspace gained the full options
+    grid + live estimated file size (pure crf-bpp heuristic, exportEstimate.ts);
+    HDR shown but honestly disabled (SDR pipeline until the GPU compositor).
 - Phase 2 remaining: Rust milestones 1-3 (decoder pool/frame service, wgpu
   compositing parity, swap behind the command API — dedicated sessions);
   background removal + real GPU model backends (run on the user's RTX machine);

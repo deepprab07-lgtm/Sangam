@@ -20,7 +20,10 @@ export type {
   ContactSheetRequest,
   ExportRequest,
   ExportResult,
+  ExportEncoder,
+  ExportFormat,
   ScopeKind,
   ScopeRequest,
 } from './render/types.js';
-export { FfmpegRenderer } from './render/ffmpeg.js';
+export { FfmpegRenderer, buildEncodeArgs } from './render/ffmpeg.js';
+export { effectFilters, filterPath } from './render/effects.js';

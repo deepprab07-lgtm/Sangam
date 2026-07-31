@@ -206,6 +206,85 @@ describe('engine host handlers', () => {
   }, 30_000);
 });
 
+describe('LUTs + export options', () => {
+  it('imports a .cube LUT into <project>/luts/ and lists it', async () => {
+    const cube = 'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n';
+    const imported = await call('import_lut', {
+      fileName: 'my look.cube',
+      base64: Buffer.from(cube, 'utf8').toString('base64'),
+    });
+    expect(imported.fileName).toBe('my look.cube');
+    expect(basename(imported.path)).toBe('my look.cube');
+    expect(imported.path).toContain(join(projectDir, 'luts'));
+
+    // Same name imports never overwrite — they uniquify like media imports.
+    const again = await call('import_lut', {
+      fileName: 'my look.cube',
+      base64: Buffer.from(cube, 'utf8').toString('base64'),
+    });
+    expect(again.fileName).toBe('my look_2.cube');
+
+    const listed = await call('list_luts', {});
+    expect(listed.luts.map((l) => l.fileName)).toEqual(['my look.cube', 'my look_2.cube']);
+  });
+
+  it('rejects non-.cube uploads and junk content', async () => {
+    const notCube = await dispatchCommand(handlers, 'import_lut', {
+      fileName: 'virus.exe',
+      base64: Buffer.from('MZ').toString('base64'),
+    });
+    expect(isCommandError(notCube)).toBe(true);
+
+    const junk = await dispatchCommand(handlers, 'import_lut', {
+      fileName: 'junk.cube',
+      base64: Buffer.from('\x00\x01\x02 not a lut').toString('base64'),
+    });
+    expect(isCommandError(junk)).toBe(true);
+  });
+
+  it('reports export encoder capabilities (x264 present wherever ffmpeg is)', async () => {
+    const caps = await call('get_export_capabilities', {});
+    expect(caps.encoders.x264).toBe(true);
+    expect(typeof caps.encoders.h264_nvenc).toBe('boolean');
+    expect(typeof caps.encoders.vp9).toBe('boolean');
+  });
+
+  it('validates start_export option shapes before queueing', async () => {
+    const badFps = await dispatchCommand(handlers, 'start_export', { fps: -1 });
+    expect(isCommandError(badFps)).toBe(true);
+    const badBitrate = await dispatchCommand(handlers, 'start_export', { videoBitrateKbps: 2.5 });
+    expect(isCommandError(badBitrate)).toBe(true);
+  });
+
+  it('exports with format/fps/bitrate options end to end', async () => {
+    const started = await call('start_export', {
+      fileName: 'options.mkv',
+      format: 'mkv',
+      fps: 60,
+      videoBitrateKbps: 600,
+      audioChannels: 1,
+      overwrite: true,
+    });
+    let status = await call('get_job_status', { jobId: started.jobId });
+    for (let i = 0; i < 200 && (status.state === 'queued' || status.state === 'running'); i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      status = await call('get_job_status', { jobId: started.jobId });
+    }
+    expect(status.state).toBe('done');
+    const result = status.result as { outputPath: string };
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', result.outputPath,
+    ]);
+    const probed = JSON.parse(stdout) as {
+      format?: { format_name?: string };
+      streams?: Array<{ codec_type?: string; r_frame_rate?: string; channels?: number }>;
+    };
+    expect(probed.format?.format_name).toContain('matroska');
+    expect(probed.streams?.find((s) => s.codec_type === 'video')?.r_frame_rate).toBe('60/1');
+    expect(probed.streams?.find((s) => s.codec_type === 'audio')?.channels).toBe(1);
+  }, 120_000);
+});
+
 describe('HTTP dev server', () => {
   it('boots, answers POST /api/command, 404s everything else', async () => {
     const handle = await startDevServer({ port: 0, projectDir });

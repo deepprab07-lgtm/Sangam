@@ -35,10 +35,47 @@ export interface ContactSheetRequest {
   tileWidth?: number;
 }
 
+/**
+ * Encoders offered by the export pipeline. x264 is the CPU baseline; the
+ * nvenc pair route through NVIDIA hardware (available only when the local
+ * ffmpeg reports them — see get_export_capabilities); vp9 is the CPU WebM
+ * path. Software HEVC (libx265) is deliberately absent per the license
+ * guardrails — HEVC exports go through hardware only.
+ */
+export type ExportEncoder = 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9';
+
+export type ExportFormat = 'mp4' | 'mov' | 'mkv' | 'webm';
+
 export interface ExportRequest {
   outputPath: string;
-  /** H.264 CRF (default 20). */
+  /**
+   * Quality-targeted rate control (H.264/HEVC CRF or VP9 CRF; default 20).
+   * Ignored when videoBitrateKbps sets an explicit bitrate instead.
+   */
   crf?: number;
+  /** Bitrate-targeted rate control: average video bitrate in kbps (VBR). */
+  videoBitrateKbps?: number;
+  /** Video encoder (default 'x264'). */
+  encoder?: ExportEncoder;
+  /**
+   * Container (default: inferred from outputPath's extension, falling back
+   * to mp4). webm requires the vp9 encoder and vice versa.
+   */
+  format?: ExportFormat;
+  /** Output frame rate override (e.g. 24/30/60/90/120). Default: sequence fps. */
+  fps?: number;
+  /**
+   * How to reach a HIGHER fps than the sequence: 'duplicate' repeats frames
+   * (fast, default); 'interpolate' synthesizes in-between frames with
+   * motion-compensated optical flow (minterpolate — much slower).
+   */
+  fpsMode?: 'duplicate' | 'interpolate';
+  /** Audio bitrate in kbps (default 192). */
+  audioBitrateKbps?: number;
+  /** Audio sample rate in Hz (default: sequence sampleRate; webm forces 48000 for Opus). */
+  audioSampleRate?: number;
+  /** 1 = mono downmix, 2 = stereo (default). */
+  audioChannels?: 1 | 2;
   /** Also write an SRT sidecar next to the output for each caption track. */
   writeSrt?: boolean;
   /** Burn captions into the picture (default true). */

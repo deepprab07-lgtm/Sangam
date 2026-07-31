@@ -4,17 +4,53 @@
  * written by a newer Sangam still renders, minus the effects this build does
  * not know). Filter order within one effect is fixed for determinism.
  *
- * color.basic — the Lumetri "Basic Correction" section, v1 subset:
+ * The Lumetri-shaped color sections (Doc 01 §4.5), each its own effect type
+ * so a clip can carry any subset and Claude/the UI can address them
+ * independently:
+ *
+ * color.basic — "Basic Correction", v1 subset:
  *   temperature  -100..100  (cool..warm; 0 = neutral 6500K)
  *   tint         -100..100  (green..magenta)
  *   exposure       -5..5    (stops)
  *   contrast     -100..100
  *   saturation   -100..100  (-100 = grayscale)
+ *
+ * color.lut — a .cube LUT applied via lut3d with tetrahedral interpolation
+ * (the Doc 01 §4.5 requirement). params: { path } — an absolute path to a
+ * .cube file (import_lut copies uploads into <project>/luts/).
+ *
+ * color.creative — the "Creative" section, v1 subset:
+ *   fadedFilm  0..100  (lifts the black point)
+ *   sharpen    0..100  (unsharp mask)
+ *   vibrance  -100..100 (smart saturation via ffmpeg vibrance)
+ *
+ * color.curves — a 5-point master luma curve, slider form (a full point
+ * editor lands with the GPU compositor):
+ *   blacks/shadows/mids/highlights/whites  -100..100, each bending the curve
+ *   at x = 0, .25, .5, .75, 1 respectively.
+ *
+ * color.wheels — "Color Wheels", slider form of the three trackballs mapped
+ * onto ffmpeg colorbalance: {shadow,mid,high}{R,G,B} each -100..100.
+ *
+ * color.vignette — post-crop vignette:
+ *   amount    0..100  (darkening strength; ffmpeg's vignette only darkens)
  */
 
 import type { Effect } from '@sangam/formats';
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+
+/**
+ * Escape a filesystem path for use inside a quoted ffmpeg filter option
+ * (e.g. lut3d=file='...', ass=filename='...'). The filtergraph parser treats
+ * ':' as an option separator and '\' as an escape even inside quotes, so
+ * Windows paths like C:\Users\... break unescaped. Forward slashes are valid
+ * path separators on Windows APIs, and the drive colon needs a backslash
+ * escape.
+ */
+export function filterPath(p: string): string {
+  return p.replaceAll('\\', '/').replaceAll(':', '\\:');
+}
 
 function num(params: Effect['params'], key: string): number {
   const v = params[key];
@@ -60,6 +96,81 @@ function str(params: Effect['params'], key: string, fallback: string): string {
   return typeof v === 'string' && v.length > 0 ? v : fallback;
 }
 
+function lutFilters(effect: Effect): string[] {
+  const path = str(effect.params, 'path', '');
+  if (path === '') return [];
+  return [`lut3d=file='${filterPath(path)}':interp=tetrahedral`];
+}
+
+function creativeFilters(effect: Effect): string[] {
+  const steps: string[] = [];
+  const fadedFilm = clamp(num(effect.params, 'fadedFilm'), 0, 100);
+  if (fadedFilm > 0) {
+    // Lift the black point: 0 input maps up to 0.15 at full strength.
+    const lift = ((fadedFilm / 100) * 0.15).toFixed(4);
+    steps.push(`curves=all='0/${lift} 1/1'`);
+  }
+  const sharpen = clamp(num(effect.params, 'sharpen'), 0, 100);
+  if (sharpen > 0) {
+    steps.push(`unsharp=5:5:${((sharpen / 100) * 1.5).toFixed(4)}`);
+  }
+  const vibrance = clamp(num(effect.params, 'vibrance'), -100, 100);
+  if (vibrance !== 0) {
+    // ffmpeg vibrance intensity spans -2..2; ±100 maps to ±1.5 to keep the
+    // extremes usable rather than clipping.
+    steps.push(`vibrance=intensity=${((vibrance / 100) * 1.5).toFixed(4)}`);
+  }
+  return steps;
+}
+
+const CURVE_POINTS: Array<{ key: string; x: number }> = [
+  { key: 'blacks', x: 0 },
+  { key: 'shadows', x: 0.25 },
+  { key: 'mids', x: 0.5 },
+  { key: 'highlights', x: 0.75 },
+  { key: 'whites', x: 1 },
+];
+
+function curvesFilters(effect: Effect): string[] {
+  const values = CURVE_POINTS.map(({ key }) => clamp(num(effect.params, key), -100, 100));
+  if (values.every((v) => v === 0)) return [];
+  // ±100 bends a point by ±0.4 — strong but never inverts curve ordering.
+  const points = CURVE_POINTS.map(({ x }, i) => {
+    const y = clamp(x + (values[i]! / 100) * 0.4, 0, 1);
+    return `${x.toFixed(2)}/${y.toFixed(4)}`;
+  }).join(' ');
+  return [`curves=all='${points}'`];
+}
+
+const WHEEL_PARAMS: Array<{ key: string; opt: string }> = [
+  { key: 'shadowR', opt: 'rs' },
+  { key: 'shadowG', opt: 'gs' },
+  { key: 'shadowB', opt: 'bs' },
+  { key: 'midR', opt: 'rm' },
+  { key: 'midG', opt: 'gm' },
+  { key: 'midB', opt: 'bm' },
+  { key: 'highR', opt: 'rh' },
+  { key: 'highG', opt: 'gh' },
+  { key: 'highB', opt: 'bh' },
+];
+
+function wheelsFilters(effect: Effect): string[] {
+  const opts: string[] = [];
+  for (const { key, opt } of WHEEL_PARAMS) {
+    const v = clamp(num(effect.params, key), -100, 100);
+    if (v !== 0) opts.push(`${opt}=${(v / 100).toFixed(4)}`);
+  }
+  return opts.length > 0 ? [`colorbalance=${opts.join(':')}`] : [];
+}
+
+function vignetteFilters(effect: Effect): string[] {
+  const amount = clamp(num(effect.params, 'amount'), 0, 100);
+  if (amount <= 0) return [];
+  // ffmpeg vignette angle: PI/5 (subtle default) .. PI/2 (strong).
+  const angle = Math.PI / 5 + (amount / 100) * (Math.PI / 2 - Math.PI / 5);
+  return [`vignette=angle=${angle.toFixed(6)}`];
+}
+
 /**
  * key.ultra — Ultra Key v1, the chroma-key subset of Premiere's parameter
  * model mapped onto ffmpeg's chromakey + despill (documented shader math per
@@ -94,6 +205,16 @@ export function effectFilters(effect: Effect): string[] {
   switch (effect.type) {
     case 'color.basic':
       return colorBasicFilters(effect);
+    case 'color.lut':
+      return lutFilters(effect);
+    case 'color.creative':
+      return creativeFilters(effect);
+    case 'color.curves':
+      return curvesFilters(effect);
+    case 'color.wheels':
+      return wheelsFilters(effect);
+    case 'color.vignette':
+      return vignetteFilters(effect);
     case 'key.ultra':
       return ultraKeyFilters(effect);
     default:

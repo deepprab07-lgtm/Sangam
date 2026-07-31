@@ -248,10 +248,21 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
     'start_export',
     {
       description:
-        'Queue a full H.264+AAC export (with optional SRT sidecar). Returns a job id — poll get_job_status.',
+        'Queue a full-quality export (with optional SRT sidecar). Returns a job id — poll ' +
+        'get_job_status. Options mirror the app Export tab: crf or videoBitrateKbps, encoder ' +
+        '(x264/h264_nvenc/hevc_nvenc/vp9), format (mp4/mov/mkv/webm), fps (+ fpsMode ' +
+        '"interpolate" for optical-flow retiming), audio bitrate/rate/channels.',
       inputSchema: {
         fileName: z.string().optional(),
         crf: z.number().int().min(1).max(51).optional(),
+        videoBitrateKbps: z.number().int().positive().optional(),
+        encoder: z.enum(['x264', 'h264_nvenc', 'hevc_nvenc', 'vp9']).optional(),
+        format: z.enum(['mp4', 'mov', 'mkv', 'webm']).optional(),
+        fps: z.number().positive().optional(),
+        fpsMode: z.enum(['duplicate', 'interpolate']).optional(),
+        audioBitrateKbps: z.number().int().positive().optional(),
+        audioSampleRate: z.number().int().positive().optional(),
+        audioChannels: z.union([z.literal(1), z.literal(2)]).optional(),
         writeSrt: z.boolean().optional(),
         burnCaptions: z.boolean().optional(),
         overwrite: z.boolean().optional(),
