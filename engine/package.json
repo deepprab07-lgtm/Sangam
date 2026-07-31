@@ -1,0 +1,27 @@
+{
+  "name": "@sangam/engine",
+  "version": "0.0.1",
+  "description": "Sangam engine, Phase 0 TypeScript fast path: document store, edit ops, FFmpeg executor, frame server",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@sangam/formats": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
+}

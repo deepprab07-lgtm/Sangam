@@ -1,0 +1,181 @@
+/**
+ * JSON Schema (draft 2020-12) for the .sangam document, format version 1.
+ * The schema is the wire contract: the engine refuses to load or persist any
+ * document that does not validate, and returns machine-readable errors an
+ * agent can act on.
+ */
+
+const rationalTime = {
+  type: 'object',
+  properties: {
+    num: { type: 'integer' },
+    den: { type: 'integer', minimum: 1 },
+  },
+  required: ['num', 'den'],
+  additionalProperties: false,
+} as const;
+
+const nonNegativeRationalTime = {
+  type: 'object',
+  properties: {
+    num: { type: 'integer', minimum: 0 },
+    den: { type: 'integer', minimum: 1 },
+  },
+  required: ['num', 'den'],
+  additionalProperties: false,
+} as const;
+
+const positiveRationalTime = {
+  type: 'object',
+  properties: {
+    num: { type: 'integer', minimum: 1 },
+    den: { type: 'integer', minimum: 1 },
+  },
+  required: ['num', 'den'],
+  additionalProperties: false,
+} as const;
+
+export const SANGAM_SCHEMA_V1 = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: 'https://sangam.video/schemas/sangam-v1.json',
+  title: 'Sangam project document v1',
+  type: 'object',
+  properties: {
+    version: { const: 1 },
+    id: { type: 'string', minLength: 1 },
+    name: { type: 'string' },
+    settings: {
+      type: 'object',
+      properties: {
+        width: { type: 'integer', minimum: 16, maximum: 16384 },
+        height: { type: 'integer', minimum: 16, maximum: 16384 },
+        fps: positiveRationalTime,
+        sampleRate: { type: 'integer', enum: [44100, 48000, 96000] },
+      },
+      required: ['width', 'height', 'fps', 'sampleRate'],
+      additionalProperties: false,
+    },
+    media: {
+      type: 'object',
+      propertyNames: { pattern: '^m_[A-Za-z0-9]+$' },
+      additionalProperties: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^m_[A-Za-z0-9]+$' },
+          path: { type: 'string', minLength: 1 },
+          kind: { enum: ['video', 'audio', 'image'] },
+          dur: nonNegativeRationalTime,
+          width: { type: 'integer', minimum: 1 },
+          height: { type: 'integer', minimum: 1 },
+          fps: positiveRationalTime,
+          hasAudio: { type: 'boolean' },
+          proxy: { type: 'string' },
+        },
+        required: ['id', 'path', 'kind', 'dur', 'hasAudio'],
+        additionalProperties: false,
+      },
+    },
+    tracks: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^t_[A-Za-z0-9]+$' },
+          kind: { enum: ['video', 'audio'] },
+          name: { type: 'string' },
+          clips: {
+            type: 'array',
+            items: { type: 'string', pattern: '^c_[A-Za-z0-9]+$' },
+          },
+          muted: { type: 'boolean' },
+          locked: { type: 'boolean' },
+        },
+        required: ['id', 'kind', 'name', 'clips', 'muted', 'locked'],
+        additionalProperties: false,
+      },
+    },
+    clips: {
+      type: 'object',
+      propertyNames: { pattern: '^c_[A-Za-z0-9]+$' },
+      additionalProperties: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^c_[A-Za-z0-9]+$' },
+          track: { type: 'string', pattern: '^t_[A-Za-z0-9]+$' },
+          media: { type: 'string', pattern: '^m_[A-Za-z0-9]+$' },
+          in: nonNegativeRationalTime,
+          dur: positiveRationalTime,
+          start: nonNegativeRationalTime,
+          fx: {
+            type: 'array',
+            items: { type: 'string', pattern: '^fx_[A-Za-z0-9]+$' },
+          },
+          crop: {
+            type: 'object',
+            properties: {
+              left: { type: 'number', minimum: 0, maximum: 1 },
+              top: { type: 'number', minimum: 0, maximum: 1 },
+              right: { type: 'number', minimum: 0, maximum: 1 },
+              bottom: { type: 'number', minimum: 0, maximum: 1 },
+              radius: { type: 'number', minimum: 0 },
+            },
+            required: ['left', 'top', 'right', 'bottom', 'radius'],
+            additionalProperties: false,
+          },
+          speed: positiveRationalTime,
+          volume: { type: 'number', minimum: 0, maximum: 2 },
+        },
+        required: ['id', 'track', 'media', 'in', 'dur', 'start', 'fx', 'speed', 'volume'],
+        additionalProperties: false,
+      },
+    },
+    effects: {
+      type: 'object',
+      propertyNames: { pattern: '^fx_[A-Za-z0-9]+$' },
+      additionalProperties: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^fx_[A-Za-z0-9]+$' },
+          type: { type: 'string', minLength: 1 },
+          params: {
+            type: 'object',
+            additionalProperties: { type: ['number', 'string', 'boolean'] },
+          },
+        },
+        required: ['id', 'type', 'params'],
+        additionalProperties: false,
+      },
+    },
+    captionTracks: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^cap_[A-Za-z0-9]+$' },
+          style: { enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal'] },
+          lang: { type: 'string', minLength: 2 },
+          verticalPosition: { type: 'number', minimum: 0, maximum: 1 },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', pattern: '^w_[A-Za-z0-9]+$' },
+                text: { type: 'string' },
+                start: nonNegativeRationalTime,
+                dur: nonNegativeRationalTime,
+                line: { type: 'integer', minimum: 0 },
+              },
+              required: ['id', 'text', 'start', 'dur', 'line'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['id', 'style', 'lang', 'items', 'verticalPosition'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['version', 'id', 'name', 'settings', 'media', 'tracks', 'clips', 'effects', 'captionTracks'],
+  additionalProperties: false,
+} as const;
