@@ -1,0 +1,161 @@
+/**
+ * HTTP dev host for the command API.
+ *
+ *   pnpm -C apps/desktop dev:host            # node --experimental-strip-types src/host/dev-server.ts
+ *   pnpm -C apps/desktop dev:host -- --project /path/to/project   # auto-open at boot
+ *
+ * POST /api/command {cmd, args} → JSON result or { error: {...} } envelope.
+ * Binds 127.0.0.1 only (port via PORT env, default 5175). The vite dev server
+ * proxies /api here; CORS headers cover direct cross-origin calls from the
+ * vite origin too. Electron does NOT use this server — it bridges the same
+ * handler map over IPC (electron/main.cjs).
+ */
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ProjectSession } from '@sangam/mcp/session';
+import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
+
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
+
+export interface DevServerOptions {
+  /** Port to bind on 127.0.0.1 (0 = ephemeral). Defaults to PORT env or 5175. */
+  port?: number;
+  /** Project directory to auto-open at boot. */
+  projectDir?: string;
+}
+
+export interface DevServerHandle {
+  server: Server;
+  port: number;
+  state: HostState;
+  close: () => Promise<void>;
+}
+
+function writeJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function errorBody(code: string, message: string): { error: { code: string; message: string } } {
+  return { error: { code, message } };
+}
+
+function setCors(req: IncomingMessage, res: ServerResponse): void {
+  // Loopback dev host: reflect the caller's origin (the vite dev server).
+  res.setHeader('Access-Control-Allow-Origin', req.headers.origin ?? 'http://localhost:5173');
+  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type');
+  res.setHeader('Vary', 'Origin');
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) throw new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`);
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function handleRequest(
+  handlers: CommandHandlers,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  setCors(req, res);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  if (req.method !== 'POST' || req.url !== '/api/command') {
+    writeJson(res, 404, errorBody('not_found', 'POST /api/command is the only route'));
+    return;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readBody(req));
+  } catch (err) {
+    writeJson(res, 400, errorBody('bad_request', err instanceof Error ? err.message : 'invalid JSON body'));
+    return;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    writeJson(res, 400, errorBody('bad_request', 'body must be a JSON object {cmd, args}'));
+    return;
+  }
+  const { cmd, args } = parsed as { cmd?: unknown; args?: unknown };
+  // dispatchCommand never throws — handled failures come back as envelopes.
+  const payload = await dispatchCommand(handlers, cmd, args);
+  writeJson(res, 200, payload);
+}
+
+export async function startDevServer(options: DevServerOptions = {}): Promise<DevServerHandle> {
+  const state: HostState = { session: null };
+  if (options.projectDir !== undefined) {
+    try {
+      state.session = await ProjectSession.open(options.projectDir);
+      console.error(`sangam-host: opened project at ${resolve(options.projectDir)}`);
+    } catch (err) {
+      console.error(
+        `sangam-host: could not open project at ${options.projectDir}: ` +
+          `${err instanceof Error ? err.message : String(err)} — starting without an active project`,
+      );
+    }
+  }
+
+  const handlers = createHandlers(state);
+  const server = createServer((req, res) => {
+    handleRequest(handlers, req, res).catch((err: unknown) => {
+      // Late failure (e.g. client hung up mid-body): answer if we still can.
+      if (!res.headersSent) {
+        writeJson(res, 500, errorBody('host_error', err instanceof Error ? err.message : String(err)));
+      } else {
+        res.end();
+      }
+    });
+  });
+
+  const port = options.port ?? Number(process.env['PORT'] ?? 5175);
+  await new Promise<void>((resolveListen, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => resolveListen());
+  });
+  const address = server.address();
+  const boundPort = typeof address === 'object' && address !== null ? address.port : port;
+  const close = (): Promise<void> =>
+    new Promise((resolveClose, reject) => {
+      server.close((err) => (err ? reject(err) : resolveClose()));
+    });
+  return { server, port: boundPort, state, close };
+}
+
+function parseCliArgs(argv: string[]): { projectDir?: string } {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--project' && argv[i + 1] !== undefined) {
+      return { projectDir: argv[i + 1] as string };
+    }
+  }
+  return {};
+}
+
+const entry = process.argv[1];
+const isMain = entry !== undefined && import.meta.url === pathToFileURL(resolve(entry)).href;
+
+if (isMain) {
+  const cli = parseCliArgs(process.argv.slice(2));
+  const projectDir = cli.projectDir ?? process.env['SANGAM_PROJECT_DIR'];
+  startDevServer(projectDir !== undefined ? { projectDir } : {})
+    .then(({ port }) => {
+      console.error(`sangam-host: command API on http://127.0.0.1:${port}/api/command`);
+    })
+    .catch((err: unknown) => {
+      console.error('sangam-host: fatal:', err);
+      process.exit(1);
+    });
+}

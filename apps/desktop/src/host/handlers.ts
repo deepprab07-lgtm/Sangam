@@ -1,0 +1,483 @@
+/**
+ * The engine host: every command in src/shared/commands.ts implemented over
+ * one active ProjectSession (Doc 02 §2 — the UI and Claude drive the engine
+ * through the SAME validated command API).
+ *
+ * The HTTP dev server (dev-server.ts) and the Electron IPC bridge
+ * (electron/main.cjs) both serve exactly this map. Handlers never throw
+ * across the wire: every failure becomes an { error: { code, message,
+ * issues? } } envelope.
+ *
+ * This file (and everything it imports from src/host) must stay runnable
+ * under `node --experimental-strip-types`: types only — no enums, no
+ * namespaces, no parameter properties.
+ */
+
+import { execFile } from 'node:child_process';
+import { readFile, realpath } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import {
+  DocumentError,
+  remapWordsToTimeline,
+  summarizeTimeline,
+  type ContactSheetRequest,
+  type EditOp,
+  type FrameRequest,
+  type SourceWord,
+} from '@sangam/engine';
+import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
+import { ProjectSession } from '@sangam/mcp/session';
+import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from '@sangam/mcp/ops-schema';
+import { timeInput, toRational } from '@sangam/mcp/time-input';
+import type { CommandError, CommandMap, CommandName, CommandResponse } from '../shared/commands.ts';
+
+/** Mutable host state: one active project session at a time. */
+export interface HostState {
+  session: ProjectSession | null;
+}
+
+export type CommandHandlers = {
+  [C in CommandName]: (args: CommandMap[C]['args']) => Promise<CommandResponse<C>>;
+};
+
+type Args<C extends CommandName> = CommandMap[C]['args'];
+
+const execFileAsync = promisify(execFile);
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+/** Resolves to <repo>/ai-worker/src; SANGAM_AI_WORKER overrides (tests, relocated installs). */
+const AI_WORKER_SRC =
+  process.env['SANGAM_AI_WORKER'] ?? fileURLToPath(new URL('../../../../ai-worker/src', import.meta.url));
+
+/** Thrown inside handlers to reach the wire with a specific error code. */
+class HostError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function commandError(code: string, message: string, issues?: unknown): CommandError {
+  return { error: { code, message, ...(issues !== undefined ? { issues } : {}) } };
+}
+
+/** Never throw across the wire: every failure becomes an error envelope. */
+function guarded<A, R>(fn: (args: A) => Promise<R>): (args: A) => Promise<R | CommandError> {
+  return async (args: A) => {
+    try {
+      return await fn(args);
+    } catch (err) {
+      if (err instanceof HostError) return commandError(err.code, err.message);
+      if (err instanceof DocumentError) return commandError('invalid_document', err.message, err.issues);
+      return commandError('engine_error', err instanceof Error ? err.message : String(err));
+    }
+  };
+}
+
+function requireSession(state: HostState): ProjectSession {
+  if (!state.session) {
+    throw new HostError('no_project', 'no active project — call create_project or open_project first');
+  }
+  return state.session;
+}
+
+function parseTime(value: unknown, field: string): RationalTime {
+  const check = timeInput.safeParse(value);
+  if (!check.success) {
+    throw new HostError('bad_time', `${field} must be plain seconds or a {num, den} rational`);
+  }
+  return toRational(check.data);
+}
+
+function requirePositiveInt(value: number | undefined, field: string): void {
+  if (value !== undefined && (!Number.isInteger(value) || value <= 0)) {
+    throw new HostError('bad_args', `${field} must be a positive integer`);
+  }
+}
+
+/** Naive mime by extension — enough for bin thumbnails and preview mp4s. */
+const MIME_BY_EXT: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  srt: 'text/plain',
+  txt: 'text/plain',
+  json: 'application/json',
+};
+
+function mimeForPath(path: string): string {
+  const ext = extname(path).replace(/^\./, '').toLowerCase();
+  return MIME_BY_EXT[ext] ?? 'application/octet-stream';
+}
+
+/** First stdout/stderr line of a command, or null when it cannot run. */
+async function commandFirstLine(command: string, args: string[]): Promise<string | null> {
+  try {
+    const { stdout, stderr } = await execFileAsync(command, args, { maxBuffer: 4 * 1024 * 1024 });
+    const text = stdout.trim() || stderr.trim();
+    return text.split('\n')[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `import sangam_ai.transcribe` succeeds under the ai-worker PYTHONPATH. */
+async function aiWorkerAvailable(): Promise<boolean> {
+  try {
+    await execFileAsync('python3', ['-c', 'import sangam_ai.transcribe'], {
+      env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+      maxBuffer: 1024 * 1024,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function createHandlers(state: HostState): CommandHandlers {
+  return {
+    create_project: guarded(async (args: Args<'create_project'>) => {
+      requirePositiveInt(args.width, 'width');
+      requirePositiveInt(args.height, 'height');
+      const fps = args.fps ?? 30;
+      if (!Number.isFinite(fps) || fps <= 0) {
+        throw new HostError('bad_args', 'fps must be a positive number');
+      }
+      const settings: ProjectSettings = {
+        width: args.width ?? 1080,
+        height: args.height ?? 1920,
+        fps: Number.isInteger(fps) ? rt(fps, 1) : fromSeconds(fps),
+        sampleRate: 48000,
+      };
+      state.session = await ProjectSession.create(args.directory, args.name, settings);
+      return { projectId: state.session.store.doc.id, directory: state.session.directory };
+    }),
+
+    open_project: guarded(async (args: Args<'open_project'>) => {
+      state.session = await ProjectSession.open(args.directory);
+      return { projectId: state.session.store.doc.id, directory: state.session.directory };
+    }),
+
+    get_summary: guarded(async (_args: Args<'get_summary'>) => {
+      return summarizeTimeline(requireSession(state).store.doc);
+    }),
+
+    list_media: guarded(async (_args: Args<'list_media'>) => {
+      const s = requireSession(state);
+      return {
+        media: Object.values(s.store.doc.media).map((item) => ({
+          id: item.id,
+          path: item.path,
+          kind: item.kind,
+          durationSeconds: round3(toSeconds(item.dur)),
+          hasAudio: item.hasAudio,
+          ...(item.width !== undefined ? { width: item.width } : {}),
+          ...(item.height !== undefined ? { height: item.height } : {}),
+        })),
+      };
+    }),
+
+    import_media: guarded(async (args: Args<'import_media'>) => {
+      const s = requireSession(state);
+      const { id, item } = await s.importMedia(args.path, args.copy ?? true);
+      return { mediaId: id, kind: item.kind, durationSeconds: round3(toSeconds(item.dur)) };
+    }),
+
+    apply_edits: guarded(async (args: Args<'apply_edits'>) => {
+      const s = requireSession(state);
+      if (!Array.isArray(args.ops) || args.ops.length === 0) {
+        return commandError('bad_op', 'ops must be a non-empty array of edit operations');
+      }
+      const parsed: EditOpInput[] = [];
+      for (let i = 0; i < args.ops.length; i++) {
+        const check = editOpInput.safeParse(args.ops[i]);
+        if (!check.success) {
+          return commandError('bad_op', `invalid edit op at index ${i}`, check.error.issues);
+        }
+        parsed.push(check.data);
+      }
+      const options: { description?: string; batchId?: string } = {};
+      if (args.description !== undefined) options.description = args.description;
+      if (args.batchId !== undefined) options.batchId = args.batchId;
+      // ProjectSession.applyEdits auto-snapshots BEFORE the batch (same as the MCP server).
+      const { snapshotId, outcome } = await s.applyEdits(parsed.map(toEditOp), options);
+      if (!outcome.ok) {
+        return { ok: false, issues: outcome.issues, autoSnapshotId: snapshotId };
+      }
+      return {
+        ok: true,
+        results: outcome.results.map((r) => ({ op: r.op, created: r.created, warnings: r.warnings })),
+        autoSnapshotId: snapshotId,
+      };
+    }),
+
+    get_frame: guarded(async (args: Args<'get_frame'>) => {
+      const s = requireSession(state);
+      const req: FrameRequest = { at: parseTime(args.at, 'at'), width: args.width ?? 960 };
+      if (args.quality !== undefined) req.quality = args.quality;
+      if (args.includeCaptions !== undefined) req.includeCaptions = args.includeCaptions;
+      const frame = await s.renderer.renderFrame(s.store.doc, req);
+      return {
+        pngBase64: frame.png.toString('base64'),
+        widthPx: frame.widthPx,
+        heightPx: frame.heightPx,
+        atSeconds: frame.atSeconds,
+      };
+    }),
+
+    get_contact_sheet: guarded(async (args: Args<'get_contact_sheet'>) => {
+      const s = requireSession(state);
+      const req: ContactSheetRequest = { count: args.count ?? 9 };
+      if (args.columns !== undefined) req.columns = args.columns;
+      if (args.tileWidth !== undefined) req.tileWidth = args.tileWidth;
+      const sheet = await s.renderer.renderContactSheet(s.store.doc, req);
+      return { pngBase64: sheet.png.toString('base64'), widthPx: sheet.widthPx, heightPx: sheet.heightPx };
+    }),
+
+    transcribe: guarded(async (args: Args<'transcribe'>) => {
+      const s = requireSession(state);
+      const outcome = await s.transcribe(args.mediaId, args.backend ?? 'auto', args.langMode ?? 'hinglish');
+      if (!outcome.ok) {
+        return { ok: false, code: outcome.code, message: outcome.message };
+      }
+      return {
+        ok: true,
+        words: outcome.words.map((w) => ({ text: w.text, start: w.start, dur: w.dur, line: w.line })),
+        stats: {
+          wordCount: outcome.stats.wordCount,
+          backend: outcome.stats.backend,
+          lang: outcome.stats.lang,
+        },
+      };
+    }),
+
+    add_captions: guarded(async (args: Args<'add_captions'>) => {
+      const s = requireSession(state);
+      if (!Array.isArray(args.words) || args.words.length === 0) {
+        return commandError('bad_op', 'words must be a non-empty array of {text, start, dur, line?}');
+      }
+      const styleCheck = captionStyleInput.safeParse(args.style ?? 'karaoke_fill');
+      if (!styleCheck.success) {
+        return commandError('bad_op', `unknown caption style "${String(args.style)}"`, styleCheck.error.issues);
+      }
+      let items: SourceWord[] = [];
+      for (let i = 0; i < args.words.length; i++) {
+        const check = captionWordInput.safeParse(args.words[i]);
+        if (!check.success) {
+          return commandError('bad_op', `invalid caption word at index ${i}`, check.error.issues);
+        }
+        items.push({
+          text: check.data.text,
+          start: toRational(check.data.start),
+          dur: toRational(check.data.dur),
+          line: check.data.line ?? 0,
+        });
+      }
+      // Transcribe output carries SOURCE-media times; remap through the placed
+      // clips of that media so words land where their footage actually plays
+      // (mirrors mcp/src/server.ts).
+      let dropped = 0;
+      if (args.remapFromMedia !== undefined) {
+        const before = items.length;
+        items = remapWordsToTimeline(s.store.doc, args.remapFromMedia, items);
+        dropped = before - items.length;
+        if (items.length === 0) {
+          return commandError(
+            'captions.no_words_on_timeline',
+            'no words remained after remapping — none of the transcript words fall inside ' +
+              'the placed clips of that media',
+          );
+        }
+      }
+      const op: EditOp = {
+        op: 'add_caption_track',
+        style: styleCheck.data,
+        lang: args.lang ?? 'hi-Latn',
+        items,
+        ...(args.verticalPosition !== undefined ? { verticalPosition: args.verticalPosition } : {}),
+      };
+      const { snapshotId, outcome } = await s.applyEdits([op], {
+        description:
+          `add captions (${items.length} words` +
+          (dropped > 0 ? `, ${dropped} dropped by timeline remap` : '') +
+          ')',
+      });
+      if (!outcome.ok) {
+        return commandError('captions.failed', `add_caption_track failed (snapshot ${snapshotId})`, outcome.issues);
+      }
+      const captionTrackId = outcome.results[0]?.created[0];
+      return {
+        ok: true,
+        wordCount: items.length,
+        droppedByRemap: dropped,
+        ...(captionTrackId !== undefined ? { captionTrackId } : {}),
+      };
+    }),
+
+    set_caption_style: guarded(async (args: Args<'set_caption_style'>) => {
+      const s = requireSession(state);
+      const styleCheck = captionStyleInput.safeParse(args.style);
+      if (!styleCheck.success) {
+        return commandError('bad_op', `unknown caption style "${String(args.style)}"`, styleCheck.error.issues);
+      }
+      const { snapshotId, outcome } = await s.applyEdits(
+        [{ op: 'set_caption_style', captionTrack: args.captionTrackId, style: styleCheck.data }],
+        { description: `set caption style ${styleCheck.data}` },
+      );
+      if (!outcome.ok) {
+        return commandError('captions.failed', `set_caption_style failed (snapshot ${snapshotId})`, outcome.issues);
+      }
+      return { ok: true };
+    }),
+
+    render_preview: guarded(async (args: Args<'render_preview'>) => {
+      const s = requireSession(state);
+      const preview = await s.renderPreview(
+        parseTime(args.start, 'start'),
+        parseTime(args.end, 'end'),
+        args.width,
+      );
+      return { path: preview.path, durationSeconds: preview.durationSeconds };
+    }),
+
+    start_export: guarded(async (args: Args<'start_export'>) => {
+      const s = requireSession(state);
+      const options: {
+        fileName: string;
+        crf?: number;
+        writeSrt?: boolean;
+        burnCaptions?: boolean;
+        overwrite?: boolean;
+      } = { fileName: args.fileName ?? 'export.mp4' };
+      if (args.crf !== undefined) options.crf = args.crf;
+      if (args.writeSrt !== undefined) options.writeSrt = args.writeSrt;
+      if (args.burnCaptions !== undefined) options.burnCaptions = args.burnCaptions;
+      if (args.overwrite !== undefined) options.overwrite = args.overwrite;
+      const { job } = await s.startExport(options);
+      return { jobId: job.id };
+    }),
+
+    get_job_status: guarded(async (args: Args<'get_job_status'>) => {
+      const job = requireSession(state).jobs.get(args.jobId);
+      if (!job) return commandError('unknown_job', `unknown job ${args.jobId}`);
+      return {
+        state: job.state,
+        progress: job.progress,
+        ...(job.result !== undefined ? { result: job.result } : {}),
+        ...(job.error !== undefined ? { error: job.error } : {}),
+      };
+    }),
+
+    snapshot_project: guarded(async (args: Args<'snapshot_project'>) => {
+      return { snapshotId: requireSession(state).store.snapshot(args.label) };
+    }),
+
+    restore_snapshot: guarded(async (args: Args<'restore_snapshot'>) => {
+      const ok = await requireSession(state).restoreSnapshot(args.snapshotId);
+      if (!ok) return commandError('unknown_snapshot', `unknown snapshot ${args.snapshotId}`);
+      return { ok: true };
+    }),
+
+    undo: guarded(async (_args: Args<'undo'>) => {
+      return { ok: await requireSession(state).undo() };
+    }),
+
+    get_history: guarded(async (_args: Args<'get_history'>) => {
+      const entries = requireSession(state)
+        .store.history()
+        .slice(-100)
+        .map((e) => ({ description: e.description, at: e.at }));
+      return { entries };
+    }),
+
+    check_health: guarded(async (_args: Args<'check_health'>) => {
+      const [ffmpeg, aiWorker] = await Promise.all([
+        commandFirstLine('ffmpeg', ['-version']),
+        aiWorkerAvailable(),
+      ]);
+      return {
+        ffmpeg: ffmpeg ?? 'not found',
+        node: process.version,
+        project: state.session ? state.session.directory : null,
+        aiWorker,
+      };
+    }),
+
+    read_preview_file: guarded(async (args: Args<'read_preview_file'>) => {
+      const s = requireSession(state);
+      if (typeof args.path !== 'string' || args.path.length === 0) {
+        return commandError('bad_args', 'path must be a non-empty string');
+      }
+      const root = resolve(s.directory);
+      const target = resolve(root, args.path);
+      const inside = (candidate: string, base: string): boolean =>
+        candidate !== base && candidate.startsWith(base + sep);
+      if (!inside(target, root)) {
+        return commandError(
+          'path_outside_project',
+          `refusing to read outside the project directory: ${args.path}`,
+        );
+      }
+      // Re-check after resolving symlinks so a link inside the project cannot
+      // point the read outside it.
+      let realTarget: string;
+      let realRoot: string;
+      try {
+        [realTarget, realRoot] = await Promise.all([realpath(target), realpath(root)]);
+      } catch {
+        return commandError('not_found', `no such file in project: ${args.path}`);
+      }
+      if (!inside(realTarget, realRoot)) {
+        return commandError(
+          'path_outside_project',
+          `refusing to read outside the project directory: ${args.path}`,
+        );
+      }
+      const bytes = await readFile(realTarget);
+      return { base64: bytes.toString('base64'), mimeType: mimeForPath(target) };
+    }),
+  };
+}
+
+function isCommandName(handlers: CommandHandlers, cmd: string): cmd is CommandName {
+  return Object.prototype.hasOwnProperty.call(handlers, cmd);
+}
+
+/**
+ * Untyped boundary shared by the HTTP host and the Electron IPC bridge:
+ * route a wire {cmd, args} onto the typed handler map. Never throws.
+ */
+export async function dispatchCommand(
+  handlers: CommandHandlers,
+  cmd: unknown,
+  args: unknown,
+): Promise<unknown> {
+  if (typeof cmd !== 'string' || !isCommandName(handlers, cmd)) {
+    return commandError('unknown_command', `unknown command "${String(cmd)}" — see src/shared/commands.ts`);
+  }
+  const value: unknown = args ?? {};
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    return commandError('bad_args', 'args must be a JSON object');
+  }
+  const handler = handlers[cmd] as unknown as (a: unknown) => Promise<unknown>;
+  try {
+    return await handler(value);
+  } catch (err) {
+    // guarded() already catches everything; this is belt and braces.
+    return commandError('host_error', err instanceof Error ? err.message : String(err));
+  }
+}
