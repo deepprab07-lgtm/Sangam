@@ -1,0 +1,347 @@
+/* Color workspace (Doc 04 §3 — "Color: Lumetri-class + scopes"): a Premiere
+   Color-page three-column layout. Red stays reserved for the playhead,
+   primary actions and Claude — the active scope tab and slider fill use the
+   neutral bright/muted tokens instead. */
+
+.color-ws {
+  grid-template-columns: 220px minmax(0, 1fr) 300px;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* ---------- clip list ---------- */
+
+.color-clip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+}
+
+.color-clip-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 6px 8px;
+}
+
+.color-clip-item:hover {
+  background: var(--bg-raised);
+}
+
+.color-clip-item.selected {
+  background: var(--red-tint);
+  border-color: var(--red-deep);
+}
+
+.color-clip-icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.color-clip-item.selected .color-clip-icon {
+  color: var(--text-bright);
+}
+
+.color-clip-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.color-clip-name {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.color-clip-item.selected .color-clip-name {
+  color: var(--text-bright);
+}
+
+.color-clip-meta {
+  display: flex;
+  gap: 8px;
+  font-size: 10px;
+  align-items: baseline;
+}
+
+.color-clip-meta .timecode {
+  font-size: 10px;
+}
+
+/* ---------- center: monitor + scopes ---------- */
+
+.color-center {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.color-monitor {
+  flex: 1.4;
+  min-height: 0;
+}
+
+.color-monitor-stage {
+  flex: 1;
+  min-height: 0;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 8px;
+}
+
+.color-monitor-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+.color-error {
+  color: var(--red);
+  font-size: 12px;
+  padding: 0 8px;
+  text-align: center;
+}
+
+.color-scopes {
+  flex: 1;
+  min-height: 0;
+}
+
+.color-scope-tabs {
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.color-scope-tab {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 4px 8px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+
+.color-scope-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-raised);
+}
+
+.color-scope-tab.active {
+  color: var(--text-bright);
+  background: var(--bg-raised-2);
+}
+
+.color-scope-stage {
+  flex: 1;
+  min-height: 0;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 6px;
+}
+
+.color-scope-stage img {
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+/* ---------- right: controls ---------- */
+
+.color-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.color-section .panel-header {
+  gap: 8px;
+}
+
+.color-reset-all {
+  margin-left: auto;
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+.color-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+
+.color-hint {
+  font-size: 11px;
+}
+
+.color-param-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* ---------- sliders ---------- */
+
+.color-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.color-slider-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.color-slider-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.color-slider-value {
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.color-slider input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 16px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.color-slider input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--border);
+}
+
+.color-slider input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -5px;
+  border-radius: 999px;
+  background: var(--text-bright);
+  border: 1px solid var(--border);
+}
+
+.color-slider input[type='range']::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--border);
+}
+
+.color-slider input[type='range']::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--text-bright);
+  border: 1px solid var(--border);
+}
+
+.color-slider input[type='range']:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Only an actively-dragged slider gets the accent color (Doc 04: red is
+   meaningful, not decorative) — the thumb and track border pick it up only
+   while the pointer is down, never at rest. */
+.color-slider input[type='range']:active::-webkit-slider-thumb {
+  background: var(--red);
+  border-color: var(--red-deep);
+}
+
+.color-slider input[type='range']:active::-webkit-slider-runnable-track {
+  border-color: var(--red-deep);
+}
+
+.color-slider input[type='range']:active::-moz-range-thumb {
+  background: var(--red);
+  border-color: var(--red-deep);
+}
+
+.color-slider input[type='range']:active::-moz-range-track {
+  border-color: var(--red-deep);
+}
+
+/* ---------- Ultra Key ---------- */
+
+.color-key-enable {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.color-key-color {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.color-key-color-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.color-key-color-row input[type='text'] {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.color-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  flex: none;
+}
+
+.color-error-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--red);
+  font-size: 12px;
+  padding: 4px 2px;
+}

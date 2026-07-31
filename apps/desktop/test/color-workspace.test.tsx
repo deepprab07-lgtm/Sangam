@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+/**
+ * ColorWorkspace render test: mocks ../src/ui/api.ts (same harness pattern as
+ * ai-tools-workspace.test.tsx). Exercises the clip list, the selection flow,
+ * and the two write paths useClipEffects.ts must pick between: add_effect on
+ * first create, set_effect_params once one already exists in the parsed
+ * project.sangam document.
+ */
+
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TimelineSummary } from '@sangam/engine';
+import { ProjectProvider } from '../src/ui/store.tsx';
+import { ColorWorkspace } from '../src/ui/panels/ColorWorkspace.tsx';
+
+function b64(value: unknown): string {
+  return btoa(JSON.stringify(value));
+}
+
+const harness = vi.hoisted(() => {
+  const sent: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const state: { summary: unknown; doc: Record<string, unknown> | null } = { summary: null, doc: null };
+  return { sent, state };
+});
+
+vi.mock('../src/ui/api.ts', () => {
+  class ApiError extends Error {
+    code: string;
+    issues: unknown;
+    constructor(code: string, message: string, issues?: unknown) {
+      super(message);
+      this.code = code;
+      this.issues = issues;
+    }
+  }
+  const invoke = async (cmd: string, args: Record<string, unknown>): Promise<unknown> => {
+    harness.sent.push({ cmd, args });
+    switch (cmd) {
+      case 'get_summary':
+        if (harness.state.summary === null) throw new ApiError('no_project', 'no active project');
+        return harness.state.summary;
+      case 'list_media':
+        return {
+          media: [{ id: 'm1', path: '/footage/clip.mp4', kind: 'video', durationSeconds: 8, hasAudio: true }],
+        };
+      case 'read_preview_file':
+        return { base64: b64(harness.state.doc ?? {}), mimeType: 'application/json' };
+      case 'get_frame':
+        return { pngBase64: 'AAAA', widthPx: 640, heightPx: 360, atSeconds: Number(args['at']) };
+      case 'get_scope':
+        return { pngBase64: 'AAAA', widthPx: 480, heightPx: 200, atSeconds: Number(args['at']) };
+      case 'apply_edits':
+        return { ok: true, results: [{ op: 'add_effect', created: ['fx_new1'], warnings: [] }] };
+      case 'set_effect_params':
+        return { ok: true };
+      default:
+        return {};
+    }
+  };
+  const invokeRaw = async (cmd: string, args: Record<string, unknown>): Promise<unknown> => invoke(cmd, args);
+  return { ApiError, invoke, invokeRaw };
+});
+
+function makeSummary(): TimelineSummary {
+  return {
+    projectId: 'proj_test',
+    name: 'Color Test',
+    settings: { width: 1080, height: 1920, fps: '30/1', sampleRate: 48000 },
+    durationSeconds: 8,
+    mediaCount: 1,
+    tracks: [
+      {
+        id: 'trk_v1',
+        kind: 'video',
+        name: 'V1',
+        clipCount: 1,
+        clips: [
+          {
+            id: 'c1',
+            media: 'm1',
+            startSeconds: 0,
+            durationSeconds: 8,
+            inSeconds: 0,
+            speed: '1/1',
+            hasCrop: false,
+            fxCount: 0,
+          },
+        ],
+      },
+    ],
+    captionTracks: [],
+  };
+}
+
+function baseClip(fx: string[]): Record<string, unknown> {
+  return {
+    id: 'c1',
+    track: 'trk_v1',
+    media: 'm1',
+    in: { num: 0, den: 1 },
+    dur: { num: 8, den: 1 },
+    start: { num: 0, den: 1 },
+    fx,
+    speed: { num: 1, den: 1 },
+    volume: 1,
+  };
+}
+
+function emptyDoc(): Record<string, unknown> {
+  return {
+    version: 1,
+    id: 'proj_test',
+    name: 'Color Test',
+    settings: { width: 1080, height: 1920, fps: { num: 30, den: 1 }, sampleRate: 48000 },
+    media: {},
+    tracks: [],
+    clips: { c1: baseClip([]) },
+    effects: {},
+    captionTracks: [],
+  };
+}
+
+beforeEach(() => {
+  harness.sent.length = 0;
+  harness.state.summary = makeSummary();
+  harness.state.doc = emptyDoc();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+async function renderWorkspace(): Promise<void> {
+  render(
+    <ProjectProvider>
+      <ColorWorkspace />
+    </ProjectProvider>,
+  );
+  await screen.findByText('Clips');
+}
+
+describe('ColorWorkspace', () => {
+  it('renders every video clip from the summary', async () => {
+    await renderWorkspace();
+    expect(await screen.findByText('clip.mp4')).toBeTruthy();
+    expect(screen.getByText('c1')).toBeTruthy();
+  });
+
+  it('shows the "select a clip" teach line before anything is selected', async () => {
+    await renderWorkspace();
+    expect(screen.getAllByText(/Select a clip to grade/i).length).toBeGreaterThan(0);
+  });
+
+  it('selecting a clip reveals the Basic Correction and Ultra Key controls', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    expect(await screen.findByText('Basic Correction')).toBeTruthy();
+    expect(screen.getByText('Ultra Key')).toBeTruthy();
+    expect(screen.getByLabelText('Temperature')).toBeTruthy();
+  });
+
+  it('committing a slider sends add_effect(color.basic) when the clip has no effect yet', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    const slider = await screen.findByLabelText('Temperature');
+
+    fireEvent.change(slider, { target: { value: '25' } });
+    fireEvent.blur(slider);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const call = harness.sent.find((s) => s.cmd === 'apply_edits');
+    const ops = call?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['op']).toBe('add_effect');
+    expect(ops[0]?.['type']).toBe('color.basic');
+    expect((ops[0]?.['params'] as Record<string, unknown>)['temperature']).toBe(25);
+    // No set_effect_params should have fired — there was nothing to update.
+    expect(harness.sent.some((s) => s.cmd === 'set_effect_params')).toBe(false);
+  });
+
+  it('committing a slider sends set_effect_params when the doc already has a color.basic effect', async () => {
+    harness.state.doc = {
+      ...emptyDoc(),
+      clips: { c1: baseClip(['fx_basic1']) },
+      effects: {
+        fx_basic1: {
+          id: 'fx_basic1',
+          type: 'color.basic',
+          params: { temperature: 10, tint: 0, exposure: 0, contrast: 0, saturation: 0 },
+        },
+      },
+    };
+
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    const slider = await screen.findByLabelText('Temperature');
+    await waitFor(() => expect((slider as HTMLInputElement).value).toBe('10'));
+
+    fireEvent.change(slider, { target: { value: '30' } });
+    fireEvent.blur(slider);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'set_effect_params')).toBe(true));
+    const call = harness.sent.find((s) => s.cmd === 'set_effect_params');
+    expect(call?.args['effectId']).toBe('fx_basic1');
+    expect((call?.args['params'] as Record<string, unknown>)['temperature']).toBe(30);
+    // No duplicate add_effect — the existing effect was reused, not stacked.
+    expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(false);
+  });
+
+  it('shows a teach line with no project open', async () => {
+    harness.state.summary = null;
+    render(
+      <ProjectProvider>
+        <ColorWorkspace />
+      </ProjectProvider>,
+    );
+    expect(await screen.findByText('No project open.')).toBeTruthy();
+  });
+});

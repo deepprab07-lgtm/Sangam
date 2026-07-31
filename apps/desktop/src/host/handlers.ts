@@ -52,6 +52,7 @@ const MUTATING_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'apply_edits',
   'add_captions',
   'set_caption_style',
+  'set_effect_params',
   'undo',
   'restore_snapshot',
 ]);
@@ -560,6 +561,28 @@ export function createHandlers(state: HostState): CommandHandlers {
       }
       const bytes = await readFile(realTarget);
       return { base64: bytes.toString('base64'), mimeType: mimeForPath(target) };
+    }),
+
+    set_effect_params: guarded(async (args: Args<'set_effect_params'>) => {
+      const s = requireSession(state);
+      if (typeof args.effectId !== 'string' || args.effectId.length === 0) {
+        return commandError('bad_args', 'effectId must be a non-empty string');
+      }
+      if (typeof args.params !== 'object' || args.params === null || Array.isArray(args.params)) {
+        return commandError('bad_args', 'params must be an object of number | string | boolean');
+      }
+      if (!s.store.doc.effects[args.effectId]) {
+        return commandError('not_found', `unknown effect ${args.effectId}`);
+      }
+      const draft = structuredClone(s.store.doc);
+      const effect = draft.effects[args.effectId];
+      if (!effect) return commandError('not_found', `unknown effect ${args.effectId}`);
+      effect.params = args.params;
+      // replaceDocument validates the whole document and throws DocumentError
+      // on failure — guarded() turns that into an invalid_document envelope.
+      s.store.replaceDocument(draft, `set ${effect.type} params`);
+      await s.save();
+      return { ok: true };
     }),
   };
 
