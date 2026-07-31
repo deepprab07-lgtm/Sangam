@@ -26,10 +26,10 @@ two MCP modes:
 ```
 
 - **Live mode** (`SANGAM_CONNECT_URL=http://127.0.0.1:5175`): the MCP server
-  is a 17-tool stdio proxy onto the running app's command API. Claude Desktop
+  is a 26-tool stdio proxy onto the running app's command API. Claude Desktop
   and the user share one live timeline. Frame-shaped results are converted to
   MCP image content. If the app is unreachable, tools return setup guidance.
-- **Standalone mode** (no `SANGAM_CONNECT_URL`): the 23-tool server owns its
+- **Standalone mode** (no `SANGAM_CONNECT_URL`): the 31-tool server owns its
   own `ProjectSession` — headless editing, no app required.
   `SANGAM_PROJECT_DIR` auto-opens a project.
 

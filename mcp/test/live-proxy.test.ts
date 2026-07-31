@@ -89,6 +89,18 @@ describe('live-connect MCP proxy', () => {
     expect(res.content[0]!.text).toContain('bad_op');
   });
 
+  it('proxies match_color, so the Lumetri colour match is on the agent path too', async () => {
+    const res = (await client.callTool({
+      name: 'match_color',
+      arguments: { clipId: 'c_1', referenceClipId: 'c_2' },
+    })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    expect(received.at(-1)).toMatchObject({
+      cmd: 'match_color',
+      args: { clipId: 'c_1', referenceClipId: 'c_2' },
+    });
+  });
+
   it('reports the app as unreachable with actionable guidance', async () => {
     const lonely = new Client({ name: 'lonely', version: '0' });
     await lonely.connect(

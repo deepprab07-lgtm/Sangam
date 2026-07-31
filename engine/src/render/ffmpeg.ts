@@ -56,10 +56,11 @@ import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../
 import {
   TEXT_EXPR_PARAMS,
   animatedEffectPlan,
-  effectFilters,
+  buildEffect,
   filterPath,
   textFiltersAnimated,
 } from './effects.js';
+import type { GeneratedLut } from './luts.js';
 import { FFMPEG_BLEND_BY_MODE, XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
 import { encodePngRgb24 } from './png.js';
 import { sharedRustFrames, type ComposeLayer } from './rust-frames.js';
@@ -90,6 +91,35 @@ async function runFfmpeg(args: string[]): Promise<void> {
 /** Fixed-point seconds for ffmpeg arguments and filter expressions. */
 function sec(t: RationalTime): string {
   return toSeconds(t).toFixed(6);
+}
+
+/**
+ * Collects the .cube files that LUT-backed effects (color.hue_curves,
+ * color.hsl_secondary, Ultra Key's Desaturate) generate while the filter graph
+ * is being built, so the renderer can write them into its scratch directory
+ * before ffmpeg starts. Deduplicated by file name: the same effect used twice
+ * generates identical bytes.
+ */
+class LutSink {
+  private readonly byName = new Map<string, string>();
+  constructor(private readonly dir: string) {}
+
+  /** Effect filter steps, with any generated LUTs remembered for writing. */
+  steps(effect: Effect, scope: string): string[] {
+    const built = buildEffect(effect, { lutDir: this.dir, scope });
+    this.take(built.luts);
+    return built.steps;
+  }
+
+  take(luts: readonly GeneratedLut[]): void {
+    for (const lut of luts) this.byName.set(lut.fileName, lut.content);
+  }
+
+  async writeAll(): Promise<void> {
+    for (const [fileName, content] of this.byName) {
+      await writeFile(join(this.dir, fileName), content, 'utf8');
+    }
+  }
 }
 
 /** Crop fractions of the source frame, applied BEFORE scaling. */
@@ -379,6 +409,7 @@ function transitionSegmentSteps(
   fps: RationalTime,
   seqW: number,
   seqH: number,
+  luts: LutSink,
 ): string[] {
   const steps: string[] = [];
   if (media.kind !== 'image' && (clip.speed.num !== 1 || clip.speed.den !== 1)) {
@@ -390,7 +421,7 @@ function transitionSegmentSteps(
   if (clip.crop) steps.push(cropFilter(clip.crop));
   for (const fxId of clip.fx) {
     const effect = doc.effects[fxId];
-    if (effect) steps.push(...effectFilters(effect));
+    if (effect) steps.push(...luts.steps(effect, clip.id));
   }
   steps.push(fitFilter(seqW, seqH, 'bicubic'));
   steps.push(`pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black`);
@@ -590,6 +621,7 @@ export class FfmpegRenderer implements Renderer {
     if (rust !== null) return rust;
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-frame-'));
+    const luts = new LutSink(tmp);
     try {
       const args: string[] = [
         '-f',
@@ -610,7 +642,7 @@ export class FfmpegRenderer implements Renderer {
         const tInClip = toSeconds(req.at) - toSeconds(clip.start);
         for (const fxId of clip.fx) {
           const effect = doc.effects[fxId];
-          if (effect) steps.push(...effectFilters(effectAt(doc, effect, tInClip)));
+          if (effect) steps.push(...luts.steps(effectAt(doc, effect, tInClip), clip.id));
         }
         return steps;
       };
@@ -679,7 +711,7 @@ export class FfmpegRenderer implements Renderer {
           const fx = clip.fx
             .map((fxId) => doc.effects[fxId])
             .filter((e): e is NonNullable<typeof e> => e !== undefined)
-            .flatMap((e) => effectFilters(effectAt(doc, e, adjT)));
+            .flatMap((e) => luts.steps(effectAt(doc, e, adjT), clip.id));
           if (fx.length > 0) {
             filters.push(`[${cur}]${fx.join(',')}[adj${adjLabelIdx}]`);
             cur = `adj${adjLabelIdx}`;
@@ -740,6 +772,7 @@ export class FfmpegRenderer implements Renderer {
         'png',
         outPath,
       );
+      await luts.writeAll();
       await runFfmpeg(args);
       const png = await readFile(outPath);
       return { png, widthPx: outW, heightPx: outH, atSeconds: toSeconds(req.at) };
@@ -867,6 +900,7 @@ export class FfmpegRenderer implements Renderer {
     }
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-export-'));
+    const luts = new LutSink(tmp);
     /** Animated params ffmpeg could not drive over time (reported, never silent). */
     const bakedAnimations: string[] = [];
     try {
@@ -961,7 +995,7 @@ export class FfmpegRenderer implements Renderer {
                 const fx = clip.fx
                   .map((fxId) => doc.effects[fxId])
                   .filter((e): e is NonNullable<typeof e> => e !== undefined)
-                  .flatMap((e) => effectFilters(e));
+                  .flatMap((e) => luts.steps(e, clip.id));
                 if (fx.length > 0) {
                   const i = plainClipIdx++;
                   const s = sec(clip.start);
@@ -1000,7 +1034,7 @@ export class FfmpegRenderer implements Renderer {
                 if (!effect) continue;
                 const anims = animationsForEffect(doc.animations, effect.id);
                 if (anims.length === 0) {
-                  effectSteps.push(...effectFilters(effect));
+                  effectSteps.push(...luts.steps(effect, clip.id));
                   continue;
                 }
                 // text.basic animates through drawtext expressions, which
@@ -1026,8 +1060,10 @@ export class FfmpegRenderer implements Renderer {
                     const anim = anims.find((a) => a.param === param);
                     return anim ? evaluateKeyframes(anim.keyframes, 0) : 0;
                   },
+                  { lutDir: tmp, scope: clip.id },
                 );
                 effectSteps.push(...plan.filters);
+                luts.take(plan.luts);
                 for (const cmd of plan.commands) {
                   const anim = anims.find((a) => a.param === cmd.param);
                   if (anim) clipCommands.push({ ...cmd, keyframes: anim.keyframes });
@@ -1112,7 +1148,7 @@ export class FfmpegRenderer implements Renderer {
               : clip.in;
             const sourceDur = mul(timelineDur, clip.speed);
             const inputIdx = addTransitionSegmentInput(media, sourceIn, sourceDur, timelineDur);
-            const steps = transitionSegmentSteps(doc, clip, media, fps, seqW, seqH);
+            const steps = transitionSegmentSteps(doc, clip, media, fps, seqW, seqH, luts);
             const label = `rs${token}_${j}`;
             filters.push(`[${inputIdx}:v]${steps.join(',')}[${label}]`);
             segLabels.push(label);
@@ -1262,6 +1298,7 @@ export class FfmpegRenderer implements Renderer {
         ...buildEncodeArgs(req, sampleRate),
         req.outputPath,
       );
+      await luts.writeAll();
       await runFfmpeg(args);
 
       const srtPaths: string[] = [];

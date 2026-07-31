@@ -61,6 +61,15 @@ vi.mock('../src/ui/api.ts', () => {
         return { path: `/proj/luts/${String(args['fileName'])}`, fileName: args['fileName'] };
       case 'list_luts':
         return { luts: harness.state.luts };
+      case 'match_color':
+        return {
+          params: { temperature: 18, tint: -4, exposure: 0.35, contrast: 12, saturation: -6 },
+          explain: ['Temperature +18: the reference is warmer (red/blue balance differs by 0.13 stops).'],
+          reference: { meanLuma: 120 },
+          target: { meanLuma: 94 },
+          referenceAtSeconds: 4,
+          atSeconds: 4,
+        };
       default:
         return {};
     }
@@ -100,6 +109,23 @@ function makeSummary(): TimelineSummary {
     animations: [],
     transitions: [],
   };
+}
+
+/** Summary with a second video clip — Color Match needs a reference shot. */
+function summaryWithTwoClips(): TimelineSummary {
+  const summary = makeSummary();
+  summary.tracks[0]!.clipCount = 2;
+  summary.tracks[0]!.clips.push({
+    id: 'c2',
+    media: 'm1',
+    startSeconds: 8,
+    durationSeconds: 4,
+    inSeconds: 0,
+    speed: '1/1',
+    hasCrop: false,
+    fxCount: 0,
+  });
+  return summary;
 }
 
 function baseClip(fx: string[]): Record<string, unknown> {
@@ -266,7 +292,8 @@ describe('ColorWorkspace', () => {
     fireEvent.click(await screen.findByText('Input LUT'));
 
     expect(await screen.findByText('grade.cube')).toBeTruthy();
-    fireEvent.click(screen.getByText('Remove'));
+    // Several sections offer a "Remove" — target the Input LUT one by label.
+    fireEvent.click(screen.getByLabelText('Remove LUT'));
 
     await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
     const call = harness.sent.find((s) => s.cmd === 'apply_edits');
@@ -333,6 +360,141 @@ describe('ColorWorkspace', () => {
     expect(ops[0]?.['type']).toBe('color.lut');
     expect((ops[0]?.['params'] as Record<string, unknown>)['path']).toBe('/proj/luts/teal.cube');
     expect(harness.sent.some((s) => s.cmd === 'import_lut')).toBe(false);
+  });
+
+  it('committing a Hue Curves slider sends add_effect(color.hue_curves) with all 18 nodes', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Hue Curves'));
+
+    const slider = await screen.findByLabelText('Hue vs Sat Green');
+    fireEvent.change(slider, { target: { value: '-70' } });
+    fireEvent.blur(slider);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const ops = harness.sent.find((s) => s.cmd === 'apply_edits')?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['type']).toBe('color.hue_curves');
+    const params = ops[0]?.['params'] as Record<string, unknown>;
+    expect(params['satG']).toBe(-70);
+    expect(params['hueB']).toBe(0);
+    expect(Object.keys(params)).toHaveLength(18);
+  });
+
+  it('committing an HSL Secondary slider sends add_effect(color.hsl_secondary) with the whole key', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('HSL Secondary'));
+
+    const slider = await screen.findByLabelText('Secondary Saturation');
+    fireEvent.change(slider, { target: { value: '-100' } });
+    fireEvent.blur(slider);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const ops = harness.sent.find((s) => s.cmd === 'apply_edits')?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['type']).toBe('color.hsl_secondary');
+    const params = ops[0]?.['params'] as Record<string, unknown>;
+    expect(params['saturation']).toBe(-100);
+    expect(params['hue']).toBe(120);
+    expect(params['hueRange']).toBe(30);
+    expect(params['showMask']).toBe(false);
+  });
+
+  it('Show Mask commits showMask so the matte can be inspected in the monitor', async () => {
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('HSL Secondary'));
+
+    fireEvent.click(await screen.findByLabelText('Show Mask'));
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const ops = harness.sent.find((s) => s.cmd === 'apply_edits')?.args['ops'] as Array<Record<string, unknown>>;
+    expect((ops[0]?.['params'] as Record<string, unknown>)['showMask']).toBe(true);
+  });
+
+  it('Ultra Key exposes every Premiere group and writes the full v2 parameter set', async () => {
+    harness.state.doc = {
+      ...emptyDoc(),
+      clips: { c1: baseClip(['fx_key1']) },
+      effects: { fx_key1: { id: 'fx_key1', type: 'key.ultra', params: { keyColor: '#00ff00', tolerance: 50 } } },
+    };
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Ultra Key'));
+
+    for (const label of ['Matte Generation', 'Matte Cleanup', 'Spill Suppression']) {
+      expect(await screen.findByText(label)).toBeTruthy();
+    }
+    const choke = await screen.findByLabelText('Matte Cleanup Choke');
+    fireEvent.change(choke, { target: { value: '40' } });
+    fireEvent.blur(choke);
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'set_effect_params')).toBe(true));
+    const params = harness.sent.find((s) => s.cmd === 'set_effect_params')?.args['params'] as Record<string, unknown>;
+    expect(params['choke']).toBe(40);
+    expect(params['transparency']).toBe(50);
+    expect(params['midPoint']).toBe(50);
+    expect(params['tolerance']).toBe(50);
+    expect(params['output']).toBe('composite');
+  });
+
+  it('an Ultra Key preset writes that preset\'s parameters in one commit', async () => {
+    harness.state.doc = {
+      ...emptyDoc(),
+      clips: { c1: baseClip(['fx_key1']) },
+      effects: { fx_key1: { id: 'fx_key1', type: 'key.ultra', params: { keyColor: '#00ff00', tolerance: 50 } } },
+    };
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Ultra Key'));
+    fireEvent.click(await screen.findByText('Aggressive'));
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'set_effect_params')).toBe(true));
+    const params = harness.sent.find((s) => s.cmd === 'set_effect_params')?.args['params'] as Record<string, unknown>;
+    expect(params['choke']).toBe(35);
+    expect(params['pedestal']).toBe(25);
+    expect(params['contrast']).toBe(60);
+    // The key colour is never touched by a preset.
+    expect(params['keyColor']).toBe('#00ff00');
+  });
+
+  it('the alpha-matte view toggle switches the key output', async () => {
+    harness.state.doc = {
+      ...emptyDoc(),
+      clips: { c1: baseClip(['fx_key1']) },
+      effects: { fx_key1: { id: 'fx_key1', type: 'key.ultra', params: { keyColor: '#00ff00', tolerance: 50 } } },
+    };
+    await renderWorkspace();
+    fireEvent.click(await screen.findByText('clip.mp4'));
+    fireEvent.click(await screen.findByText('Ultra Key'));
+    fireEvent.click(await screen.findByLabelText('Alpha matte view'));
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'set_effect_params')).toBe(true));
+    const params = harness.sent.find((s) => s.cmd === 'set_effect_params')?.args['params'] as Record<string, unknown>;
+    expect(params['output']).toBe('alpha');
+  });
+
+  it('Match to reference calls match_color and applies the result as a normal color.basic', async () => {
+    harness.state.summary = summaryWithTwoClips();
+    await renderWorkspace();
+    // Both clips share a media file, so select the first by its id chip.
+    fireEvent.click(await screen.findByText('c1'));
+    fireEvent.click(await screen.findByText('Color Match'));
+
+    fireEvent.change(await screen.findByLabelText('Reference clip'), { target: { value: 'c2' } });
+    fireEvent.click(screen.getByText('Match to reference'));
+
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'match_color')).toBe(true));
+    const match = harness.sent.find((s) => s.cmd === 'match_color');
+    expect(match?.args['clipId']).toBe('c1');
+    expect(match?.args['referenceClipId']).toBe('c2');
+
+    // The match lands as an ordinary editable effect, never a baked result.
+    await waitFor(() => expect(harness.sent.some((s) => s.cmd === 'apply_edits')).toBe(true));
+    const ops = harness.sent.find((s) => s.cmd === 'apply_edits')?.args['ops'] as Array<Record<string, unknown>>;
+    expect(ops[0]?.['type']).toBe('color.basic');
+    expect((ops[0]?.['params'] as Record<string, unknown>)['temperature']).toBe(18);
+    // …and it says why.
+    expect(await screen.findByText(/the reference is warmer/)).toBeTruthy();
   });
 
   it('shows a teach line with no project open', async () => {

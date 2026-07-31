@@ -13,7 +13,9 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import {
+  ColorMatchError,
   DocumentError,
+  matchClipColor,
   remapWordsToTimeline,
   sequenceDuration,
   summarizeTimeline,
@@ -316,11 +318,20 @@ export function createServer(): McpServer {
         'set_clip_props, add_effect, set_effect_params, remove_effect, ' +
         'add_transition/set_transition/remove_transition (20 kinds on cuts, dur centered), ' +
         'add_caption_track, set_caption_style, ' +
-        'remove_caption_track. Renderable effect types for add_effect: "color.basic" (params ' +
-        'temperature/tint -100..100, exposure -5..5 stops, contrast/saturation -100..100) and ' +
-        '"key.ultra" (params keyColor "#RRGGBB", tolerance/softness/spill 0..100) — verify grades ' +
-        'with get_scope and keys with get_frame. Other op notes: ' +
-        'remove_caption_track.',
+        'remove_caption_track. Renderable effect types for add_effect: "color.basic" ' +
+        '(temperature/tint -100..100, exposure -5..5 stops, contrast/saturation -100..100), ' +
+        '"color.lut" (path), "color.creative" (fadedFilm/sharpen/vibrance), "color.curves" ' +
+        '(blacks/shadows/mids/highlights/whites), "color.hue_curves" (Hue vs Sat/Hue/Luma as six ' +
+        'wheel nodes each: sat|hue|luma + R/Y/G/C/B/M, -100..100), "color.wheels" ' +
+        '({shadow,mid,high}{R,G,B}), "color.hsl_secondary" (key hue/hueRange/satMin/satMax/' +
+        'lumaMin/lumaMax/softness, refine denoise/blur, then temperature/tint/contrast/sharpen/' +
+        'saturation on the keyed region only; showMask:true renders the matte so you can LOOK at ' +
+        'the key), "color.vignette" (amount), and "key.ultra" — v1 (keyColor "#RRGGBB", ' +
+        'tolerance/softness/spill 0..100) or the full Ultra Key model (Matte Generation ' +
+        'transparency/highlight/shadow/tolerance/pedestal, Matte Cleanup choke/soften/contrast/' +
+        'midPoint, Spill Suppression desaturate/range/spill/luma, output "composite"|"alpha"). ' +
+        'Use match_color to derive color.basic params from a reference shot. Verify grades with ' +
+        'get_scope and keys with get_frame.',
       inputSchema: {
         ops: z.array(editOpInput).min(1).describe('Edit operations, applied in order as one transaction.'),
         description: z.string().optional().describe('Human-readable batch description for history.'),
@@ -639,6 +650,59 @@ export function createServer(): McpServer {
           scope.png,
           `${args.kind} at ${scope.atSeconds.toFixed(3)}s — ${scope.widthPx}x${scope.heightPx}px`,
         );
+      },
+    ),
+  );
+
+  server.registerTool(
+    'match_color',
+    {
+      description:
+        'Lumetri colour match: measure a reference picture and a target clip and return the Basic ' +
+        'Correction that moves the target towards the reference — {params, explain[], reference, ' +
+        'target}. It does NOT change the document: apply the params yourself with apply_edits ' +
+        'add_effect type "color.basic" (or set_effect_params on an existing one) so the grade stays ' +
+        'a normal, editable effect. Deterministic mean/std statistics of a 64px sample, and every ' +
+        'slider comes with the sentence explaining it. Verify afterwards with get_frame/get_scope.',
+      inputSchema: {
+        clipId: z.string().describe('Clip to correct.'),
+        referenceClipId: z.string().optional().describe('Reference clip on the timeline.'),
+        referencePath: z.string().optional().describe('Reference image/video file (instead of a clip).'),
+        atSeconds: z.number().optional().describe('Timeline seconds to sample the target (default its midpoint).'),
+        referenceAtSeconds: z
+          .number()
+          .optional()
+          .describe('Timeline seconds to sample the reference clip (default its midpoint).'),
+      },
+    },
+    guarded(
+      async (args: {
+        clipId: string;
+        referenceClipId?: string | undefined;
+        referencePath?: string | undefined;
+        atSeconds?: number | undefined;
+        referenceAtSeconds?: number | undefined;
+      }) => {
+        const s = requireSession();
+        try {
+          const match = await matchClipColor(s.store.doc, args);
+          return jsonResult({
+            ok: true,
+            params: match.params,
+            explain: match.explain,
+            reference: match.reference,
+            target: match.target,
+            atSeconds: round3(match.atSeconds),
+            referenceAtSeconds: round3(match.referenceAtSeconds),
+            apply:
+              'apply_edits [{op:"add_effect", clip:"' +
+              args.clipId +
+              '", type:"color.basic", params:<params>}]',
+          });
+        } catch (err) {
+          if (err instanceof ColorMatchError) return errorResult({ ok: false, code: err.code, message: err.message });
+          throw err;
+        }
       },
     ),
   );

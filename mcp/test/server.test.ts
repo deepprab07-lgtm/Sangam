@@ -187,6 +187,31 @@ describe('sangam MCP server', () => {
     expect(firstText(res)).toContain('1.000s');
   }, 30_000);
 
+  it('match_color measures the clip against itself and stays analysis-only', async () => {
+    const res = await call('match_color', { clipId, referenceClipId: clipId });
+    expect(res.isError).toBeFalsy();
+    const match = json<{
+      params: { temperature: number; exposure: number };
+      explain: string[];
+      apply: string;
+    }>(res);
+    // A shot matched to itself needs no correction at all.
+    expect(match.params).toEqual({ temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: 0 });
+    expect(match.explain).toHaveLength(5);
+    // It hands back the apply recipe rather than mutating the document.
+    expect(match.apply).toContain('color.basic');
+    const summary = json<{ tracks: Array<{ clips: Array<{ fxCount: number }> }> }>(
+      await call('get_project_summary'),
+    );
+    expect(summary.tracks[0]!.clips[0]!.fxCount).toBe(0);
+  }, 30_000);
+
+  it('errors machine-readably when match_color has no reference', async () => {
+    const res = await call('match_color', { clipId });
+    expect(res.isError).toBe(true);
+    expect(firstText(res)).toContain('bad_args');
+  }, 15_000);
+
   it('snapshot -> bad edit fails with machine-readable issues, good edit + undo succeed', async () => {
     const snapRes = await call('snapshot_project', { label: 'before experiments' });
     snapshotId = json<{ snapshotId: string }>(snapRes).snapshotId;

@@ -19,9 +19,12 @@ import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
+  ColorMatchError,
   DocumentError,
+  matchClipColor,
   remapWordsToTimeline,
   summarizeTimeline,
+  type ColorStats,
   type ContactSheetRequest,
   type EditOp,
   type FrameRequest,
@@ -161,6 +164,10 @@ async function commandFirstLine(command: string, args: string[]): Promise<string
   } catch {
     return null;
   }
+}
+
+function roundStats(stats: ColorStats): Record<string, number> {
+  return Object.fromEntries(Object.entries(stats).map(([k, v]) => [k, round3(v)]));
 }
 
 /** True when `import sangam_ai.transcribe` succeeds under the ai-worker PYTHONPATH. */
@@ -539,6 +546,24 @@ export function createHandlers(state: HostState): CommandHandlers {
         };
       })();
       return encoderCapabilities;
+    }),
+
+    match_color: guarded(async (args: Args<'match_color'>) => {
+      const s = requireSession(state);
+      try {
+        const match = await matchClipColor(s.store.doc, args);
+        return {
+          params: match.params,
+          explain: match.explain,
+          reference: roundStats(match.reference),
+          target: roundStats(match.target),
+          referenceAtSeconds: round3(match.referenceAtSeconds),
+          atSeconds: round3(match.atSeconds),
+        };
+      } catch (err) {
+        if (err instanceof ColorMatchError) return commandError(err.code, err.message);
+        throw err;
+      }
     }),
 
     import_lut: guarded(async (args: Args<'import_lut'>) => {

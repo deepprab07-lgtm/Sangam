@@ -38,7 +38,7 @@ matching After Effects.
 |---|---|---|
 | `transform` | x, y (output px from centre), scale (%), rotation (deg), opacity (%) | scale/rotation/opacity render in the clip's filter chain; **x/y ride the compositing overlay** so animated position can be an expression of time |
 | `text.basic` | text, fontSize, color, x, y, opacity, borderWidth, borderColor, fontFile | drawn with `drawtext` onto a transparent canvas; position/size/alpha are emitted as expressions |
-| `color.*`, `key.ultra` | see docs/engineering (color wave) | animatable in preview; export support varies (below) |
+| `color.*`, `key.ultra` | see `docs/engineering/color.md` | animatable in preview; export support varies (below) |
 
 Clips also carry an optional `blend` (39 modes, Photoshop/AE names mapped onto
 ffmpeg `blend`). A blended layer pads to full frame first — `blend` requires
@@ -65,20 +65,55 @@ different routes depending on the parameter:
    of one branch per frame).
 2. **sendcmd** — options ffmpeg marks runtime-commandable (the `T` flag in
    `ffmpeg -h filter=…`): `eq` (contrast, saturation), `colorbalance` (tint
-   and all nine colour-wheel params), `gblur`, `hue`. `buildSendcmdScript()`
-   samples the curve at the sequence frame rate and de-duplicates consecutive
-   identical values, so held segments cost nothing. Because an animated param
-   must have its filter present from frame one, `animatedEffectPlan()`
-   force-emits those filters (seeded at t=0) with `filter@instance` names for
-   sendcmd to address.
+   and all nine colour-wheel params), `chromakey` (similarity, blend), `gblur`,
+   `hue`. `buildSendcmdScript()` samples the curve at the sequence frame rate
+   and de-duplicates consecutive identical values, so held segments cost
+   nothing. Because an animated param must have its filter present from frame
+   one, `animatedEffectPlan()` force-emits those filters (seeded at t=0) with
+   `filter@instance` names for sendcmd to address.
+
+   Two flags shape how a param joins this lane:
+   - `inline` — the effect's own builder ALREADY emits the filter under the
+     instance name, so the plan only registers the command target. Used where
+     the filter must stay at a specific place in the chain: Ultra Key's
+     `chromakey` has to be the first step, not appended after the spill
+     suppression.
+   - `fixed` — extra static options emitted with a force-emitted slot, for
+     options sendcmd cannot set. `gblur` needs `planes=8` to blur the alpha
+     plane only; sendcmd can vary `sigma`, but not which planes.
 3. **Baked, and said out loud** — everything else (e.g. `vignette`, `curves`,
-   `lut3d`, transform scale/rotation/opacity). The value at the clip midpoint
-   is used and the parameter is listed in `ExportResult.warnings` as
-   `animation baked: <effect>.<param> (…)`. It is never silently wrong.
+   `lut3d`, transform scale/rotation/opacity, and the whole of
+   `color.hue_curves` / `color.hsl_secondary` / the Ultra Key matte group).
+   The value at the clip midpoint is used and the parameter is listed in
+   `ExportResult.warnings` as `animation baked: <effect>.<param> (…)`. It is
+   never silently wrong.
 
 The general fix for category 3 is per-frame rendering through the compositor
 (engine-rs milestones 2–3), which removes the ffmpeg-filter constraint
 entirely. Until then, the split above is the contract.
+
+### Which lane each param takes
+
+| Effect | Param(s) | Export lane |
+|---|---|---|
+| `transform` | x, y | expression (overlay) |
+| `transform` | scale, rotation, opacity | baked + warned |
+| `text.basic` | opacity, x, y, fontSize | expression (drawtext) |
+| `text.basic` | everything else | baked + warned |
+| `color.basic` | contrast, saturation | sendcmd (`eq`) |
+| `color.basic` | tint | sendcmd (`colorbalance`) |
+| `color.basic` | temperature, exposure | baked + warned |
+| `color.wheels` | all nine | sendcmd (`colorbalance`) |
+| `key.ultra` | tolerance, softness | sendcmd (`chromakey`, **inline**) |
+| `key.ultra` | soften | sendcmd (`gblur`, **fixed** `planes=8`) |
+| `key.ultra` | the rest of the matte + spill groups | baked + warned |
+| `color.hue_curves` | all 18 nodes | baked + warned (the curve is a generated LUT) |
+| `color.hsl_secondary` | all | baked + warned (the correction lives in a masked sub-branch, so a whole-frame filter instance appended by sendcmd would be wrong) |
+| `color.lut`, `color.creative`, `color.curves`, `color.vignette` | all | baked + warned |
+
+Generated LUTs travel out of `animatedEffectPlan` in `plan.luts` exactly as
+they do from `buildEffect`, so a baked-and-warned LUT effect still renders its
+static value correctly in the export graph.
 
 ## Edit ops
 

@@ -9,7 +9,7 @@
  * independently:
  *
  * color.basic — "Basic Correction", v1 subset:
- *   temperature  -100..100  (cool..warm; 0 = neutral 6500K)
+ *   temperature  -100..100  (cool..warm, Premiere sense; 0 = neutral 6500K)
  *   tint         -100..100  (green..magenta)
  *   exposure       -5..5    (stops)
  *   contrast     -100..100
@@ -34,9 +34,42 @@
  *
  * color.vignette — post-crop vignette:
  *   amount    0..100  (darkening strength; ffmpeg's vignette only darkens)
+ *
+ * color.hue_curves — the second half of Lumetri's Curves section: Hue vs Sat,
+ * Hue vs Hue and Hue vs Luma, each as six control points on the hue wheel
+ * (R/Y/G/C/B/M), interpolated with a periodic Catmull-Rom and baked into a
+ * generated 3D LUT. Params: sat{R,Y,G,C,B,M}, hue{...}, luma{...}, all
+ * -100..100. See docs/engineering/color.md for the honest deviations.
+ *
+ * color.hsl_secondary — Lumetri's HSL Secondary: key a hue/sat/luma range,
+ * optionally clean the matte up, and correct ONLY the keyed region. The key
+ * is a generated LUT (a colour → matte map), the correction is real filters
+ * on a split copy, and the two are recombined with alphamerge + overlay.
+ *
+ * key.ultra — Ultra Key. v1 (keyColor/tolerance/softness/spill) and the full
+ * Premiere v2 parameter model (Matte Generation / Matte Cleanup / Spill
+ * Suppression) live in the same effect type; a document carrying only v1
+ * params renders exactly as it always did.
+ *
+ * LUT-backed effects: `buildEffect` returns the .cube CONTENT alongside the
+ * filter steps and the renderer writes it into that render's scratch
+ * directory. `effectFilters` (steps only) stays for callers that cannot host
+ * a scratch dir; it points LUT-backed steps at a relative file name, so use
+ * buildEffect anywhere the graph is actually executed.
  */
 
+import { join } from 'node:path';
 import type { Effect } from '@sangam/formats';
+import {
+  HUE_NODES,
+  hslKeyMaskCube,
+  hueBandDesaturateCube,
+  hueCurvesAreNeutral,
+  hueCurvesCube,
+  type GeneratedLut,
+  type HslKeyParams,
+  type HueCurvesParams,
+} from './luts.js';
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
@@ -62,8 +95,14 @@ function colorBasicFilters(effect: Effect): string[] {
 
   const temperature = clamp(num(effect.params, 'temperature'), -100, 100);
   if (temperature !== 0) {
-    // 6500K neutral; ±100 sweeps ~3000K..10000K, matching the Lumetri slider feel.
-    const kelvin = Math.round(6500 + temperature * 35);
+    // 6500K neutral; ±100 sweeps ~10000K..3000K. The sign is deliberate and
+    // was WRONG before the §4.5 completion wave: ffmpeg's colortemperature
+    // renders the frame as if lit at that colour temperature, so a LOW kelvin
+    // looks warm. Premiere's Temperature slider goes warm to the RIGHT, so
+    // positive must map to a lower kelvin. (Old projects that were dialled in
+    // against the inverted slider will read mirrored — noted in
+    // docs/engineering/color.md.)
+    const kelvin = Math.round(6500 - temperature * 35);
     steps.push(`colortemperature=temperature=${kelvin}`);
   }
 
@@ -171,18 +210,194 @@ function vignetteFilters(effect: Effect): string[] {
   return [`vignette=angle=${angle.toFixed(6)}`];
 }
 
+/* ------------------------------------------------------------------------ */
+/* Hue curves (Doc 01 §4.5, the second half of the Curves section)           */
+/* ------------------------------------------------------------------------ */
+
+function hueCurveNodes(effect: Effect, prefix: string): number[] {
+  return HUE_NODES.map((node) => clamp(num(effect.params, `${prefix}${node}`), -100, 100));
+}
+
+export function hueCurvesParams(effect: Effect): HueCurvesParams {
+  return {
+    sat: hueCurveNodes(effect, 'sat'),
+    hue: hueCurveNodes(effect, 'hue'),
+    luma: hueCurveNodes(effect, 'luma'),
+  };
+}
+
+function hueCurvesBuild(effect: Effect, opts: EffectBuildOptions): EffectBuild {
+  const params = hueCurvesParams(effect);
+  if (hueCurvesAreNeutral(params)) return empty();
+  const fileName = `${effect.id}_huecurves.cube`;
+  return {
+    steps: [`lut3d=file='${filterPath(join(opts.lutDir, fileName))}':interp=tetrahedral`],
+    luts: [{ fileName, content: hueCurvesCube(params) }],
+  };
+}
+
+/* ------------------------------------------------------------------------ */
+/* HSL Secondary (Doc 01 §4.5)                                              */
+/* ------------------------------------------------------------------------ */
+
+export function hslKeyParams(effect: Effect): HslKeyParams {
+  const p: HslKeyParams = {
+    hue: ((numOr(effect.params, 'hue', 120) % 360) + 360) % 360,
+    hueRange: clamp(numOr(effect.params, 'hueRange', 30), 0, 180),
+    satMin: clamp(numOr(effect.params, 'satMin', 20), 0, 100),
+    satMax: clamp(numOr(effect.params, 'satMax', 100), 0, 100),
+    lumaMin: clamp(numOr(effect.params, 'lumaMin', 0), 0, 100),
+    lumaMax: clamp(numOr(effect.params, 'lumaMax', 100), 0, 100),
+    softness: clamp(numOr(effect.params, 'softness', 20), 0, 100),
+  };
+  if (effect.params['invert'] === true) p.invert = true;
+  return p;
+}
+
+/** The Refine group: denoise (median) then blur (gaussian) on the MATTE only. */
+function hslRefineSteps(effect: Effect): string[] {
+  const steps: string[] = [];
+  const denoise = clamp(num(effect.params, 'denoise'), 0, 100);
+  if (denoise > 0) {
+    // median radius is an integer kernel; 1..5 covers "kill single-pixel
+    // speckle" through "eat small holes" without an unusable cost.
+    steps.push(`median=radius=${Math.max(1, Math.round((denoise / 100) * 5))}`);
+  }
+  const blur = clamp(num(effect.params, 'blur'), 0, 100);
+  if (blur > 0) steps.push(`gblur=sigma=${((blur / 100) * 10).toFixed(3)}`);
+  return steps;
+}
+
+/** The Correction group applied to the keyed region only. */
+function hslCorrectionSteps(effect: Effect): string[] {
+  const steps: string[] = [];
+  const temperature = clamp(num(effect.params, 'temperature'), -100, 100);
+  if (temperature !== 0) steps.push(`colortemperature=temperature=${Math.round(6500 - temperature * 35)}`);
+  const tint = clamp(num(effect.params, 'tint'), -100, 100);
+  if (tint !== 0) steps.push(`colorbalance=gm=${((-tint / 100) * 0.3).toFixed(4)}`);
+  const contrast = clamp(num(effect.params, 'contrast'), -100, 100);
+  const saturation = clamp(num(effect.params, 'saturation'), -100, 100);
+  if (contrast !== 0 || saturation !== 0) {
+    const eq: string[] = [];
+    if (contrast !== 0) eq.push(`contrast=${(1 + contrast / 100).toFixed(4)}`);
+    if (saturation !== 0) eq.push(`saturation=${clamp(1 + saturation / 100, 0, 3).toFixed(4)}`);
+    steps.push(`eq=${eq.join(':')}`);
+  }
+  const sharpen = clamp(num(effect.params, 'sharpen'), 0, 100);
+  if (sharpen > 0) steps.push(`unsharp=5:5:${((sharpen / 100) * 1.5).toFixed(4)}`);
+  return steps;
+}
+
 /**
- * key.ultra — Ultra Key v1, the chroma-key subset of Premiere's parameter
- * model mapped onto ffmpeg's chromakey + despill (documented shader math per
- * Doc 02 §5.3; the full Matte Generation/Cleanup group lands with the GPU
- * compositor):
+ * color.hsl_secondary. The graph is a branch, not a straight chain:
+ *
+ *   split=3 ─┬─ base ─────────────────────────────────┐
+ *            ├─ copy ─ correction filters ─┐          │
+ *            └─ key ─ lut3d ─ gray ─ refine┴alphamerge┴overlay
+ *
+ * i.e. the correction is applied to a full copy and then composited back
+ * through the matte, which is exactly how a secondary works and keeps the
+ * correction filters real (unsharp needs neighbouring pixels; a pure LUT
+ * could never sharpen). The whole branch is emitted as ONE step string with
+ * embedded `;` chain separators — legal filtergraph syntax as long as the
+ * step is spliced into a chain that supplies the leading input label and
+ * takes the trailing output label, which is exactly how every caller joins
+ * effect steps.
+ *
+ * `showMask: true` outputs the matte itself (Premiere's "Show Mask") so a key
+ * can be dialled in by looking at it — including through get_frame, so Claude
+ * can tune a secondary the same way a colorist does.
+ */
+function hslSecondaryBuild(effect: Effect, opts: EffectBuildOptions): EffectBuild {
+  const fileName = `${effect.id}_hslkey.cube`;
+  const lut: GeneratedLut = { fileName, content: hslKeyMaskCube(hslKeyParams(effect)) };
+  const maskChain = [
+    `lut3d=file='${filterPath(join(opts.lutDir, fileName))}':interp=tetrahedral`,
+    'format=gray',
+    ...hslRefineSteps(effect),
+  ];
+
+  if (effect.params['showMask'] === true) {
+    return { steps: [...maskChain, 'format=yuv420p'], luts: [lut] };
+  }
+
+  const correction = hslCorrectionSteps(effect);
+  // Nothing to correct: the key would composite an identical copy over the
+  // base. Skip the whole branch rather than pay for a no-op.
+  if (correction.length === 0) return empty();
+
+  const L = `hs_${effect.id}_${opts.scope}`;
+  const step =
+    `split=3[${L}b][${L}c][${L}m];` +
+    `[${L}m]${maskChain.join(',')}[${L}mm];` +
+    `[${L}c]${correction.join(',')},format=yuv444p[${L}cc];` +
+    `[${L}cc][${L}mm]alphamerge[${L}ca];` +
+    `[${L}b][${L}ca]overlay=x=0:y=0`;
+  return { steps: [step], luts: [lut] };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Ultra Key (Doc 01 §4.6)                                                  */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Params that exist ONLY in the v2 (full Premiere) model. A document carrying
+ * none of them is a v1 document and takes the v1 code path unchanged, so
+ * every project graded before this wave renders identically.
+ */
+const ULTRA_KEY_V2_PARAMS = [
+  'transparency',
+  'highlight',
+  'shadow',
+  'pedestal',
+  'choke',
+  'soften',
+  'contrast',
+  'midPoint',
+  'desaturate',
+  'range',
+  'luma',
+  'output',
+] as const;
+
+export function isUltraKeyV2(effect: Effect): boolean {
+  return ULTRA_KEY_V2_PARAMS.some((p) => effect.params[p] !== undefined);
+}
+
+/** Green screens get green despill, blue screens blue — from the key hue. */
+function despillType(color0x: string): 'green' | 'blue' {
+  const rgb = Number.parseInt(color0x.slice(2), 16);
+  return ((rgb >> 8) & 0xff) >= (rgb & 0xff) ? 'green' : 'blue';
+}
+
+/** Hue angle (degrees) of the key colour — used by the Desaturate LUT. */
+function keyColorHue(color0x: string): number {
+  const rgb = Number.parseInt(color0x.slice(2), 16);
+  const r = ((rgb >> 16) & 0xff) / 255;
+  const g = ((rgb >> 8) & 0xff) / 255;
+  const b = (rgb & 0xff) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  if (d <= 1e-9) return 0;
+  let h: number;
+  if (max === r) h = ((g - b) / d) % 6;
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  h *= 60;
+  return h < 0 ? h + 360 : h;
+}
+
+/**
+ * key.ultra v1 — the original chroma-key subset. Kept byte-for-byte (apart
+ * from the chromakey instance name, which changes nothing about the picture
+ * and lets sendcmd address it during export):
  *   keyColor    "#RRGGBB"  (default green screen)
  *   tolerance     0..100 → chroma distance similarity 0.01..0.45
  *   softness      0..100 → matte edge blend 0..0.35
  *   spill         0..100 → despill mix (0 = off)
- * The keyed clip carries alpha; the compositor's overlay honors it.
  */
-function ultraKeyFilters(effect: Effect): string[] {
+function ultraKeyV1Filters(effect: Effect): string[] {
   const color = str(effect.params, 'keyColor', '#00FF00').replace('#', '0x');
   const tolerance = clamp(num(effect.params, 'tolerance') || 35, 0, 100);
   const softness = clamp(num(effect.params, 'softness') || 10, 0, 100);
@@ -190,40 +405,215 @@ function ultraKeyFilters(effect: Effect): string[] {
 
   const similarity = (0.01 + (tolerance / 100) * 0.44).toFixed(4);
   const blend = ((softness / 100) * 0.35).toFixed(4);
-  const steps = [`chromakey=color=${color}:similarity=${similarity}:blend=${blend}`];
+  const steps = [`${chromakeyName(effect)}=color=${color}:similarity=${similarity}:blend=${blend}`];
   if (spill > 0) {
-    // Type follows the key hue: green screens get green despill, else blue.
-    const green = Number.parseInt(color.slice(2), 16);
-    const type = ((green >> 8) & 0xff) >= (green & 0xff) ? 'green' : 'blue';
-    steps.push(`despill=type=${type}:mix=${(spill / 100).toFixed(4)}`);
+    steps.push(`despill=type=${despillType(color)}:mix=${(spill / 100).toFixed(4)}`);
   }
   return steps;
 }
 
-/** Filter steps for one effect; empty when the type is unknown or a no-op. */
-export function effectFilters(effect: Effect): string[] {
+/** sendcmd-addressable instance name for this effect's chromakey. */
+function chromakeyName(effect: Effect): string {
+  return `chromakey@${effect.id}_ck`;
+}
+
+/**
+ * key.ultra v2 — Premiere's full Ultra Key parameter model. Every group maps
+ * onto real filter steps in the panel's own order; the deviations are
+ * documented in docs/engineering/color.md, never approximated silently.
+ *
+ * Matte Generation
+ *   keyColor      eyedropper colour               → chromakey color
+ *   tolerance     0..100 (default 50)             → chromakey similarity
+ *   softness      0..100 (v1 name, default 10)    → chromakey blend
+ *   transparency  0..100 (50 = neutral)           → alpha gain in lut a=
+ *   highlight     0..100                          → geq: recover alpha in bright areas
+ *   shadow        0..100                          → geq: recover alpha in dark areas
+ *   pedestal      0..100                          → alpha black-clip in lut a=
+ * Matte Cleanup
+ *   choke        -100..100                        → erosion / dilation of the alpha plane
+ *   soften        0..100                          → gblur sigma on the alpha plane
+ *   contrast      0..100                          → alpha S-curve in lut a=
+ *   midPoint      0..100 (50 = neutral)           → pivot of that S-curve
+ * Spill Suppression
+ *   spill         0..100                          → despill mix
+ *   range         0..100                          → despill expand (+ Desaturate band width)
+ *   luma          0..100                          → despill brightness (luminance restore)
+ *   desaturate    0..100                          → hue-band saturation LUT on the key hue
+ * Output
+ *   output        'composite' (default) | 'alpha' → Premiere's Composite / Alpha matte views
+ */
+function ultraKeyV2Build(effect: Effect, opts: EffectBuildOptions): EffectBuild {
+  const color = str(effect.params, 'keyColor', '#00FF00').replace('#', '0x');
+  const tolerance = clamp(numOr(effect.params, 'tolerance', 50), 0, 100);
+  const softness = clamp(numOr(effect.params, 'softness', 10), 0, 100);
+  const transparency = clamp(numOr(effect.params, 'transparency', 50), 0, 100);
+  const highlight = clamp(num(effect.params, 'highlight'), 0, 100);
+  const shadow = clamp(num(effect.params, 'shadow'), 0, 100);
+  const pedestal = clamp(num(effect.params, 'pedestal'), 0, 100);
+  const choke = clamp(num(effect.params, 'choke'), -100, 100);
+  const soften = clamp(num(effect.params, 'soften'), 0, 100);
+  const matteContrast = clamp(num(effect.params, 'contrast'), 0, 100);
+  const midPoint = clamp(numOr(effect.params, 'midPoint', 50), 0, 100);
+  const spill = clamp(num(effect.params, 'spill'), 0, 100);
+  const range = clamp(num(effect.params, 'range'), 0, 100);
+  const luma = clamp(num(effect.params, 'luma'), 0, 100);
+  const desaturate = clamp(num(effect.params, 'desaturate'), 0, 100);
+
+  const steps: string[] = [
+    `${chromakeyName(effect)}=color=${color}:similarity=${(0.01 + (tolerance / 100) * 0.44).toFixed(4)}` +
+      `:blend=${((softness / 100) * 0.35).toFixed(4)}`,
+  ];
+
+  // Matte Generation + Matte Cleanup levels: pedestal (black clip), the
+  // contrast S-curve about the mid point, and the transparency gain are all
+  // 1-D functions of alpha, so they collapse into ONE `lut` pass (evaluated
+  // 256 times at init, not per pixel).
+  const pedestalFrac = (pedestal / 100) * 0.5;
+  const gain = (100 - transparency) / 50;
+  const needsLevels = pedestal > 0 || matteContrast > 0 || transparency !== 50;
+  if (needsLevels) {
+    let expr = 'val/255';
+    if (pedestalFrac > 0) {
+      expr = `clip((${expr}-${pedestalFrac.toFixed(4)})/${(1 - pedestalFrac).toFixed(4)},0,1)`;
+    }
+    if (matteContrast > 0) {
+      const mid = (midPoint / 100).toFixed(4);
+      const k = (1 + (matteContrast / 100) * 3).toFixed(4);
+      expr = `clip(${mid}+((${expr})-${mid})*${k},0,1)`;
+    }
+    if (gain !== 1) expr = `clip((${expr})*${gain.toFixed(4)},0,1)`;
+    steps.push(`lut=a='255*(${expr})'`);
+  }
+
+  // Highlight / Shadow are the only Ultra Key controls that need alpha AND
+  // luma of the same pixel, which no 1-D LUT can say — a geq on the alpha
+  // plane is the honest implementation (and only emitted when asked for).
+  if (highlight > 0 || shadow > 0) {
+    const hi = (highlight / 100).toFixed(4);
+    const sh = (shadow / 100).toFixed(4);
+    const a =
+      `clip(alpha(X,Y)+${hi}*(lum(X,Y)/255)*(255-alpha(X,Y))` +
+      `+${sh}*(1-lum(X,Y)/255)*(255-alpha(X,Y)),0,255)`;
+    steps.push('format=yuva444p', `geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='${a}'`);
+  }
+
+  // Choke: real morphology on the alpha plane (threshold 0 = leave a plane
+  // alone), so the matte edge actually moves rather than being re-levelled.
+  if (choke !== 0) {
+    const passes = Math.min(3, Math.max(1, Math.round((Math.abs(choke) / 100) * 3)));
+    const filter = choke > 0 ? 'erosion' : 'dilation';
+    for (let i = 0; i < passes; i++) {
+      steps.push(`${filter}=threshold0=0:threshold1=0:threshold2=0`);
+    }
+  }
+  if (soften > 0) {
+    steps.push(`gblur@${effect.id}_soften=sigma=${((soften / 100) * 8).toFixed(3)}:planes=8`);
+  }
+
+  if (spill > 0 || range > 0 || luma > 0) {
+    steps.push(
+      `despill=type=${despillType(color)}:mix=${(spill / 100).toFixed(4)}` +
+        `:expand=${(range / 100).toFixed(4)}:brightness=${((luma / 100) * 0.5).toFixed(4)}`,
+    );
+  }
+
+  const luts: GeneratedLut[] = [];
+  if (desaturate > 0) {
+    const fileName = `${effect.id}_despill.cube`;
+    // The Desaturate band widens with Range, like Premiere's pair does.
+    const bandDeg = 20 + (range / 100) * 60;
+    luts.push({
+      fileName,
+      content: hueBandDesaturateCube(keyColorHue(color), bandDeg, desaturate / 100),
+    });
+    steps.push(`lut3d=file='${filterPath(join(opts.lutDir, fileName))}':interp=tetrahedral`);
+  }
+
+  if (effect.params['output'] === 'alpha') {
+    // Premiere's "Alpha channel" view: look at the matte, not the composite.
+    // alphaextract cannot negotiate a format on its own here (it sits behind
+    // filters that emit several yuva flavours), so pin one first.
+    steps.push('format=yuva444p', 'alphaextract', 'format=yuv420p');
+  }
+  return { steps, luts };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Dispatch                                                                 */
+/* ------------------------------------------------------------------------ */
+
+/** Where generated LUTs land, and how branch labels stay unique in one graph. */
+export interface EffectBuildOptions {
+  /** Directory the renderer will write generated .cube files into. */
+  lutDir: string;
+  /**
+   * Unique-per-clip label scope. Effects that branch the graph mint filter
+   * labels; two clips carrying the same effect id in one filter_complex would
+   * otherwise collide. Callers pass the clip id.
+   */
+  scope: string;
+}
+
+/** Filter steps for one effect plus any .cube files they reference. */
+export interface EffectBuild {
+  steps: string[];
+  luts: GeneratedLut[];
+}
+
+/**
+ * A fresh empty build every call — never a shared constant. Callers (and
+ * animatedEffectPlan) push into the returned `steps`, so handing back the same
+ * arrays twice would let one effect's filters leak into another's.
+ */
+const empty = (): EffectBuild => ({ steps: [], luts: [] });
+
+const DEFAULT_BUILD_OPTIONS: EffectBuildOptions = { lutDir: '', scope: 'g' };
+
+/**
+ * Filter steps + generated LUTs for one effect; empty when the type is
+ * unknown or a no-op (forward compatibility — a document written by a newer
+ * Sangam still renders, minus the effects this build does not know).
+ */
+export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_BUILD_OPTIONS): EffectBuild {
   switch (effect.type) {
     case 'color.basic':
-      return colorBasicFilters(effect);
+      return { steps: colorBasicFilters(effect), luts: [] };
     case 'color.lut':
-      return lutFilters(effect);
+      return { steps: lutFilters(effect), luts: [] };
     case 'color.creative':
-      return creativeFilters(effect);
+      return { steps: creativeFilters(effect), luts: [] };
     case 'color.curves':
-      return curvesFilters(effect);
+      return { steps: curvesFilters(effect), luts: [] };
+    case 'color.hue_curves':
+      return hueCurvesBuild(effect, opts);
     case 'color.wheels':
-      return wheelsFilters(effect);
+      return { steps: wheelsFilters(effect), luts: [] };
+    case 'color.hsl_secondary':
+      return hslSecondaryBuild(effect, opts);
     case 'color.vignette':
-      return vignetteFilters(effect);
+      return { steps: vignetteFilters(effect), luts: [] };
     case 'key.ultra':
-      return ultraKeyFilters(effect);
+      return isUltraKeyV2(effect)
+        ? ultraKeyV2Build(effect, opts)
+        : { steps: ultraKeyV1Filters(effect), luts: [] };
     case 'transform':
-      return transformFilters(effect);
+      return { steps: transformFilters(effect), luts: [] };
     case 'text.basic':
-      return textFilters(effect);
+      return { steps: textFilters(effect), luts: [] };
     default:
-      return [];
+      return empty();
   }
+}
+
+/**
+ * Filter steps only. LUT-backed effects (color.hue_curves,
+ * color.hsl_secondary, key.ultra's Desaturate) reference a .cube that
+ * somebody has to write, so executing callers must use buildEffect and write
+ * `luts` into `lutDir` first.
+ */
+export function effectFilters(effect: Effect, opts?: EffectBuildOptions): string[] {
+  return buildEffect(effect, opts).steps;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -243,10 +633,24 @@ export function effectFilters(effect: Effect): string[] {
  * param value into the option value (the same math the static builders use).
  */
 interface AnimatableParam {
-  slot: 'eq' | 'cb';
-  filter: 'eq' | 'colorbalance';
+  slot: string;
+  filter: string;
   option: string;
   format: (v: number) => string;
+  /**
+   * Extra static options emitted alongside the driven one when this plan has
+   * to force-emit the slot's filter (e.g. gblur needs `planes=8` to touch the
+   * alpha plane only — sendcmd can set sigma, but not which planes).
+   */
+  fixed?: string[];
+  /**
+   * The effect's own builder ALREADY emits this filter under the
+   * `filter@<effectId>_<slot>` instance name, so the plan must not emit a
+   * second copy — it only registers the sendcmd target. Used where the filter
+   * has to stay at a specific place in the chain (key.ultra's chromakey must
+   * come first, not be appended after the spill suppression).
+   */
+  inline?: boolean;
 }
 
 const ANIMATABLE: Record<string, Record<string, AnimatableParam>> = {
@@ -266,6 +670,34 @@ const ANIMATABLE: Record<string, Record<string, AnimatableParam>> = {
       { slot: 'cb', filter: 'colorbalance', option: opt, format: (v: number) => (clamp(v, -100, 100) / 100).toFixed(4) },
     ]),
   ),
+  // Ultra Key: the chromakey instance is emitted in place by the effect's own
+  // builder (it MUST be the first step), so tolerance/softness are driven
+  // inline. Soften is a plain gblur on the alpha plane and can be appended.
+  // Everything else in the Ultra Key model (the matte lut/geq/morphology and
+  // the spill LUT) has no runtime-commandable option and is baked + reported.
+  'key.ultra': {
+    tolerance: {
+      slot: 'ck',
+      filter: 'chromakey',
+      option: 'similarity',
+      inline: true,
+      format: (v) => (0.01 + (clamp(v, 0, 100) / 100) * 0.44).toFixed(4),
+    },
+    softness: {
+      slot: 'ck',
+      filter: 'chromakey',
+      option: 'blend',
+      inline: true,
+      format: (v) => ((clamp(v, 0, 100) / 100) * 0.35).toFixed(4),
+    },
+    soften: {
+      slot: 'soften',
+      filter: 'gblur',
+      option: 'sigma',
+      fixed: ['planes=8'],
+      format: (v) => ((clamp(v, 0, 100) / 100) * 8).toFixed(3),
+    },
+  },
 };
 
 /**
@@ -293,6 +725,8 @@ export interface AnimatedCommandTarget {
 export interface AnimatedEffectPlan {
   /** Filter steps for this effect, with animated slots force-emitted and named. */
   filters: string[];
+  /** Generated .cube files these steps reference (write them before running). */
+  luts: GeneratedLut[];
   /** Params this plan drives over time via sendcmd. */
   commands: AnimatedCommandTarget[];
   /** Animated params that could NOT be driven and were baked instead. */
@@ -311,38 +745,54 @@ export function animatedEffectPlan(
   effect: Effect,
   animatedParams: readonly string[],
   valueAt0: (param: string) => number,
+  buildOptions: EffectBuildOptions = DEFAULT_BUILD_OPTIONS,
 ): AnimatedEffectPlan {
   const table = ANIMATABLE[effect.type];
   const external = EXTERNALLY_DRIVEN[effect.type] ?? [];
   const driven = animatedParams.filter((p) => table?.[p] !== undefined);
   const baked = animatedParams.filter((p) => table?.[p] === undefined && !external.includes(p));
-  if (driven.length === 0) return { filters: effectFilters(effect), commands: [], baked };
+  if (driven.length === 0) {
+    const built = buildEffect(effect, buildOptions);
+    return { filters: built.steps, luts: built.luts, commands: [], baked };
+  }
+
+  const commands: AnimatedCommandTarget[] = [];
+  const targetFor = (info: AnimatableParam): string => `${info.filter}@${effect.id}_${info.slot}`;
+
+  // Inline params: the effect's builder already emits the named instance in
+  // the right place, so nothing is zeroed and nothing is appended.
+  for (const param of driven) {
+    const info = table![param]!;
+    if (info.inline !== true) continue;
+    commands.push({ target: targetFor(info), option: info.option, param, format: info.format });
+  }
 
   // Static build for everything that is not animated, minus the slots we are
   // about to own (their params are re-emitted with the seed values below).
-  const ownedSlots = new Set(driven.map((p) => table![p]!.slot));
+  const ownedSlots = new Set(driven.filter((p) => table![p]!.inline !== true).map((p) => table![p]!.slot));
   const staticEffect: Effect = { ...effect, params: { ...effect.params } };
   for (const [param, info] of Object.entries(table!)) {
-    if (ownedSlots.has(info.slot)) staticEffect.params[param] = param === 'saturation' || param === 'contrast' ? 0 : 0;
+    if (info.inline !== true && ownedSlots.has(info.slot)) staticEffect.params[param] = 0;
   }
-  const filters = effectFilters(staticEffect);
+  const built = buildEffect(staticEffect, buildOptions);
+  const filters = built.steps;
 
-  const commands: AnimatedCommandTarget[] = [];
   for (const slot of ownedSlots) {
-    const slotParams = Object.entries(table!).filter(([, info]) => info.slot === slot);
+    const slotParams = Object.entries(table!).filter(([, info]) => info.slot === slot && info.inline !== true);
     const filterName = slotParams[0]![1].filter;
     const target = `${filterName}@${effect.id}_${slot}`;
     const opts = slotParams.map(([param, info]) => {
       const seed = animatedParams.includes(param) ? valueAt0(param) : num(effect.params, param);
       return `${info.option}=${info.format(seed)}`;
     });
-    filters.push(`${target}=${opts.join(':')}`);
+    const fixed = [...new Set(slotParams.flatMap(([, info]) => info.fixed ?? []))];
+    filters.push(`${target}=${[...opts, ...fixed].join(':')}`);
     for (const [param, info] of slotParams) {
       if (!driven.includes(param)) continue;
       commands.push({ target, option: info.option, param, format: info.format });
     }
   }
-  return { filters, commands, baked };
+  return { filters, luts: built.luts, commands, baked };
 }
 
 /**

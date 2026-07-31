@@ -26,4 +26,32 @@ export type {
   ScopeRequest,
 } from './render/types.js';
 export { FfmpegRenderer, buildEncodeArgs, roundedMaskSteps } from './render/ffmpeg.js';
-export { effectFilters, filterPath } from './render/effects.js';
+export { buildEffect, effectFilters, filterPath, isUltraKeyV2 } from './render/effects.js';
+export type { EffectBuild, EffectBuildOptions } from './render/effects.js';
+export {
+  buildCube,
+  hslKeyMask,
+  hslKeyMaskCube,
+  hueBandDesaturateCube,
+  hueCurvesCube,
+  rgbToHsl,
+  hslToRgb,
+  sampleHueWheel,
+  HUE_NODES,
+  LUT_SIZE,
+} from './render/luts.js';
+export type { GeneratedLut, HslKeyParams, HueCurvesParams } from './render/luts.js';
+export {
+  ColorMatchError,
+  matchClipColor,
+  matchColorParams,
+  sampleMediaStats,
+  statsFromRgb24,
+} from './render/color-match.js';
+export type {
+  ColorBasicParams,
+  ColorMatchResult,
+  ColorStats,
+  MatchClipColorRequest,
+  MatchClipColorResult,
+} from './render/color-match.js';

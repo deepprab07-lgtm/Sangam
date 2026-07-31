@@ -60,6 +60,16 @@ beforeAll(async () => {
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
     join(mediaDir, 'grey.mp4'),
   ]);
+  // Two flat, saturated halves — red on the left, green on the right. The
+  // §4.5 secondaries need a picture where one hue can be isolated and the
+  // other must stay untouched.
+  await ffmpeg([
+    '-f', 'lavfi', '-i', 'color=c=red:duration=10:size=320x360:rate=30',
+    '-f', 'lavfi', '-i', 'color=c=0x00C000:duration=10:size=320x360:rate=30',
+    '-filter_complex', '[0:v][1:v]hstack,format=yuv420p',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+    join(mediaDir, 'halves.mp4'),
+  ]);
   // A PNG still from one testsrc2 frame.
   await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-frames:v', '1', stillPng]);
 }, 120_000);
@@ -97,6 +107,10 @@ function makeDoc(opts: {
   };
   doc.media['m_red'] = {
     id: 'm_red', path: redMp4, kind: 'video', dur: rt(10, 1),
+    width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+  };
+  doc.media['m_halves'] = {
+    id: 'm_halves', path: join(mediaDir, 'halves.mp4'), kind: 'video', dur: rt(10, 1),
     width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
   };
   doc.media['m_still'] = {
@@ -394,6 +408,143 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(g).toBeLessThan(80);
     expect(b).toBeLessThan(80);
   }, 60_000);
+
+  it('applies color.hsl_secondary to the keyed hue only (green desaturates, red stays)', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_halves', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    doc.effects['fx_hsl'] = {
+      id: 'fx_hsl',
+      type: 'color.hsl_secondary',
+      // Key the green band and strip its saturation.
+      params: { hue: 120, hueRange: 40, satMin: 20, satMax: 100, lumaMin: 0, lumaMax: 100, softness: 10, saturation: -100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_hsl'];
+
+    const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 640 });
+    const raw = await pngToRaw(frame.png);
+    // Left half (red) is untouched by a green key.
+    const [rL, gL, bL] = px(raw, 640, 100, 180);
+    expect(rL).toBeGreaterThan(200);
+    expect(Math.max(gL, bL)).toBeLessThan(60);
+    // Right half (green) collapses to grey: the three channels converge.
+    const [rR, gR, bR] = px(raw, 640, 540, 180);
+    expect(Math.max(rR, gR, bR) - Math.min(rR, gR, bR)).toBeLessThan(20);
+
+    // Deterministic through the branch + generated LUT.
+    const again = await renderer.renderFrame(doc, { at: rt(1, 1), width: 640 });
+    expect(again.png.equals(frame.png)).toBe(true);
+  }, 60_000);
+
+  it('shows the HSL Secondary matte itself when showMask is set', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_halves', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    doc.effects['fx_hsl'] = {
+      id: 'fx_hsl',
+      type: 'color.hsl_secondary',
+      params: { hue: 120, hueRange: 40, satMin: 20, softness: 10, showMask: true },
+    };
+    doc.clips['c_1']!.fx = ['fx_hsl'];
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 640 })).png);
+    expect(px(raw, 640, 100, 180)[0]).toBeLessThan(30); // red: outside the key
+    expect(px(raw, 640, 540, 180)[0]).toBeGreaterThan(225); // green: inside it
+  }, 60_000);
+
+  it('rotates one hue with color.hue_curves and leaves the others alone', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_1', media: 'm_halves', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    // Hue vs Hue at the green node, +100 = +60 degrees → green becomes cyan.
+    doc.effects['fx_hc'] = { id: 'fx_hc', type: 'color.hue_curves', params: { hueG: 100 } };
+    doc.clips['c_1']!.fx = ['fx_hc'];
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 640 })).png);
+    const [rL, gL, bL] = px(raw, 640, 100, 180);
+    expect(rL).toBeGreaterThan(200);
+    expect(Math.max(gL, bL)).toBeLessThan(60);
+    const [rR, gR, bR] = px(raw, 640, 540, 180);
+    expect(rR).toBeLessThan(60);
+    expect(gR).toBeGreaterThan(90);
+    expect(bR).toBeGreaterThan(90);
+  }, 60_000);
+
+  it('keys with the full Ultra Key v2 model and can show the alpha matte', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_bg', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    doc.media['m_green'] = {
+      id: 'm_green',
+      path: doc.media['m_red']!.path.replace('red', 'green'),
+      kind: 'video',
+      dur: rt(5, 1),
+      hasAudio: false,
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    doc.clips['c_fg'] = {
+      id: 'c_fg', track: 't_v2', media: 'm_green', in: rt(0, 1), dur: rt(5, 1),
+      start: rt(0, 1), fx: ['fx_key'], speed: rt(1, 1), volume: 1,
+    };
+    // Every v2 group at once: matte generation, cleanup and spill suppression.
+    doc.effects['fx_key'] = {
+      id: 'fx_key',
+      type: 'key.ultra',
+      params: {
+        keyColor: '#00FF00', tolerance: 50, transparency: 50, pedestal: 10,
+        choke: 30, soften: 20, contrast: 40, midPoint: 50,
+        spill: 60, range: 40, luma: 20, desaturate: 80,
+      },
+    };
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    expect(r).toBeGreaterThan(180);
+    expect(Math.max(g, b)).toBeLessThan(80);
+
+    // Transparency at 100 makes the whole matte transparent — the background
+    // is all that is left, which proves the alpha lut is really driving alpha.
+    doc.effects['fx_key']!.params['transparency'] = 100;
+    const clear = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    expect(px(clear, 320, 160, 90)[0]).toBeGreaterThan(180);
+
+    // Alpha view: black where the key removed pixels, white where it kept them.
+    doc.effects['fx_key']!.params['transparency'] = 50;
+    doc.effects['fx_key']!.params['output'] = 'alpha';
+    const matte = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    expect(px(matte, 320, 160, 90)[0]).toBeLessThan(30);
+  }, 90_000);
+
+  it('leaves a v1 Ultra Key document rendering exactly as before', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [{ id: 'c_bg', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+    });
+    doc.media['m_green'] = {
+      id: 'm_green', path: doc.media['m_red']!.path.replace('red', 'green'),
+      kind: 'video', dur: rt(5, 1), hasAudio: false,
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    doc.clips['c_fg'] = {
+      id: 'c_fg', track: 't_v2', media: 'm_green', in: rt(0, 1), dur: rt(5, 1),
+      start: rt(0, 1), fx: ['fx_key'], speed: rt(1, 1), volume: 1,
+    };
+    doc.effects['fx_key'] = {
+      id: 'fx_key', type: 'key.ultra',
+      params: { keyColor: '#00FF00', tolerance: 40, softness: 10, spill: 50 },
+    };
+    const v1 = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    // Adding the v2 defaults must not change a single pixel.
+    Object.assign(doc.effects['fx_key']!.params, { transparency: 50, midPoint: 50, pedestal: 0, choke: 0, soften: 0, contrast: 0 });
+    const v2 = await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 });
+    expect(v2.png.equals(v1.png)).toBe(true);
+  }, 90_000);
 
   it('renders Lumetri-class scopes from the composed frame', async () => {
     const doc = makeDoc({
@@ -994,6 +1145,61 @@ describe('FfmpegRenderer.exportSequence', () => {
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
+  }, 120_000);
+
+  it('exports color.hsl_secondary through the encode (keyed hue only)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_halves', start: rt(0, 1), dur: rt(2, 1) }],
+    });
+    doc.effects['fx_hsl'] = {
+      id: 'fx_hsl',
+      type: 'color.hsl_secondary',
+      params: { hue: 120, hueRange: 40, satMin: 20, satMax: 100, lumaMin: 0, lumaMax: 100, softness: 10, saturation: -100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_hsl'];
+    const out = join(mediaDir, 'hsl-secondary.mp4');
+    const result = await renderer.exportSequence(doc, { outputPath: out, crf: 18 });
+    // Nothing baked, nothing warned: this is a static grade.
+    expect(result.warnings).toBeUndefined();
+    const raw = await pngToRaw(await extractFrame(out, 1));
+    const [rL, gL, bL] = px(raw, 320, 50, 90);
+    expect(rL).toBeGreaterThan(180);
+    expect(Math.max(gL, bL)).toBeLessThan(80);
+    const [rR, gR, bR] = px(raw, 320, 270, 90);
+    expect(Math.max(rR, gR, bR) - Math.min(rR, gR, bR)).toBeLessThan(25);
+  }, 120_000);
+
+  it('exports the full Ultra Key v2 model (green keyed, background shows through)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_bg', media: 'm_red', start: rt(0, 1), dur: rt(2, 1) }],
+    });
+    doc.media['m_green'] = {
+      id: 'm_green', path: doc.media['m_red']!.path.replace('red', 'green'),
+      kind: 'video', dur: rt(5, 1), hasAudio: false,
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    doc.clips['c_fg'] = {
+      id: 'c_fg', track: 't_v2', media: 'm_green', in: rt(0, 1), dur: rt(2, 1),
+      start: rt(0, 1), fx: ['fx_key'], speed: rt(1, 1), volume: 1,
+    };
+    doc.effects['fx_key'] = {
+      id: 'fx_key', type: 'key.ultra',
+      params: {
+        keyColor: '#00FF00', tolerance: 50, transparency: 50, pedestal: 10,
+        choke: 20, soften: 15, contrast: 30, midPoint: 50,
+        spill: 60, range: 40, luma: 20, desaturate: 80,
+      },
+    };
+    const out = join(mediaDir, 'ultrakey-v2.mp4');
+    await renderer.exportSequence(doc, { outputPath: out, crf: 18 });
+    const raw = await pngToRaw(await extractFrame(out, 1));
+    const [r, g, b] = px(raw, 320, 160, 90);
+    expect(r).toBeGreaterThan(170);
+    expect(Math.max(g, b)).toBeLessThan(90);
   }, 120_000);
 
   it('animates a param through export via sendcmd (grey at the head, red at the tail)', async () => {

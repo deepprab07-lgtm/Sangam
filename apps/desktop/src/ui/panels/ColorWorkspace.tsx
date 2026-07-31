@@ -7,8 +7,8 @@
  *   CENTER  preview monitor (get_frame, includeCaptions:false) + a
  *           Waveform / Vectorscope / Histogram scope row (get_scope)
  *   RIGHT   Lumetri-ordered collapsible sections: Input LUT · Basic
- *           Correction · Creative · Curves · Color Wheels · Vignette ·
- *           Ultra Key
+ *           Correction · Color Match · Creative · Curves · Hue Curves ·
+ *           Color Wheels · HSL Secondary · Vignette · Ultra Key
  *
  * Persistence: the command surface has no get_clip / effect reader, so the
  * current params come from parsing project.sangam via read_preview_file (see
@@ -38,10 +38,13 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Contrast,
   Droplet,
   FileUp,
   Film,
   Palette,
+  Pipette,
+  Rainbow,
   Sparkles,
   Spline,
   Wand2,
@@ -55,12 +58,17 @@ import {
   DEFAULT_BASIC,
   DEFAULT_CREATIVE,
   DEFAULT_CURVES,
+  DEFAULT_HSL_SECONDARY,
+  DEFAULT_HUE_CURVES,
   DEFAULT_KEY,
   DEFAULT_VIGNETTE,
   DEFAULT_WHEELS,
+  KEY_PRESETS,
   type BasicParams,
   type CreativeParams,
   type CurvesParams,
+  type HslSecondaryParams,
+  type HueCurvesParams,
   type KeyParams,
   type VignetteParams,
   type WheelsParams,
@@ -125,10 +133,85 @@ const WHEEL_GROUPS: Array<{ title: string; keys: Array<{ key: keyof WheelsParams
   },
 ];
 
-const KEY_SLIDERS: Array<{ key: 'tolerance' | 'softness' | 'spill'; label: string }> = [
-  { key: 'tolerance', label: 'Tolerance' },
-  { key: 'softness', label: 'Softness' },
-  { key: 'spill', label: 'Spill' },
+/**
+ * The six hue-wheel nodes every hue curve is built from — the primaries and
+ * secondaries, in wheel order. Mirrors HUE_NODES in engine/src/render/luts.ts.
+ */
+const HUE_NODE_LABELS: Array<{ suffix: string; label: string }> = [
+  { suffix: 'R', label: 'Red' },
+  { suffix: 'Y', label: 'Yellow' },
+  { suffix: 'G', label: 'Green' },
+  { suffix: 'C', label: 'Cyan' },
+  { suffix: 'B', label: 'Blue' },
+  { suffix: 'M', label: 'Magenta' },
+];
+
+const HUE_CURVE_GROUPS: Array<{ prefix: 'sat' | 'hue' | 'luma'; title: string; hint: string }> = [
+  { prefix: 'sat', title: 'Hue vs Sat', hint: '−100 fully desaturates that hue, +100 doubles it.' },
+  { prefix: 'hue', title: 'Hue vs Hue', hint: '±100 rotates that hue by ±60°.' },
+  { prefix: 'luma', title: 'Hue vs Luma', hint: '±100 scales that hue’s lightness by ±50%.' },
+];
+
+const HSL_KEY_SLIDERS: Array<{ key: keyof HslSecondaryParams; label: string; min: number; max: number }> = [
+  { key: 'hue', label: 'Hue centre', min: 0, max: 360 },
+  { key: 'hueRange', label: 'Hue range', min: 0, max: 180 },
+  { key: 'satMin', label: 'Sat min', min: 0, max: 100 },
+  { key: 'satMax', label: 'Sat max', min: 0, max: 100 },
+  { key: 'lumaMin', label: 'Luma min', min: 0, max: 100 },
+  { key: 'lumaMax', label: 'Luma max', min: 0, max: 100 },
+  { key: 'softness', label: 'Softness', min: 0, max: 100 },
+];
+
+const HSL_REFINE_SLIDERS: Array<{ key: keyof HslSecondaryParams; label: string }> = [
+  { key: 'denoise', label: 'Denoise' },
+  { key: 'blur', label: 'Blur' },
+];
+
+const HSL_CORRECTION_SLIDERS: Array<{ key: keyof HslSecondaryParams; label: string; min: number; max: number }> = [
+  { key: 'temperature', label: 'Temperature', min: -100, max: 100 },
+  { key: 'tint', label: 'Tint', min: -100, max: 100 },
+  { key: 'contrast', label: 'Contrast', min: -100, max: 100 },
+  { key: 'saturation', label: 'Saturation', min: -100, max: 100 },
+  { key: 'sharpen', label: 'Sharpen', min: 0, max: 100 },
+];
+
+/** Ultra Key, Premiere's three groups in Premiere's order. */
+const KEY_GROUPS: Array<{
+  title: string;
+  keys: Array<{ key: keyof KeyParams; label: string; min: number; max: number }>;
+}> = [
+  {
+    title: 'Matte Generation',
+    keys: [
+      { key: 'transparency', label: 'Transparency', min: 0, max: 100 },
+      { key: 'highlight', label: 'Highlight', min: 0, max: 100 },
+      { key: 'shadow', label: 'Shadow', min: 0, max: 100 },
+      { key: 'tolerance', label: 'Tolerance', min: 0, max: 100 },
+      { key: 'pedestal', label: 'Pedestal', min: 0, max: 100 },
+    ],
+  },
+  {
+    title: 'Matte Cleanup',
+    keys: [
+      { key: 'choke', label: 'Choke', min: -100, max: 100 },
+      { key: 'soften', label: 'Soften', min: 0, max: 100 },
+      { key: 'contrast', label: 'Contrast', min: 0, max: 100 },
+      { key: 'midPoint', label: 'Mid Point', min: 0, max: 100 },
+    ],
+  },
+  {
+    title: 'Spill Suppression',
+    keys: [
+      { key: 'desaturate', label: 'Desaturate', min: 0, max: 100 },
+      { key: 'range', label: 'Range', min: 0, max: 100 },
+      { key: 'spill', label: 'Spill', min: 0, max: 100 },
+      { key: 'luma', label: 'Luma', min: 0, max: 100 },
+    ],
+  },
+  {
+    title: 'Edge Blend',
+    keys: [{ key: 'softness', label: 'Softness', min: 0, max: 100 }],
+  },
 ];
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
@@ -352,7 +435,7 @@ function Section({
  * committed params, not object identity, so it never fights an in-progress
  * drag.
  */
-function useDraft<T extends Record<string, number | string>>(
+function useDraft<T extends Record<string, number | string | boolean>>(
   committed: T,
   defaults: T,
   clipId: string | null,
@@ -409,7 +492,17 @@ export function ColorWorkspace() {
     effectiveClipId,
   );
   const [curvesDraft, setCurvesDraft] = useDraft<CurvesParams>(fx.curves.params, DEFAULT_CURVES, effectiveClipId);
+  const [hueCurvesDraft, setHueCurvesDraft] = useDraft<HueCurvesParams>(
+    fx.hueCurves.params,
+    DEFAULT_HUE_CURVES,
+    effectiveClipId,
+  );
   const [wheelsDraft, setWheelsDraft] = useDraft<WheelsParams>(fx.wheels.params, DEFAULT_WHEELS, effectiveClipId);
+  const [hslDraft, setHslDraft] = useDraft<HslSecondaryParams>(
+    fx.hslSecondary.params,
+    DEFAULT_HSL_SECONDARY,
+    effectiveClipId,
+  );
   const [vignetteDraft, setVignetteDraft] = useDraft<VignetteParams>(
     fx.vignette.params,
     DEFAULT_VIGNETTE,
@@ -491,6 +584,41 @@ export function ColorWorkspace() {
       void fx.key.commit(keyDraft);
     } else {
       setKeyDraft((prev) => ({ ...prev, keyColor: fx.key.params.keyColor }));
+    }
+  };
+
+  /* ---------------- Color match ---------------- */
+
+  const [matchRef, setMatchRef] = useState<string>('');
+  const [matchBusy, setMatchBusy] = useState(false);
+  const [matchError, setMatchError] = useState<string | null>(null);
+  const [matchExplain, setMatchExplain] = useState<string[] | null>(null);
+
+  // Any other video clip can be the reference shot.
+  const referenceChoices = useMemo(
+    () => videoClips.filter((c) => c.id !== effectiveClipId),
+    [videoClips, effectiveClipId],
+  );
+
+  /**
+   * Ask the engine for the Basic Correction that moves this clip towards the
+   * reference, then apply it as a NORMAL color.basic effect — the match is a
+   * starting point the user keeps editing, never a baked result.
+   */
+  const runMatch = async (): Promise<void> => {
+    if (effectiveClipId === null || matchRef === '') return;
+    setMatchBusy(true);
+    setMatchError(null);
+    try {
+      const res = await invoke('match_color', { clipId: effectiveClipId, referenceClipId: matchRef });
+      setMatchExplain(res.explain);
+      setBasicDraft(res.params);
+      await fx.basic.commit(res.params);
+    } catch (err) {
+      setMatchError(describeError(err));
+      setMatchExplain(null);
+    } finally {
+      setMatchBusy(false);
     }
   };
 
@@ -625,6 +753,7 @@ export function ColorWorkspace() {
                   <span className="color-lut-name">{baseName(fx.lut.params.path)}</span>
                   <button
                     className="ghost color-lut-remove"
+                    aria-label="Remove LUT"
                     disabled={fxLoading}
                     onClick={() => void fx.lut.remove()}
                   >
@@ -667,6 +796,48 @@ export function ColorWorkspace() {
                 />
               ))}
               <p className="muted color-hint">Double-click a slider to reset it to 0.</p>
+            </Section>
+
+            <Section icon={<Pipette size={13} />} title="Color Match">
+              <p className="muted color-hint">
+                Measures a reference shot and this clip, then writes the Basic Correction that closes
+                the gap — as ordinary sliders you can keep editing.
+              </p>
+              <select
+                aria-label="Reference clip"
+                value={matchRef}
+                disabled={matchBusy || fxLoading || referenceChoices.length === 0}
+                onChange={(e) => setMatchRef(e.target.value)}
+              >
+                <option value="">
+                  {referenceChoices.length > 0 ? 'Pick a reference clip…' : 'No other clip to match against'}
+                </option>
+                {referenceChoices.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {baseName(mediaById.get(c.media)?.path ?? c.media)} · {formatClock(c.startSeconds)}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="ghost color-reset-all"
+                disabled={matchBusy || fxLoading || matchRef === ''}
+                onClick={() => void runMatch()}
+              >
+                {matchBusy ? 'Matching…' : 'Match to reference'}
+              </button>
+              {matchExplain && (
+                <ul className="muted color-hint">
+                  {matchExplain.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              )}
+              {matchError && (
+                <div className="color-error-row">
+                  <Droplet size={13} />
+                  <span>{matchError}</span>
+                </div>
+              )}
             </Section>
 
             <Section
@@ -743,6 +914,51 @@ export function ColorWorkspace() {
             </Section>
 
             <Section
+              icon={<Rainbow size={13} />}
+              title="Hue Curves"
+              headerExtra={
+                <button
+                  className="ghost color-reset-all"
+                  disabled={fxLoading || !fx.hueCurves.hasEffect}
+                  onClick={() => {
+                    setHueCurvesDraft(DEFAULT_HUE_CURVES);
+                    void fx.hueCurves.commit(DEFAULT_HUE_CURVES);
+                  }}
+                >
+                  Reset
+                </button>
+              }
+            >
+              {HUE_CURVE_GROUPS.map((group) => (
+                <div key={group.prefix} className="color-wheel-block">
+                  <span className="color-param-label">{group.title}</span>
+                  <p className="muted color-hint">{group.hint}</p>
+                  {HUE_NODE_LABELS.map((node) => {
+                    const key = `${group.prefix}${node.suffix}` as keyof HueCurvesParams;
+                    return (
+                      <ParamSlider
+                        key={key}
+                        label={`${group.title} ${node.label}`}
+                        min={-100}
+                        max={100}
+                        step={1}
+                        value={hueCurvesDraft[key]}
+                        disabled={fxLoading}
+                        onChange={(v) => setHueCurvesDraft((prev) => ({ ...prev, [key]: v }))}
+                        onCommit={() => void fx.hueCurves.commit(hueCurvesDraft)}
+                        onReset={() => {
+                          const merged: HueCurvesParams = { ...hueCurvesDraft, [key]: 0 };
+                          setHueCurvesDraft(merged);
+                          void fx.hueCurves.commit(merged);
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              ))}
+            </Section>
+
+            <Section
               icon={<CircleDot size={13} />}
               title="Color Wheels"
               headerExtra={
@@ -783,6 +999,88 @@ export function ColorWorkspace() {
                   </div>
                 </div>
               ))}
+            </Section>
+
+            <Section
+              icon={<Contrast size={13} />}
+              title="HSL Secondary"
+              headerExtra={
+                <button
+                  className="ghost color-reset-all"
+                  aria-label="Remove HSL Secondary"
+                  disabled={fxLoading || !fx.hslSecondary.hasEffect}
+                  onClick={() => void fx.hslSecondary.remove()}
+                >
+                  Remove
+                </button>
+              }
+            >
+              <p className="muted color-hint">
+                Keys a hue/saturation/lightness range, then corrects only that region. Show Mask
+                renders the matte itself so you can dial the key in by looking at it.
+              </p>
+              <label className="color-key-enable">
+                <input
+                  type="checkbox"
+                  aria-label="Show Mask"
+                  checked={hslDraft.showMask}
+                  disabled={fxLoading}
+                  onChange={(e) => {
+                    const merged: HslSecondaryParams = { ...hslDraft, showMask: e.target.checked };
+                    setHslDraft(merged);
+                    void fx.hslSecondary.commit(merged);
+                  }}
+                />
+                Show Mask
+              </label>
+              <div className="color-wheel-block">
+                <span className="color-param-label">Key</span>
+                {HSL_KEY_SLIDERS.map((s) => (
+                  <ParamSlider
+                    key={s.key}
+                    label={s.label}
+                    min={s.min}
+                    max={s.max}
+                    step={1}
+                    value={hslDraft[s.key] as number}
+                    disabled={fxLoading}
+                    onChange={(v) => setHslDraft((prev) => ({ ...prev, [s.key]: v }))}
+                    onCommit={() => void fx.hslSecondary.commit(hslDraft)}
+                  />
+                ))}
+              </div>
+              <div className="color-wheel-block">
+                <span className="color-param-label">Refine</span>
+                {HSL_REFINE_SLIDERS.map((s) => (
+                  <ParamSlider
+                    key={s.key}
+                    label={s.label}
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={hslDraft[s.key] as number}
+                    disabled={fxLoading}
+                    onChange={(v) => setHslDraft((prev) => ({ ...prev, [s.key]: v }))}
+                    onCommit={() => void fx.hslSecondary.commit(hslDraft)}
+                  />
+                ))}
+              </div>
+              <div className="color-wheel-block">
+                <span className="color-param-label">Correction</span>
+                {HSL_CORRECTION_SLIDERS.map((s) => (
+                  <ParamSlider
+                    key={s.key}
+                    label={`Secondary ${s.label}`}
+                    min={s.min}
+                    max={s.max}
+                    step={1}
+                    value={hslDraft[s.key] as number}
+                    disabled={fxLoading}
+                    onChange={(v) => setHslDraft((prev) => ({ ...prev, [s.key]: v }))}
+                    onCommit={() => void fx.hslSecondary.commit(hslDraft)}
+                  />
+                ))}
+              </div>
             </Section>
 
             <Section
@@ -842,6 +1140,7 @@ export function ColorWorkspace() {
                   <p className="muted color-hint">Ultra Key applied — Remove takes it off this clip.</p>
                   <button
                     className="ghost color-lut-remove"
+                    aria-label="Remove Ultra Key"
                     disabled={fxLoading}
                     onClick={() => void fx.key.remove()}
                   >
@@ -866,18 +1165,54 @@ export function ColorWorkspace() {
                   />
                 </span>
               </label>
-              {KEY_SLIDERS.map((s) => (
-                <ParamSlider
-                  key={s.key}
-                  label={s.label}
-                  min={0}
-                  max={100}
-                  step={1}
-                  value={keyDraft[s.key]}
+              <div className="color-key-presets">
+                <span className="color-param-label">Preset</span>
+                {Object.keys(KEY_PRESETS).map((name) => (
+                  <button
+                    key={name}
+                    className="ghost color-reset-all"
+                    disabled={!fx.key.hasEffect || fxLoading}
+                    onClick={() => {
+                      const merged: KeyParams = { ...keyDraft, ...KEY_PRESETS[name] };
+                      setKeyDraft(merged);
+                      void fx.key.commit(merged);
+                    }}
+                  >
+                    {name}
+                  </button>
+                ))}
+              </div>
+              <label className="color-key-enable">
+                <input
+                  type="checkbox"
+                  aria-label="Alpha matte view"
+                  checked={keyDraft.output === 'alpha'}
                   disabled={!fx.key.hasEffect || fxLoading}
-                  onChange={(v) => setKeyDraft((prev) => ({ ...prev, [s.key]: v }))}
-                  onCommit={() => void fx.key.commit(keyDraft)}
+                  onChange={(e) => {
+                    const merged: KeyParams = { ...keyDraft, output: e.target.checked ? 'alpha' : 'composite' };
+                    setKeyDraft(merged);
+                    void fx.key.commit(merged);
+                  }}
                 />
+                Alpha matte view
+              </label>
+              {KEY_GROUPS.map((group) => (
+                <div key={group.title} className="color-wheel-block">
+                  <span className="color-param-label">{group.title}</span>
+                  {group.keys.map((s) => (
+                    <ParamSlider
+                      key={s.key}
+                      label={`${group.title} ${s.label}`}
+                      min={s.min}
+                      max={s.max}
+                      step={1}
+                      value={keyDraft[s.key] as number}
+                      disabled={!fx.key.hasEffect || fxLoading}
+                      onChange={(v) => setKeyDraft((prev) => ({ ...prev, [s.key]: v }))}
+                      onCommit={() => void fx.key.commit(keyDraft)}
+                    />
+                  ))}
+                </div>
               ))}
             </Section>
           </>

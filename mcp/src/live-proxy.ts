@@ -232,6 +232,25 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
   );
 
   server.registerTool(
+    'match_color',
+    {
+      description:
+        'Lumetri colour match: measure a reference picture and a target clip and return the Basic ' +
+        'Correction that moves the target towards the reference — {params, explain[]}. It does NOT ' +
+        'change the timeline: apply the params with apply_edits add_effect type "color.basic" so the ' +
+        'grade stays a normal, editable effect the user can nudge afterwards.',
+      inputSchema: {
+        clipId: z.string().describe('Clip to correct.'),
+        referenceClipId: z.string().optional().describe('Reference clip on the timeline.'),
+        referencePath: z.string().optional().describe('Reference image/video file (instead of a clip).'),
+        atSeconds: z.number().optional(),
+        referenceAtSeconds: z.number().optional(),
+      },
+    },
+    (args) => call('match_color', args),
+  );
+
+  server.registerTool(
     'render_preview',
     {
       description: 'Render a small mp4 preview of a time range into exports/.',

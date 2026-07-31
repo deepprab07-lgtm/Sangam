@@ -257,6 +257,28 @@ export function createAgentTools(): AgentTool[] {
       }),
     },
     {
+      name: 'match_color',
+      description:
+        'Lumetri colour match: measure a reference shot and a target clip and get back the Basic ' +
+        'Correction that closes the gap — {params, explain[]}. It does NOT change the timeline; apply ' +
+        'the params with apply_edits add_effect type "color.basic" so the grade stays editable, then ' +
+        'LOOK at the result with get_frame.',
+      inputSchema: objectSchema(
+        {
+          clipId: { type: 'string', description: 'Clip to correct.' },
+          referenceClipId: { type: 'string', description: 'Reference clip on the timeline.' },
+          referencePath: { type: 'string', description: 'Reference image/video file (instead of a clip).' },
+          atSeconds: { type: 'number', description: 'Timeline seconds to sample the target (default midpoint).' },
+          referenceAtSeconds: { type: 'number', description: 'Timeline seconds to sample the reference.' },
+        },
+        ['clipId'],
+      ),
+      mutating: false,
+      summarize: (input) =>
+        `match ${String(input['clipId'])} to ${String(input['referenceClipId'] ?? input['referencePath'] ?? 'a reference')}`,
+      run: guardedRun(async (input) => textResult(await invoke('match_color', args<'match_color'>(input)))),
+    },
+    {
       name: 'transcribe',
       description:
         'Word-level transcription of a media item (Hinglish-first: Hindi speech romanized, English ' +

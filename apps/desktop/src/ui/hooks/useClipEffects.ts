@@ -2,8 +2,9 @@
  * Reads and writes the per-clip effects managed by the Color and Motion
  * workspaces — one effect per managed type (a Lumetri-style section each):
  *
- *   color.basic · color.lut · color.creative · color.curves · color.wheels ·
- *   color.vignette · key.ultra · transform (Motion's animation target)
+ *   color.basic · color.lut · color.creative · color.curves ·
+ *   color.hue_curves · color.wheels · color.hsl_secondary · color.vignette ·
+ *   key.ultra · transform (Motion's animation target)
  *
  * Reading: the summary only carries fxCount (Doc 02 §6.1 — never dump the
  * whole document to a token-cheap surface), so the actual effect params are
@@ -74,11 +75,68 @@ export type VignetteParams = {
   amount: number;
 };
 
+/**
+ * The Lumetri Curves section's second half: Hue vs Sat, Hue vs Hue and Hue vs
+ * Luma, each as six control points on the hue wheel (Red 0°, Yellow 60°,
+ * Green 120°, Cyan 180°, Blue 240°, Magenta 300°) interpolated periodically.
+ */
+export type HueCurvesParams = {
+  satR: number; satY: number; satG: number; satC: number; satB: number; satM: number;
+  hueR: number; hueY: number; hueG: number; hueC: number; hueB: number; hueM: number;
+  lumaR: number; lumaY: number; lumaG: number; lumaC: number; lumaB: number; lumaM: number;
+};
+
+/**
+ * HSL Secondary: Key (hue band + saturation/lightness windows + softness),
+ * Refine (denoise/blur on the matte), Correction (applied to the keyed region
+ * only). `showMask` renders the matte itself, Premiere's Show Mask.
+ */
+export type HslSecondaryParams = {
+  hue: number;
+  hueRange: number;
+  satMin: number;
+  satMax: number;
+  lumaMin: number;
+  lumaMax: number;
+  softness: number;
+  denoise: number;
+  blur: number;
+  temperature: number;
+  tint: number;
+  contrast: number;
+  saturation: number;
+  sharpen: number;
+  /** Premiere's Show Mask: render the matte instead of the composite. */
+  showMask: boolean;
+};
+
+/**
+ * Ultra Key. The v1 fields (keyColor/tolerance/softness/spill) still drive the
+ * v1 render path on documents that carry only those; the moment any v2 field
+ * is present the engine switches to the full Premiere parameter model, which
+ * is why this panel writes the whole set at once.
+ */
 export type KeyParams = {
   keyColor: string;
+  // Matte Generation
+  transparency: number;
+  highlight: number;
+  shadow: number;
   tolerance: number;
-  softness: number;
+  pedestal: number;
+  // Matte Cleanup
+  choke: number;
+  soften: number;
+  contrast: number;
+  midPoint: number;
+  // Spill Suppression
+  desaturate: number;
+  range: number;
   spill: number;
+  luma: number;
+  // v1 compatibility (chromakey edge blend) + output view
+  softness: number;
+  output: string;
 };
 
 /**
@@ -129,11 +187,58 @@ export const DEFAULT_WHEELS: WheelsParams = {
 
 export const DEFAULT_VIGNETTE: VignetteParams = { amount: 0 };
 
+export const DEFAULT_HUE_CURVES: HueCurvesParams = {
+  satR: 0, satY: 0, satG: 0, satC: 0, satB: 0, satM: 0,
+  hueR: 0, hueY: 0, hueG: 0, hueC: 0, hueB: 0, hueM: 0,
+  lumaR: 0, lumaY: 0, lumaG: 0, lumaC: 0, lumaB: 0, lumaM: 0,
+};
+
+export const DEFAULT_HSL_SECONDARY: HslSecondaryParams = {
+  hue: 120,
+  hueRange: 30,
+  satMin: 20,
+  satMax: 100,
+  lumaMin: 0,
+  lumaMax: 100,
+  softness: 20,
+  denoise: 0,
+  blur: 0,
+  temperature: 0,
+  tint: 0,
+  contrast: 0,
+  saturation: 0,
+  sharpen: 0,
+  showMask: false,
+};
+
+/** Premiere's Ultra Key defaults (Transparency 50, Tolerance 50, Mid Point 50). */
 export const DEFAULT_KEY: KeyParams = {
   keyColor: '#00ff00',
-  tolerance: 35,
-  softness: 10,
+  transparency: 50,
+  highlight: 0,
+  shadow: 0,
+  tolerance: 50,
+  pedestal: 0,
+  choke: 0,
+  soften: 0,
+  contrast: 0,
+  midPoint: 50,
+  desaturate: 0,
+  range: 0,
   spill: 0,
+  luma: 0,
+  softness: 10,
+  output: 'composite',
+};
+
+/**
+ * Ultra Key presets, Premiere's three. They set the matte-generation and
+ * cleanup groups; the key colour is whatever the clip already has.
+ */
+export const KEY_PRESETS: Record<string, Partial<KeyParams>> = {
+  Default: { transparency: 50, highlight: 0, shadow: 0, tolerance: 50, pedestal: 0, choke: 0, soften: 0, contrast: 0, midPoint: 50 },
+  Relaxed: { transparency: 40, highlight: 10, shadow: 5, tolerance: 65, pedestal: 5, choke: 0, soften: 25, contrast: 10, midPoint: 50 },
+  Aggressive: { transparency: 60, highlight: 0, shadow: 0, tolerance: 35, pedestal: 25, choke: 35, soften: 10, contrast: 60, midPoint: 55 },
 };
 
 export const DEFAULT_TRANSFORM: TransformParams = {
@@ -148,7 +253,18 @@ export const DEFAULT_TRANSFORM: TransformParams = {
 /* Managed-slot config table                                           */
 /* ------------------------------------------------------------------ */
 
-const SLOT_NAMES = ['basic', 'lut', 'creative', 'curves', 'wheels', 'vignette', 'key', 'transform'] as const;
+const SLOT_NAMES = [
+  'basic',
+  'lut',
+  'creative',
+  'curves',
+  'hueCurves',
+  'wheels',
+  'hslSecondary',
+  'vignette',
+  'key',
+  'transform',
+] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
 const SLOTS: Record<SlotName, { type: string; commitLabel: string; removeLabel: string }> = {
@@ -164,7 +280,17 @@ const SLOTS: Record<SlotName, { type: string; commitLabel: string; removeLabel: 
     removeLabel: 'remove creative color',
   },
   curves: { type: 'color.curves', commitLabel: 'adjust luma curve', removeLabel: 'remove luma curve' },
+  hueCurves: {
+    type: 'color.hue_curves',
+    commitLabel: 'adjust hue curves',
+    removeLabel: 'remove hue curves',
+  },
   wheels: { type: 'color.wheels', commitLabel: 'adjust color wheels', removeLabel: 'remove color wheels' },
+  hslSecondary: {
+    type: 'color.hsl_secondary',
+    commitLabel: 'adjust HSL secondary',
+    removeLabel: 'remove HSL secondary',
+  },
   vignette: { type: 'color.vignette', commitLabel: 'adjust vignette', removeLabel: 'remove vignette' },
   key: { type: 'key.ultra', commitLabel: 'adjust Ultra Key', removeLabel: 'remove Ultra Key' },
   transform: { type: 'transform', commitLabel: 'adjust transform', removeLabel: 'remove transform' },
@@ -190,35 +316,35 @@ function str(params: EffectParams, key: string, fallback: string): string {
   return typeof v === 'string' && v.length > 0 ? v : fallback;
 }
 
+function bool(params: EffectParams, key: string, fallback: boolean): boolean {
+  const v = params[key];
+  return typeof v === 'boolean' ? v : fallback;
+}
+
 /** Typed read: every field in `defaults` pulled from the effect (or default). */
-function readParams<T extends Record<string, number | string>>(
+function readParams<T extends Record<string, number | string | boolean>>(
   effect: DocEffect | null,
   defaults: T,
 ): T {
   if (!effect) return defaults;
-  const out: Record<string, number | string> = {};
+  const out: Record<string, number | string | boolean> = {};
   for (const [key, fallback] of Object.entries(defaults)) {
     out[key] =
-      typeof fallback === 'number' ? num(effect.params, key, fallback) : str(effect.params, key, fallback);
+      typeof fallback === 'number'
+        ? num(effect.params, key, fallback)
+        : typeof fallback === 'boolean'
+          ? bool(effect.params, key, fallback)
+          : str(effect.params, key, fallback);
   }
   return out as T;
 }
 
 function emptyIds(): Record<SlotName, string | null> {
-  return {
-    basic: null,
-    lut: null,
-    creative: null,
-    curves: null,
-    wheels: null,
-    vignette: null,
-    key: null,
-    transform: null,
-  };
+  return Object.fromEntries(SLOT_NAMES.map((name) => [name, null])) as Record<SlotName, string | null>;
 }
 
 /** One managed effect type on the selected clip. */
-export interface EffectSlot<T extends Record<string, number | string>> {
+export interface EffectSlot<T extends Record<string, number | string | boolean>> {
   params: T;
   hasEffect: boolean;
   /**
@@ -246,7 +372,9 @@ export interface UseClipEffects {
   lut: EffectSlot<LutParams>;
   creative: EffectSlot<CreativeParams>;
   curves: EffectSlot<CurvesParams>;
+  hueCurves: EffectSlot<HueCurvesParams>;
   wheels: EffectSlot<WheelsParams>;
+  hslSecondary: EffectSlot<HslSecondaryParams>;
   vignette: EffectSlot<VignetteParams>;
   key: EffectSlot<KeyParams>;
   transform: EffectSlot<TransformParams>;
@@ -389,7 +517,7 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
   // Spread into a fresh object literal on commit: the param aliases have
   // concrete property types, and TS wants the literal's exact types when
   // assigning to Record<string, number | string | boolean>.
-  const slot = <T extends Record<string, number | string>>(name: SlotName, defaults: T): EffectSlot<T> => {
+  const slot = <T extends Record<string, number | string | boolean>>(name: SlotName, defaults: T): EffectSlot<T> => {
     const params = readParams(found[name], defaults);
     return {
       params,
@@ -408,7 +536,9 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
     lut: slot('lut', DEFAULT_LUT),
     creative: slot('creative', DEFAULT_CREATIVE),
     curves: slot('curves', DEFAULT_CURVES),
+    hueCurves: slot('hueCurves', DEFAULT_HUE_CURVES),
     wheels: slot('wheels', DEFAULT_WHEELS),
+    hslSecondary: slot('hslSecondary', DEFAULT_HSL_SECONDARY),
     vignette: slot('vignette', DEFAULT_VIGNETTE),
     key: slot('key', DEFAULT_KEY),
     transform: slot('transform', DEFAULT_TRANSFORM),

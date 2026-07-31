@@ -461,3 +461,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Ultra Key preset row (Default / Relaxed / Aggressive). */
+.color-key-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.color-key-presets .color-param-label {
+  margin-right: 2px;
+}
+
+/* Colour-match reasoning: one short sentence per slider it moved. */
+.color-section-body ul.color-hint {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

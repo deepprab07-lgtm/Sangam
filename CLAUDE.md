@@ -483,6 +483,60 @@ BYO API keys always allowed at zero markup.
     apps/desktop/src/ui/panels/MotionWorkspace.tsx.
   - 260 tests (26 formats + 96 engine + 18 mcp + 120 desktop), 1 skipped
     (Rust compose parity, pending the milestone-2 binary).
+- **2026-08-01 (colour/keying parity wave): Doc 01 §4.5 + §4.6 CLOSED.**
+  Full record + every honest deviation in `docs/engineering/color.md`.
+  - **`color.hsl_secondary`** — Lumetri HSL Secondary. Key (hue centre/range,
+    sat + luma windows, one softness), Refine (median denoise + gaussian blur
+    on the matte), Correction (temperature/tint/contrast/saturation/sharpen)
+    applied to the keyed region only, plus `showMask` (Premiere's Show Mask —
+    so Claude can LOOK at a key through get_frame). Graph is a real branch:
+    `split=3` → matte via generated LUT → `alphamerge` → `overlay`, emitted as
+    one step string with `;` chain separators, labels scoped per clip id.
+  - **`color.hue_curves`** — Hue vs Sat / Hue vs Hue / Hue vs Luma, six
+    control points each (R/Y/G/C/B/M) interpolated with a periodic
+    Catmull-Rom, baked into a generated 33³ `.cube`. Deviations documented:
+    six fixed handles not free point placement, no eyedroppers, neutral
+    colours protected below ~15% sat, Luma-vs-Sat and Sat-vs-Sat NOT shipped.
+  - **`key.ultra` v2** — Premiere's exact groups: Matte Generation
+    (transparency/highlight/shadow/tolerance/pedestal), Matte Cleanup
+    (choke/soften/contrast/midPoint), Spill Suppression
+    (desaturate/range/spill/luma), plus `output: composite|alpha`. Pedestal +
+    matte contrast + transparency collapse into ONE `lut=a=` pass; choke is
+    real `erosion`/`dilation` on the alpha plane; highlight/shadow use a `geq`
+    (the only pair needing alpha AND luma together) emitted only when asked
+    for; desaturate is a generated hue-band LUT. **v1 documents render
+    identically** (pixel-test enforced) — v2 engages only when a v2-only param
+    is present.
+  - **`match_color` command** — analysis only, in the host handler map, the
+    standalone MCP server, the live proxy AND the built-in Claude panel's tool
+    set. Deterministic mean/std statistics of a 64px sample → `color.basic`
+    params + an `explain[]` sentence per slider. Never baked: the caller
+    applies the params as a normal editable effect. Round-trip test drives the
+    real filter chain and asserts the distance to the reference shrinks ≥40%.
+  - **Generated LUTs**: `engine/src/render/luts.ts` (pure) +
+    `buildEffect(effect, {lutDir, scope})` returning steps AND `.cube`
+    contents, written by a `LutSink` into each render's scratch dir. Chosen
+    over `geq` on measurement: `geq` cost ~0.6 s/1080p frame (~18 min for a
+    1-minute export); `lut3d` is a C table walk. Cost is 33³ quantisation.
+  - **Animation**: `ANIMATABLE` gained `inline` (drive a filter the builder
+    already emits in place — Ultra Key's chromakey must stay first) and
+    `fixed` (extra static options — `gblur` needs `planes=8`). key.ultra
+    tolerance/softness/soften now animate through export via sendcmd; the
+    LUT- and branch-backed params bake + warn. Lane table in animation.md.
+  - **BUG FIXED: the Temperature slider was inverted.** `color.basic` mapped
+    +100 → 10000 K, which ffmpeg renders COOL. Now +100 → 3000 K (warm,
+    Lumetri sense). Existing projects graded against the old slider will read
+    mirrored on Temperature — called out in docs/engineering/color.md.
+  - Color workspace gained Color Match, Hue Curves, HSL Secondary and the full
+    Ultra Key groups (+ Default/Relaxed/Aggressive presets, alpha-matte view),
+    all through the existing collapsible-Section / useClipEffects slot table.
+  - 389 TS tests (26 formats + 162 engine + 21 mcp + 180 desktop) + 3 golden
+    cases + 117 Python. New: engine/test/luts.test.ts,
+    engine/test/color-match.test.ts, apps/desktop/test/match-color.test.ts.
+- §4.5/§4.6 remaining (all needs the GPU compositor or is explicitly deferred):
+  Luma-vs-Sat + Sat-vs-Sat curves, free hue-curve point placement,
+  eyedroppers (key colour + hue curves), Ultra Key "Color channel" output
+  view, sub-pixel choke, shot-comparison split view, per-tone colour match.
 - Phase 3 remaining: masks/mattes, shape layers, per-word text animators
   (kinetic caption styles beyond the 4 ASS presets), expressions (2.0),
   3D + planar tracking (2.0), graph-editor curve handles in the UI.
