@@ -1,0 +1,129 @@
+# Getting started
+
+Everything you need to run Sangam on your own machine, plus fixes for the
+problems people actually hit (each one here has bitten a real setup).
+
+## 1. Prerequisites
+
+| Need | Why | Check it |
+|---|---|---|
+| **Node 20+** | the app, engine and MCP server | `node --version` |
+| **pnpm 9+** | workspace package manager | `npm i -g pnpm` then `pnpm --version` |
+| **ffmpeg + ffprobe on PATH** | all rendering and export | `ffmpeg -version` |
+| **Python 3.10+** (optional) | AI features (captions, background removal…) | `python --version` |
+
+Windows note: if PowerShell refuses to run `pnpm` with a
+`PSSecurityException`, allow local scripts once:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+## 2. Install and run
+
+```bash
+git clone <your fork or clone URL> Sangam
+cd Sangam
+pnpm install
+pnpm -r build
+pnpm -C apps/desktop dev:all
+```
+
+`dev:all` is the only command you need day to day. It:
+
+- rebuilds any workspace package whose source is newer than its compiled
+  output (so `git pull` never leaves you with a stale-module crash),
+- starts the **engine host** on `127.0.0.1:5175`,
+- starts the **UI** on `http://localhost:5173`,
+- creates a project in `<repo>/dev-project` on first run.
+
+Open <http://localhost:5173>. If you see a red banner saying the engine host
+is not running, that terminal died — rerun the one command.
+
+To keep your work somewhere specific:
+
+```bash
+pnpm -C apps/desktop dev:all --project /path/to/MyProject
+```
+
+## 3. First edit
+
+1. **Import** — drag video files onto the Project panel, or type a full path
+   into the box and press Enter. (Files up to 5 GB import by streaming.)
+2. **Build a cut** — drag a clip from the bin onto the timeline. Razor with
+   the scissors tool, drag edges to trim, use Slip/Slide for Premiere-style
+   trims.
+3. **Play** — press the play button in the Program monitor. Playback renders
+   in chunks and follows the playhead.
+4. **Grade** — select a clip, open **Color**: upload a `.cube` LUT, or use
+   Basic / Creative / Curves / Wheels / Vignette.
+5. **Animate** — open **Motion**: click a stopwatch next to Position, Scale,
+   Rotation or Opacity to start keyframing at the playhead, then move the
+   playhead and change the value to add the next key.
+6. **Export** — open **Export**, pick format/encoder/quality, watch the
+   estimated size, and click Export.
+
+## 4. Using Claude with it
+
+Two ways, both driving the *same* command API as the UI:
+
+**In-app panel** — the Claude panel in the Edit workspace. Add an Anthropic API
+key in its settings, or use demo mode with no key.
+
+**Claude Desktop (no API key, uses your subscription)** — point Claude Desktop's
+MCP config at the server with `SANGAM_CONNECT_URL` set, and it shares the live
+timeline with your open app. See [`engineering/mcp.md`](engineering/mcp.md) for
+the exact config and the full tool list.
+
+## 5. AI features (optional)
+
+The Python worker powers captions, background removal, enhancement, reframing
+and viral-clip detection. Install it into **the same Python the app launches**:
+
+```bash
+python -m pip install -e ai-worker
+```
+
+Everything has a CPU path that works anywhere. GPU-only extras:
+
+```bash
+# background removal (needs an NVIDIA GPU for usable speed)
+python -m pip install "rembg[gpu]"
+
+# verify GPU inference is actually available
+PYTHONPATH=ai-worker/src python -m sangam_ai.doctor
+```
+
+`sangam_ai.doctor` prints the interpreter, the installed onnxruntime
+distribution(s), the execution providers, and a specific `advice:` line if
+something is wrong. The AI Tools → Background panel has the same report behind
+a **Check GPU setup** button.
+
+**The single most common GPU problem**: `rembg` installs the CPU-only
+`onnxruntime`, which shadows the GPU build. Fix:
+
+```bash
+python -m pip uninstall -y onnxruntime onnxruntime-gpu
+python -m pip install onnxruntime-gpu
+```
+
+## 6. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Every panel greyed out, `ECONNREFUSED 127.0.0.1:5175` in the vite log | The engine host isn't running. Use `dev:all`, not `dev` alone. |
+| "No project open" banner | Host started without a project — `dev:all` creates one; or pass `--project <dir>`. |
+| `SyntaxError: does not provide an export named …` on startup | A pulled change needs a rebuild. `dev:all` now does this automatically; otherwise `pnpm -r build`. |
+| `EBUSY: resource busy or locked` on import (Windows) | A project folder inside a watched source directory. Keep projects outside `apps/`; the default already does. |
+| Port 5175 already in use | An old host is still running. `taskkill /F /IM node.exe` (Windows) or `pkill -f dev-server.ts`. |
+| Preview plays but the exported file looks different | Check `warnings` on the export result — animated params ffmpeg cannot vary over time are baked and listed there ([animation.md](engineering/animation.md)). |
+| Background removal produced a soft-edged rectangle | The mock matte ran, not the model. Open **Check GPU setup**; it names the exact interpreter it inspected. |
+| AI job seems stuck at low progress | Per-frame model work on a long clip is genuinely slow. The estimate is shown before you run; use Quality **Auto**, or test on a 10-second cut first. |
+
+## 7. Tests
+
+```bash
+pnpm -r test                                        # formats, engine, mcp, desktop
+cd ai-worker && PYTHONPATH=src python -m pytest -q  # AI worker
+cd engine-rs && cargo test --release                # Rust engine (needs libav dev headers)
+```
