@@ -216,5 +216,47 @@ export function validateDocument(doc: unknown): ValidationResult {
     }
   }
 
+  // Animations: must drive an existing effect param, be sorted in time, and
+  // carry bezier handles when the ease asks for them.
+  for (const anim of Object.values(d.animations ?? {})) {
+    const effect = d.effects[anim.effect];
+    if (!effect) {
+      issues.push({
+        code: 'ref.missing_effect',
+        path: `/animations/${anim.id}`,
+        message: `animation ${anim.id} targets effect ${anim.effect}, which does not exist`,
+      });
+      continue;
+    }
+    if (anim.keyframes.length === 0) {
+      issues.push({
+        code: 'animation.no_keyframes',
+        path: `/animations/${anim.id}`,
+        message: `animation ${anim.id} has no keyframes`,
+      });
+      continue;
+    }
+    for (let i = 1; i < anim.keyframes.length; i++) {
+      if (!lt(anim.keyframes[i - 1]!.t, anim.keyframes[i]!.t)) {
+        issues.push({
+          code: 'animation.unsorted',
+          path: `/animations/${anim.id}`,
+          message: `animation ${anim.id} keyframes must be strictly increasing in time`,
+        });
+        break;
+      }
+    }
+    for (const kf of anim.keyframes) {
+      if (kf.ease === 'bezier' && (!kf.bezier || kf.bezier.length !== 4)) {
+        issues.push({
+          code: 'animation.missing_bezier',
+          path: `/animations/${anim.id}`,
+          message: `animation ${anim.id} has a 'bezier' keyframe without 4 handle values`,
+        });
+        break;
+      }
+    }
+  }
+
   return { ok: issues.length === 0, issues };
 }

@@ -31,7 +31,10 @@ import { dirname, extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
   add,
+  animationsForEffect,
   cmp,
+  evaluateKeyframes,
+  evaluateParamsAt,
   mul,
   rt,
   sub,
@@ -39,6 +42,8 @@ import {
   type CaptionTrack,
   type Clip,
   type CropParams,
+  type Effect,
+  type Keyframe,
   type MediaItem,
   type RationalTime,
   type SangamDocument,
@@ -46,7 +51,7 @@ import {
   type Transition,
 } from '@sangam/formats';
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
-import { effectFilters, filterPath } from './effects.js';
+import { animatedEffectPlan, effectFilters, filterPath } from './effects.js';
 import { XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
 import { encodePngRgb24 } from './png.js';
 import { sharedRustFrames, type ComposeLayer } from './rust-frames.js';
@@ -121,6 +126,45 @@ export function roundedMaskSteps(crop: CropParams): string[] {
     );
   }
   return steps;
+}
+
+/**
+ * The effect as it stands at `tInClip` seconds into its clip: animated params
+ * replaced by their curve value, everything else untouched. The frame server
+ * renders one static frame per call, so ANY param animates exactly here —
+ * export is the constrained path (see animatedEffectPlan).
+ */
+function effectAt(doc: SangamDocument, effect: Effect, tInClip: number): Effect {
+  const anims = animationsForEffect(doc.animations, effect.id);
+  if (anims.length === 0) return effect;
+  return { ...effect, params: evaluateParamsAt(effect.params, anims, tInClip) };
+}
+
+/**
+ * sendcmd script driving one clip's animated params over its lifetime.
+ * Timestamps are clip-relative (the script is inserted after
+ * setpts=PTS-STARTPTS), sampled at the sequence frame rate and de-duplicated:
+ * a run of identical formatted values collapses to one line, so held
+ * segments cost nothing and long clips stay small.
+ */
+export function buildSendcmdScript(
+  commands: ReadonlyArray<{ target: string; option: string; format: (v: number) => string; keyframes: readonly Keyframe[] }>,
+  clipDurSeconds: number,
+  fps: number,
+): string {
+  const lines: string[] = [];
+  const frames = Math.max(1, Math.ceil(clipDurSeconds * fps));
+  for (const cmd of commands) {
+    let last: string | null = null;
+    for (let i = 0; i < frames; i++) {
+      const t = i / fps;
+      const value = cmd.format(evaluateKeyframes(cmd.keyframes, t));
+      if (value === last) continue;
+      last = value;
+      lines.push(`${t.toFixed(6)} ${cmd.target} ${cmd.option} ${value};`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
 }
 
 /** Scale to FIT inside w x h preserving aspect (letterbox happens via centered overlay). */
@@ -438,9 +482,11 @@ export class FfmpegRenderer implements Renderer {
       const clipSteps = (clip: (typeof doc.clips)[string]): string[] => {
         const steps: string[] = ['setpts=PTS-STARTPTS'];
         if (clip.crop) steps.push(cropFilter(clip.crop));
+        // Keyframes are clip-relative, so animation survives moves and trims.
+        const tInClip = toSeconds(req.at) - toSeconds(clip.start);
         for (const fxId of clip.fx) {
           const effect = doc.effects[fxId];
-          if (effect) steps.push(...effectFilters(effect));
+          if (effect) steps.push(...effectFilters(effectAt(doc, effect, tInClip)));
         }
         return steps;
       };
@@ -499,10 +545,11 @@ export class FfmpegRenderer implements Renderer {
           // DEDICATED counter: inputIndex counts real `-i` inputs, and
           // consuming one here desyncs every later [N:v] reference (caught
           // live: "Invalid file index" with a video track above a layer).
+          const adjT = toSeconds(req.at) - toSeconds(clip.start);
           const fx = clip.fx
             .map((fxId) => doc.effects[fxId])
             .filter((e): e is NonNullable<typeof e> => e !== undefined)
-            .flatMap((e) => effectFilters(e));
+            .flatMap((e) => effectFilters(effectAt(doc, e, adjT)));
           if (fx.length > 0) {
             filters.push(`[${cur}]${fx.join(',')}[adj${adjLabelIdx}]`);
             cur = `adj${adjLabelIdx}`;
@@ -670,6 +717,8 @@ export class FfmpegRenderer implements Renderer {
     }
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-export-'));
+    /** Animated params ffmpeg could not drive over time (reported, never silent). */
+    const bakedAnimations: string[] = [];
     try {
       const args: string[] = [
         '-f',
@@ -777,10 +826,56 @@ export class FfmpegRenderer implements Renderer {
               }
               steps.push(`fps=${fps.num}/${fps.den}`);
               if (clip.crop) steps.push(cropFilter(clip.crop));
+              // Animated params: force-emit their filters with instance names
+              // and drive them from a clip-relative sendcmd script inserted
+              // here (timestamps are clip-relative after setpts=PTS-STARTPTS).
+              const clipCommands: Array<{
+                target: string;
+                option: string;
+                format: (v: number) => string;
+                keyframes: readonly Keyframe[];
+              }> = [];
+              const effectSteps: string[] = [];
               for (const fxId of clip.fx) {
                 const effect = doc.effects[fxId];
-                if (effect) steps.push(...effectFilters(effect));
+                if (!effect) continue;
+                const anims = animationsForEffect(doc.animations, effect.id);
+                if (anims.length === 0) {
+                  effectSteps.push(...effectFilters(effect));
+                  continue;
+                }
+                const plan = animatedEffectPlan(
+                  effect,
+                  anims.map((a) => a.param),
+                  (param) => {
+                    const anim = anims.find((a) => a.param === param);
+                    return anim ? evaluateKeyframes(anim.keyframes, 0) : 0;
+                  },
+                );
+                effectSteps.push(...plan.filters);
+                for (const cmd of plan.commands) {
+                  const anim = anims.find((a) => a.param === cmd.param);
+                  if (anim) clipCommands.push({ ...cmd, keyframes: anim.keyframes });
+                }
+                for (const param of plan.baked) {
+                  // Honest: name what could not animate through ffmpeg here.
+                  const anim = anims.find((a) => a.param === param);
+                  const at = anim ? evaluateKeyframes(anim.keyframes, toSeconds(clip.dur) / 2) : 0;
+                  bakedAnimations.push(
+                    `${effect.type}.${param} (baked at ${at.toFixed(2)}; not runtime-commandable in ffmpeg)`,
+                  );
+                }
               }
+              if (clipCommands.length > 0) {
+                const scriptPath = join(tmp, `anim-${clip.id}.txt`);
+                await writeFile(
+                  scriptPath,
+                  buildSendcmdScript(clipCommands, toSeconds(clip.dur), fps.num / fps.den),
+                  'utf8',
+                );
+                steps.push(`sendcmd=f='${filterPath(scriptPath)}'`);
+              }
+              steps.push(...effectSteps);
               steps.push(fitFilter(seqW, seqH, 'bicubic'));
               if (clip.crop) steps.push(...roundedMaskSteps(clip.crop));
               steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
@@ -995,6 +1090,9 @@ export class FfmpegRenderer implements Renderer {
         srtPaths,
         durationSeconds: toSeconds(dur),
         wallTimeSeconds: (Date.now() - startedAt) / 1000,
+        ...(bakedAnimations.length > 0
+          ? { warnings: [...new Set(bakedAnimations)].map((p) => `animation baked: ${p}`) }
+          : {}),
       };
     } finally {
       await rm(tmp, { recursive: true, force: true });

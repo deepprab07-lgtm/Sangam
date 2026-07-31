@@ -10,6 +10,7 @@
  */
 
 import type { RationalTime } from './time.js';
+import type { Animation } from './animate.js';
 
 export type MediaId = `m_${string}`;
 export type TrackId = `t_${string}`;
@@ -182,6 +183,8 @@ export interface SangamDocument {
   captionTracks: CaptionTrack[];
   /** Optional (additive in v1): transitions keyed by id. */
   transitions?: Record<string, Transition>;
+  /** Optional (additive in v1): keyframe animations driving effect params. */
+  animations?: Record<string, Animation>;
 }
 
 export function emptyDocument(id: string, name: string, settings: ProjectSettings): SangamDocument {

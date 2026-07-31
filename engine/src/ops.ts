@@ -24,11 +24,13 @@ import {
   newClipId,
   newMediaId,
   newEffectId,
+  newAnimationId,
   newTransitionId,
   newTrackId,
   type CaptionStyleId,
   type Clip,
   type CropParams,
+  type EaseKind,
   type TransitionKind,
   type RationalTime,
   type SangamDocument,
@@ -153,6 +155,20 @@ export type EditOp =
       /** Defaults to 4 seconds. */
       dur?: RationalTime;
     }
+  | {
+      /**
+       * Create or replace the keyframe animation driving one effect param
+       * (Doc 01 §4.10 animation core). Keyframe times are CLIP-RELATIVE
+       * seconds, so the animation travels with the clip through moves,
+       * ripples and trims. Setting an empty keyframe list removes it.
+       */
+      op: 'set_animation';
+      opId?: string;
+      effect: string;
+      param: string;
+      keyframes: Array<{ t: RationalTime; value: number; ease?: EaseKind; bezier?: [number, number, number, number] }>;
+    }
+  | { op: 'remove_animation'; opId?: string; animation: string }
   | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
   | { op: 'remove_transition'; opId?: string; transition: string };
 
@@ -500,6 +516,12 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       for (const clip of Object.values(doc.clips)) {
         clip.fx = clip.fx.filter((fxId) => fxId !== op.effect);
       }
+      // Animations only exist to drive an effect param — drop the orphans.
+      if (doc.animations) {
+        for (const [id, anim] of Object.entries(doc.animations)) {
+          if (anim.effect === op.effect) delete doc.animations[id];
+        }
+      }
       return result;
     }
 
@@ -741,6 +763,65 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       track.clips.push(id);
       resortTrack(doc, track);
       result.created.push(id);
+      return result;
+    }
+
+    case 'set_animation': {
+      const effect = doc.effects[op.effect];
+      if (!effect) {
+        fail('ref.missing_effect', `/effects/${op.effect}`, `effect ${op.effect} does not exist`);
+      }
+      if (!(op.param in effect.params)) {
+        fail(
+          'animation.unknown_param',
+          `/effects/${op.effect}`,
+          `effect ${op.effect} (${effect.type}) has no parameter "${op.param}"`,
+        );
+      }
+      doc.animations ??= {};
+      const existingId = Object.values(doc.animations).find(
+        (a) => a.effect === op.effect && a.param === op.param,
+      )?.id;
+
+      if (op.keyframes.length === 0) {
+        if (existingId !== undefined) delete doc.animations[existingId];
+        return result;
+      }
+      const sorted = [...op.keyframes].sort((a, b) => cmp(a.t, b.t));
+      for (let i = 1; i < sorted.length; i++) {
+        if (cmp(sorted[i - 1]!.t, sorted[i]!.t) === 0) {
+          fail(
+            'animation.duplicate_time',
+            `/effects/${op.effect}`,
+            `two keyframes share the time ${toSeconds(sorted[i]!.t).toFixed(3)}s`,
+          );
+        }
+      }
+      const id = existingId ?? newAnimationId();
+      doc.animations[id] = {
+        id,
+        effect: op.effect,
+        param: op.param,
+        keyframes: sorted.map((k) => ({
+          t: k.t,
+          value: k.value,
+          ease: k.ease ?? 'linear',
+          ...(k.bezier !== undefined ? { bezier: k.bezier } : {}),
+        })),
+      };
+      if (existingId === undefined) result.created.push(id);
+      return result;
+    }
+
+    case 'remove_animation': {
+      if (!doc.animations || !(op.animation in doc.animations)) {
+        fail(
+          'ref.missing_animation',
+          `/animations/${op.animation}`,
+          `animation ${op.animation} does not exist`,
+        );
+      }
+      delete doc.animations[op.animation];
       return result;
     }
 

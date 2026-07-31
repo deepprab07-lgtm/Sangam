@@ -98,6 +98,23 @@ export const editOpInput = z.discriminatedUnion('op', [
     ripple: z.boolean().optional(),
   }),
   z.object({
+    op: z.literal('set_animation'),
+    opId,
+    effect: z.string(),
+    param: z.string().min(1),
+    keyframes: z
+      .array(
+        z.strictObject({
+          t: timeInput.describe('Seconds from the CLIP start, not the timeline.'),
+          value: z.number(),
+          ease: z.enum(['hold', 'linear', 'ease_in', 'ease_out', 'ease_in_out', 'bezier']).optional(),
+          bezier: z.array(z.number()).length(4).optional(),
+        }),
+      )
+      .describe('Empty list removes the animation.'),
+  }),
+  z.object({ op: z.literal('remove_animation'), opId, animation: z.string() }),
+  z.object({
     op: z.literal('add_adjustment_clip'),
     opId,
     track: z.string(),
@@ -269,6 +286,31 @@ export function toEditOp(input: EditOpInput): EditOp {
         segments: input.segments.map((s) => ({ speed: toRational(s.speed), dur: toRational(s.dur) })),
       };
       if (input.ripple !== undefined) out.ripple = input.ripple;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'set_animation': {
+      const out: Extract<EditOp, { op: 'set_animation' }> = {
+        op: 'set_animation',
+        effect: input.effect,
+        param: input.param,
+        keyframes: input.keyframes.map((k) => ({
+          t: toRational(k.t),
+          value: k.value,
+          ...(k.ease !== undefined ? { ease: k.ease } : {}),
+          ...(k.bezier !== undefined
+            ? { bezier: [k.bezier[0]!, k.bezier[1]!, k.bezier[2]!, k.bezier[3]!] as [number, number, number, number] }
+            : {}),
+        })),
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'remove_animation': {
+      const out: Extract<EditOp, { op: 'remove_animation' }> = {
+        op: 'remove_animation',
+        animation: input.animation,
+      };
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

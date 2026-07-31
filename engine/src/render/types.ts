@@ -87,6 +87,12 @@ export interface ExportResult {
   srtPaths: string[];
   durationSeconds: number;
   wallTimeSeconds: number;
+  /**
+   * Non-fatal notes about what the export could not reproduce exactly —
+   * e.g. animated params whose ffmpeg filter is not runtime-commandable and
+   * were baked at the clip midpoint. Empty on a clean export.
+   */
+  warnings?: string[];
 }
 
 export type ScopeKind = 'waveform' | 'vectorscope' | 'histogram';

@@ -310,6 +310,8 @@ export function createServer(): McpServer {
         'slide_clip (move the clip; touching neighbors\' edges follow, track duration unchanged), ' +
         'ramp_speed (piecewise speed ramp: segments [{speed, dur}] read the source continuously; ripple default true), ' +
         'add_adjustment_clip (adjustment layer on a video track: its add_effect fx apply to everything below), ' +
+        'set_animation (keyframe an effect param: keyframes [{t (CLIP-relative seconds), value, ease}]; ' +
+        'ease hold|linear|ease_in|ease_out|ease_in_out|bezier) and remove_animation, ' +
         'set_clip_props, add_effect, set_effect_params, remove_effect, ' +
         'add_transition/set_transition/remove_transition (20 kinds on cuts, dur centered), ' +
         'add_caption_track, set_caption_style, ' +

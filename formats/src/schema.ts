@@ -215,6 +215,40 @@ export const SANGAM_SCHEMA_V1 = {
         additionalProperties: false,
       },
     },
+    animations: {
+      type: 'object',
+      propertyNames: { pattern: '^anim_[A-Za-z0-9]+$' },
+      additionalProperties: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^anim_[A-Za-z0-9]+$' },
+          effect: { type: 'string', pattern: '^fx_[A-Za-z0-9]+$' },
+          param: { type: 'string', minLength: 1 },
+          keyframes: {
+            type: 'array',
+            minItems: 1,
+            items: {
+              type: 'object',
+              properties: {
+                t: nonNegativeRationalTime,
+                value: { type: 'number' },
+                ease: { enum: ['hold', 'linear', 'ease_in', 'ease_out', 'ease_in_out', 'bezier'] },
+                bezier: {
+                  type: 'array',
+                  minItems: 4,
+                  maxItems: 4,
+                  items: { type: 'number' },
+                },
+              },
+              required: ['t', 'value', 'ease'],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ['id', 'effect', 'param', 'keyframes'],
+        additionalProperties: false,
+      },
+    },
   },
   required: ['version', 'id', 'name', 'settings', 'media', 'tracks', 'clips', 'effects', 'captionTracks'],
   additionalProperties: false,

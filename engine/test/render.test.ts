@@ -538,6 +538,38 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeGreaterThan(20); // not greyscale
   }, 60_000);
 
+  it('animates an effect param over time in the frame server', async () => {
+    // Saturation ramps -100 (greyscale) -> 0 (full red) across 4s.
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_sat'] = {
+      id: 'fx_sat', type: 'color.basic',
+      params: { temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: -100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_sat'];
+    doc.animations = {
+      anim_sat: {
+        id: 'anim_sat', effect: 'fx_sat', param: 'saturation',
+        keyframes: [
+          { t: rt(0, 1), value: -100, ease: 'linear' },
+          { t: rt(4, 1), value: 0, ease: 'linear' },
+        ],
+      },
+    };
+
+    const early = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 10), width: 320 })).png);
+    const [er, eg, eb] = px(early, 320, 160, 90);
+    expect(Math.max(er, eg, eb) - Math.min(er, eg, eb)).toBeLessThan(30); // ~grey
+
+    const late = await pngToRaw((await renderer.renderFrame(doc, { at: rt(39, 10), width: 320 })).png);
+    const [lr, lg] = px(late, 320, 160, 90);
+    expect(lr).toBeGreaterThan(150);
+    expect(lr - lg).toBeGreaterThan(80); // strongly red again
+  }, 60_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({
@@ -702,6 +734,75 @@ describe('FfmpegRenderer.exportSequence', () => {
       const tail = await pngToRaw(await extractFrame(outputPath, 3.5));
       expect(px(tail, 320, 160, 90)[0]).toBeGreaterThan(190);
       expect(px(tail, 320, 160, 90)[1]).toBeLessThan(70);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('animates a param through export via sendcmd (grey at the head, red at the tail)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_sat'] = {
+      id: 'fx_sat', type: 'color.basic',
+      params: { temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: -100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_sat'];
+    doc.animations = {
+      anim_sat: {
+        id: 'anim_sat', effect: 'fx_sat', param: 'saturation',
+        keyframes: [
+          { t: rt(0, 1), value: -100, ease: 'linear' },
+          { t: rt(4, 1), value: 0, ease: 'linear' },
+        ],
+      },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-anim-'));
+    try {
+      const outputPath = join(outDir, 'anim.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath });
+      // saturation IS runtime-commandable, so nothing should be baked.
+      expect(result.warnings ?? []).toHaveLength(0);
+
+      const head = await pngToRaw(await extractFrame(outputPath, 0.1));
+      const [hr, hg, hb] = px(head, 320, 160, 90);
+      expect(Math.max(hr, hg, hb) - Math.min(hr, hg, hb)).toBeLessThan(40); // ~grey
+
+      const tail = await pngToRaw(await extractFrame(outputPath, 3.8));
+      const [tr, tg] = px(tail, 320, 160, 90);
+      expect(tr).toBeGreaterThan(140);
+      expect(tr - tg).toBeGreaterThan(70); // red returned
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('reports animated params it could not drive through ffmpeg', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(2, 1) }],
+    });
+    // color.vignette maps to the vignette filter, which has no commandable
+    // options — the export must SAY it baked the value, never fake it.
+    doc.effects['fx_vig'] = { id: 'fx_vig', type: 'color.vignette', params: { amount: 0 } };
+    doc.clips['c_1']!.fx = ['fx_vig'];
+    doc.animations = {
+      anim_vig: {
+        id: 'anim_vig', effect: 'fx_vig', param: 'amount',
+        keyframes: [
+          { t: rt(0, 1), value: 0, ease: 'linear' },
+          { t: rt(2, 1), value: 100, ease: 'linear' },
+        ],
+      },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-baked-'));
+    try {
+      const result = await renderer.exportSequence(doc, { outputPath: join(outDir, 'baked.mp4') });
+      expect(result.warnings?.join(' ')).toContain('color.vignette.amount');
+      expect(result.warnings?.join(' ')).toContain('baked');
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

@@ -221,3 +221,112 @@ export function effectFilters(effect: Effect): string[] {
       return [];
   }
 }
+
+/* ------------------------------------------------------------------------ */
+/* Animated effects (Doc 01 §4.10)                                          */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Which effect params can vary over time in EXPORT, and where their value
+ * lands in the ffmpeg graph. Export drives animation with `sendcmd`, which
+ * can only reach options ffmpeg marks runtime-commandable (the `T` flag in
+ * `ffmpeg -h filter=...`) — eq, colorbalance, gblur and hue among the
+ * filters we emit. Params absent from this table still animate LIVE in the
+ * frame server (which renders one static frame per time) but are baked at
+ * the clip midpoint on export, with a warning naming them.
+ *
+ * `slot` groups params that share one filter instance; `format` turns a
+ * param value into the option value (the same math the static builders use).
+ */
+interface AnimatableParam {
+  slot: 'eq' | 'cb';
+  filter: 'eq' | 'colorbalance';
+  option: string;
+  format: (v: number) => string;
+}
+
+const ANIMATABLE: Record<string, Record<string, AnimatableParam>> = {
+  'color.basic': {
+    contrast: { slot: 'eq', filter: 'eq', option: 'contrast', format: (v) => (1 + clamp(v, -100, 100) / 100).toFixed(4) },
+    saturation: {
+      slot: 'eq',
+      filter: 'eq',
+      option: 'saturation',
+      format: (v) => clamp(1 + clamp(v, -100, 100) / 100, 0, 3).toFixed(4),
+    },
+    tint: { slot: 'cb', filter: 'colorbalance', option: 'gm', format: (v) => ((-clamp(v, -100, 100) / 100) * 0.3).toFixed(4) },
+  },
+  'color.wheels': Object.fromEntries(
+    WHEEL_PARAMS.map(({ key, opt }) => [
+      key,
+      { slot: 'cb', filter: 'colorbalance', option: opt, format: (v: number) => (clamp(v, -100, 100) / 100).toFixed(4) },
+    ]),
+  ),
+};
+
+/** True when this effect param can be driven by sendcmd during export. */
+export function isExportAnimatable(effectType: string, param: string): boolean {
+  return ANIMATABLE[effectType]?.[param] !== undefined;
+}
+
+export interface AnimatedCommandTarget {
+  /** sendcmd target, e.g. "eq@fx_ab12". */
+  target: string;
+  option: string;
+  param: string;
+  format: (v: number) => string;
+}
+
+export interface AnimatedEffectPlan {
+  /** Filter steps for this effect, with animated slots force-emitted and named. */
+  filters: string[];
+  /** Params this plan drives over time via sendcmd. */
+  commands: AnimatedCommandTarget[];
+  /** Animated params that could NOT be driven and were baked instead. */
+  baked: string[];
+}
+
+/**
+ * Build the export filter steps for an effect whose params are animated.
+ *
+ * A param sitting at its neutral value emits no filter in the static path —
+ * but an animated param must have its filter PRESENT from frame one for
+ * sendcmd to reach it, so animated slots are always emitted (seeded with the
+ * value at t=0) and given `filter@instance` names.
+ */
+export function animatedEffectPlan(
+  effect: Effect,
+  animatedParams: readonly string[],
+  valueAt0: (param: string) => number,
+): AnimatedEffectPlan {
+  const table = ANIMATABLE[effect.type];
+  const driven = animatedParams.filter((p) => table?.[p] !== undefined);
+  const baked = animatedParams.filter((p) => table?.[p] === undefined);
+  if (driven.length === 0) return { filters: effectFilters(effect), commands: [], baked };
+
+  // Static build for everything that is not animated, minus the slots we are
+  // about to own (their params are re-emitted with the seed values below).
+  const ownedSlots = new Set(driven.map((p) => table![p]!.slot));
+  const staticEffect: Effect = { ...effect, params: { ...effect.params } };
+  for (const [param, info] of Object.entries(table!)) {
+    if (ownedSlots.has(info.slot)) staticEffect.params[param] = param === 'saturation' || param === 'contrast' ? 0 : 0;
+  }
+  const filters = effectFilters(staticEffect);
+
+  const commands: AnimatedCommandTarget[] = [];
+  for (const slot of ownedSlots) {
+    const slotParams = Object.entries(table!).filter(([, info]) => info.slot === slot);
+    const filterName = slotParams[0]![1].filter;
+    const target = `${filterName}@${effect.id}_${slot}`;
+    const opts = slotParams.map(([param, info]) => {
+      const seed = animatedParams.includes(param) ? valueAt0(param) : num(effect.params, param);
+      return `${info.option}=${info.format(seed)}`;
+    });
+    filters.push(`${target}=${opts.join(':')}`);
+    for (const [param, info] of slotParams) {
+      if (!driven.includes(param)) continue;
+      commands.push({ target, option: info.option, param, format: info.format });
+    }
+  }
+  return { filters, commands, baked };
+}

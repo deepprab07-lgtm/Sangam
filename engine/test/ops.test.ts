@@ -557,3 +557,128 @@ describe('ProjectStore', () => {
     expect(toSeconds(sequenceDuration(doc))).toBe(25);
   });
 });
+
+describe('keyframe animations', () => {
+  function docWithEffect(): { doc: SangamDocument; fx: string; clip: string } {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_a', start: rt(0, 1), dur: rt(10, 1) },
+    ]);
+    const clip = r2.results[0]!.created[0]!;
+    const r3 = mustApply(r2.doc, [
+      {
+        op: 'add_effect',
+        clip,
+        type: 'color.basic',
+        params: { temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: 0 },
+      },
+    ]);
+    return { doc: r3.doc, fx: r3.results[0]!.created[0]!, clip };
+  }
+
+  it('creates, replaces and removes an animation on an effect param', () => {
+    const { doc, fx } = docWithEffect();
+    const created = mustApply(doc, [
+      {
+        op: 'set_animation',
+        effect: fx,
+        param: 'saturation',
+        keyframes: [
+          { t: rt(0, 1), value: -100, ease: 'linear' },
+          { t: rt(2, 1), value: 100, ease: 'ease_in_out' },
+        ],
+      },
+    ]);
+    const animId = created.results[0]!.created[0]!;
+    expect(animId.startsWith('anim_')).toBe(true);
+    expect(created.doc.animations![animId]!.keyframes).toHaveLength(2);
+
+    // Setting the same (effect, param) REPLACES rather than stacking.
+    const replaced = mustApply(created.doc, [
+      {
+        op: 'set_animation',
+        effect: fx,
+        param: 'saturation',
+        keyframes: [{ t: rt(0, 1), value: 50, ease: 'hold' }],
+      },
+    ]);
+    expect(Object.keys(replaced.doc.animations!)).toHaveLength(1);
+    expect(replaced.doc.animations![animId]!.keyframes).toHaveLength(1);
+    expect(replaced.results[0]!.created).toHaveLength(0);
+
+    // An empty keyframe list clears it.
+    const cleared = mustApply(replaced.doc, [
+      { op: 'set_animation', effect: fx, param: 'saturation', keyframes: [] },
+    ]);
+    expect(Object.keys(cleared.doc.animations ?? {})).toHaveLength(0);
+  });
+
+  it('sorts keyframes, rejects duplicates, unknown params and missing effects', () => {
+    const { doc, fx } = docWithEffect();
+    const sorted = mustApply(doc, [
+      {
+        op: 'set_animation',
+        effect: fx,
+        param: 'contrast',
+        keyframes: [
+          { t: rt(3, 1), value: 30, ease: 'linear' },
+          { t: rt(1, 1), value: 10, ease: 'linear' },
+        ],
+      },
+    ]);
+    const anim = Object.values(sorted.doc.animations!)[0]!;
+    expect(anim.keyframes.map((k) => toSeconds(k.t))).toEqual([1, 3]);
+
+    const dupe = applyEdits(doc, [
+      {
+        op: 'set_animation',
+        effect: fx,
+        param: 'contrast',
+        keyframes: [
+          { t: rt(1, 1), value: 0, ease: 'linear' },
+          { t: rt(1, 1), value: 5, ease: 'linear' },
+        ],
+      },
+    ]);
+    expect(dupe.ok).toBe(false);
+    if (!dupe.ok) expect(dupe.issues[0]?.code).toBe('animation.duplicate_time');
+
+    const badParam = applyEdits(doc, [
+      { op: 'set_animation', effect: fx, param: 'nope', keyframes: [{ t: rt(0, 1), value: 1, ease: 'linear' }] },
+    ]);
+    expect(badParam.ok).toBe(false);
+    if (!badParam.ok) expect(badParam.issues[0]?.code).toBe('animation.unknown_param');
+
+    const badEffect = applyEdits(doc, [
+      { op: 'set_animation', effect: 'fx_nope', param: 'contrast', keyframes: [{ t: rt(0, 1), value: 1, ease: 'linear' }] },
+    ]);
+    expect(badEffect.ok).toBe(false);
+    if (!badEffect.ok) expect(badEffect.issues[0]?.code).toBe('ref.missing_effect');
+  });
+
+  it('removing the effect sweeps its orphaned animations', () => {
+    const { doc, fx } = docWithEffect();
+    const withAnim = mustApply(doc, [
+      { op: 'set_animation', effect: fx, param: 'contrast', keyframes: [{ t: rt(0, 1), value: 20, ease: 'linear' }] },
+    ]);
+    expect(Object.keys(withAnim.doc.animations!)).toHaveLength(1);
+    const removed = mustApply(withAnim.doc, [{ op: 'remove_effect', effect: fx }]);
+    expect(Object.keys(removed.doc.animations ?? {})).toHaveLength(0);
+  });
+
+  it('remove_animation deletes one by id and rejects unknown ids', () => {
+    const { doc, fx } = docWithEffect();
+    const withAnim = mustApply(doc, [
+      { op: 'set_animation', effect: fx, param: 'contrast', keyframes: [{ t: rt(0, 1), value: 20, ease: 'linear' }] },
+    ]);
+    const id = Object.keys(withAnim.doc.animations!)[0]!;
+    const gone = mustApply(withAnim.doc, [{ op: 'remove_animation', animation: id }]);
+    expect(Object.keys(gone.doc.animations ?? {})).toHaveLength(0);
+
+    const missing = applyEdits(withAnim.doc, [{ op: 'remove_animation', animation: 'anim_nope' }]);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.issues[0]?.code).toBe('ref.missing_animation');
+  });
+});
