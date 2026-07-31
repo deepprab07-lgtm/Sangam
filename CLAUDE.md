@@ -349,10 +349,17 @@ BYO API keys always allowed at zero markup.
   slip_clip op end to end (engine + wire schema, speed-aware, bounds-checked);
   mixed-run transition export covered (transition on one cut, hard cut on the
   next, in one chained run). 213 tests (153 TS + 60 Python).
-- Phase 2 remaining: **Rust engine hot paths (the performance release)** — needs
-  a dedicated session (libav bindings, persistent decode, golden-frame parity
-  against the TS renderer); background removal + real GPU model backends (run on
-  the user's RTX machine); slide trim verb + slip/slide UI gestures; speed ramps
-  (needs keyframable speed — format addition); nesting/adjustment layers.
+- **2026-07-31 (Rust milestone 0): persistent decoder PROVEN.** engine-rs/ crate
+  (ffmpeg-next on system libav 6.1): MediaDecoder with keyframe seek + roll and a
+  sequential fast path (continue forward within 3s instead of re-seeking the GOP).
+  tests/parity.rs: byte-for-byte RGB24 parity vs the ffmpeg CLI path incl.
+  off-grid timestamps, and 15.9x speedup (7.0 vs 111.5 ms/frame) over
+  spawn-per-frame. CI job added. Roadmap in engine-rs/README.md: decoder pool +
+  frame service → wgpu compositing parity → swap behind the command API.
+- Phase 2 remaining: Rust milestones 1-3 (decoder pool/frame service, wgpu
+  compositing parity, swap behind the command API — dedicated sessions);
+  background removal + real GPU model backends (run on the user's RTX machine);
+  slide trim verb + slip/slide UI gestures; speed ramps (needs keyframable
+  speed — format addition); nesting/adjustment layers.
 - Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
   Phase 2; then Rust engine hot paths (the performance release).

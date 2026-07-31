@@ -40,3 +40,22 @@ jobs:
           else
             echo "ai-worker not present yet; skipping"
           fi
+
+  rust:
+    name: Rust (engine-rs milestone 0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg + libav headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg pkg-config clang libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine-rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('engine-rs/Cargo.toml') }}
+      - name: Test
+        run: cd engine-rs && cargo test --release

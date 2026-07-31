@@ -9,3 +9,6 @@ cache/
 goldens/out/
 *.log
 .DS_Store
+
+# Rust
+engine-rs/target/
