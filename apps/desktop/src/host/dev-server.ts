@@ -12,7 +12,7 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ProjectSession } from '@sangam/mcp/session';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
@@ -110,10 +110,33 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
       state.session = await ProjectSession.open(options.projectDir);
       console.error(`sangam-host: opened project at ${resolve(options.projectDir)}`);
     } catch (err) {
-      console.error(
-        `sangam-host: could not open project at ${options.projectDir}: ` +
-          `${err instanceof Error ? err.message : String(err)} — starting without an active project`,
-      );
+      // A fresh directory is what "start me a project here" looks like:
+      // create it rather than starting empty (ENOENT on project.sangam).
+      const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+      if (missing) {
+        try {
+          const name = basename(resolve(options.projectDir)) || 'Untitled';
+          state.session = await ProjectSession.create(options.projectDir, name, {
+            width: 1080,
+            height: 1920,
+            fps: { num: 30, den: 1 },
+            sampleRate: 48000,
+          });
+          console.error(
+            `sangam-host: created new project "${name}" at ${resolve(options.projectDir)} (1080x1920 @ 30fps)`,
+          );
+        } catch (createErr) {
+          console.error(
+            `sangam-host: could not create project at ${options.projectDir}: ` +
+              `${createErr instanceof Error ? createErr.message : String(createErr)} — starting without an active project`,
+          );
+        }
+      } else {
+        console.error(
+          `sangam-host: could not open project at ${options.projectDir}: ` +
+            `${err instanceof Error ? err.message : String(err)} — starting without an active project`,
+        );
+      }
     }
   }
 
