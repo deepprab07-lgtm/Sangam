@@ -1,0 +1,113 @@
+/**
+ * Media probing and import via ffprobe. Enforces the 5 GB per-file cap with
+ * the "reference anyway" escape hatch (Doc 01 §4.4 — the cap is a clear
+ * message plus a proxy path, never a silent hard reject).
+ */
+
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { stat } from 'node:fs/promises';
+import {
+  fromSeconds,
+  newMediaId,
+  normalize,
+  rt,
+  type MediaItem,
+  type MediaKind,
+  type SangamDocument,
+} from '@sangam/formats';
+
+const execFileAsync = promisify(execFile);
+
+export const MAX_IMPORT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
+
+export class ImportError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+interface FfprobeStream {
+  codec_type?: string;
+  width?: number;
+  height?: number;
+  r_frame_rate?: string;
+  duration?: string;
+}
+
+interface FfprobeResult {
+  streams?: FfprobeStream[];
+  format?: { duration?: string; format_name?: string };
+}
+
+function parseFrameRate(raw: string | undefined): { num: number; den: number } | undefined {
+  if (!raw) return undefined;
+  const [num, den] = raw.split('/').map(Number);
+  if (!num || !den || !Number.isFinite(num) || !Number.isFinite(den)) return undefined;
+  return normalize(rt(num, den));
+}
+
+export async function probeMedia(path: string): Promise<Omit<MediaItem, 'id'>> {
+  const info = await stat(path).catch(() => {
+    throw new ImportError('import.not_found', `file not found: ${path}`);
+  });
+  if (info.size > MAX_IMPORT_BYTES) {
+    throw new ImportError(
+      'import.too_large',
+      `${path} is ${(info.size / 1e9).toFixed(2)} GB, over the 5 GB per-file cap. ` +
+        `Options: transcode to a smaller proxy first, or split the file.`,
+    );
+  }
+
+  const { stdout } = await execFileAsync('ffprobe', [
+    '-v',
+    'error',
+    '-print_format',
+    'json',
+    '-show_format',
+    '-show_streams',
+    path,
+  ]).catch((err: Error) => {
+    throw new ImportError('import.unreadable', `ffprobe could not read ${path}: ${err.message}`);
+  });
+
+  const probed = JSON.parse(stdout) as FfprobeResult;
+  const streams = probed.streams ?? [];
+  const video = streams.find((s) => s.codec_type === 'video');
+  const audio = streams.find((s) => s.codec_type === 'audio');
+
+  const durationSeconds = Number(probed.format?.duration ?? video?.duration ?? audio?.duration ?? 0);
+  const isImage =
+    (probed.format?.format_name ?? '').includes('image2') ||
+    ['png_pipe', 'jpeg_pipe', 'webp_pipe', 'svg_pipe'].some((n) =>
+      (probed.format?.format_name ?? '').includes(n),
+    );
+
+  let kind: MediaKind;
+  if (isImage) kind = 'image';
+  else if (video) kind = 'video';
+  else if (audio) kind = 'audio';
+  else throw new ImportError('import.no_streams', `${path} has no decodable audio or video stream`);
+
+  const item: Omit<MediaItem, 'id'> = {
+    path,
+    kind,
+    dur: kind === 'image' ? rt(1, 1) : fromSeconds(durationSeconds),
+    hasAudio: audio !== undefined,
+  };
+  if (video?.width) item.width = video.width;
+  if (video?.height) item.height = video.height;
+  const fps = parseFrameRate(video?.r_frame_rate);
+  if (fps && kind === 'video') item.fps = fps;
+  return item;
+}
+
+/** Probe a file and add it to the document's media map. Returns the new media id. */
+export async function importMedia(doc: SangamDocument, path: string): Promise<string> {
+  const probed = await probeMedia(path);
+  const id = newMediaId();
+  doc.media[id] = { id, ...probed };
+  return id;
+}

@@ -1,0 +1,292 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const execFileAsync = promisify(execFile);
+
+const PKG_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+interface ContentItem {
+  type: string;
+  text?: string;
+  data?: string;
+  mimeType?: string;
+}
+
+interface ToolResult {
+  isError?: boolean;
+  content: ContentItem[];
+}
+
+let client: Client;
+let workDir: string;
+let projectDir: string;
+let sourceMp4: string;
+
+async function call(name: string, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  return (await client.callTool({ name, arguments: args })) as unknown as ToolResult;
+}
+
+function firstText(res: ToolResult): string {
+  const item = res.content.find((c) => c.type === 'text');
+  if (!item?.text) throw new Error(`no text content in ${JSON.stringify(res)}`);
+  return item.text;
+}
+
+function json<T>(res: ToolResult): T {
+  return JSON.parse(firstText(res)) as T;
+}
+
+beforeAll(async () => {
+  workDir = await mkdtemp(join(tmpdir(), 'sangam-mcp-test-'));
+  projectDir = join(workDir, 'project');
+  sourceMp4 = join(workDir, 'source.mp4');
+
+  // 6s moving test pattern with a sine tone.
+  await execFileAsync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=duration=6:size=640x360:rate=30',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6:sample_rate=48000',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-shortest', sourceMp4,
+  ]);
+
+  // Stub ai-worker so the transcribe success path is exercised end to end.
+  const aiWorkerSrc = join(workDir, 'ai-worker-stub');
+  await mkdir(join(aiWorkerSrc, 'sangam_ai'), { recursive: true });
+  await writeFile(join(aiWorkerSrc, 'sangam_ai', '__init__.py'), '');
+  await writeFile(
+    join(aiWorkerSrc, 'sangam_ai', 'transcribe.py'),
+    [
+      'import argparse, json',
+      'p = argparse.ArgumentParser()',
+      "p.add_argument('--input'); p.add_argument('--backend'); p.add_argument('--lang'); p.add_argument('--format')",
+      'a = p.parse_args()',
+      'print(json.dumps({"backend": a.backend, "lang": a.lang, "words": [',
+      '  {"text": "kya", "start": 0.5, "end": 0.9},',
+      '  {"text": "scene", "start": 0.95, "dur": 0.4},',
+      '  {"text": "hai", "start": 1.4, "dur": 0.4, "line": 1},',
+      ']}))',
+      '',
+    ].join('\n'),
+  );
+
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) env[k] = v;
+  }
+  env['SANGAM_AI_WORKER'] = aiWorkerSrc;
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ['--import', 'tsx', join(PKG_ROOT, 'src', 'server.ts')],
+    cwd: PKG_ROOT,
+    env,
+    stderr: 'pipe',
+  });
+  client = new Client({ name: 'sangam-mcp-test', version: '0.0.1' });
+  await client.connect(transport);
+}, 60_000);
+
+afterAll(async () => {
+  await client?.close();
+  if (workDir) await rm(workDir, { recursive: true, force: true });
+});
+
+describe('sangam MCP server', () => {
+  let mediaId: string;
+  let trackId: string;
+  let clipId: string;
+  let snapshotId: string;
+
+  it('creates a project with the expected layout', async () => {
+    const res = await call('create_project', {
+      directory: projectDir,
+      name: 'Test Short',
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
+    expect(res.isError).toBeFalsy();
+    const body = json<{ ok: boolean; projectPath: string }>(res);
+    expect(body.ok).toBe(true);
+    expect(body.projectPath).toBe(join(projectDir, 'project.sangam'));
+  }, 30_000);
+
+  it('imports media with probe info (copying into media/)', async () => {
+    const res = await call('import_media', { path: sourceMp4, copy: true });
+    expect(res.isError).toBeFalsy();
+    const body = json<{
+      mediaId: string;
+      media: { kind: string; durationSeconds: number; hasAudio: boolean; path: string };
+    }>(res);
+    mediaId = body.mediaId;
+    expect(mediaId).toMatch(/^m_/);
+    expect(body.media.kind).toBe('video');
+    expect(body.media.hasAudio).toBe(true);
+    expect(body.media.durationSeconds).toBeGreaterThan(5.5);
+    expect(body.media.durationSeconds).toBeLessThan(6.5);
+    expect(body.media.path.startsWith(join(projectDir, 'media'))).toBe(true);
+  }, 30_000);
+
+  it('applies edits: add track then add clip (seconds time input)', async () => {
+    const trackRes = await call('apply_edits', {
+      ops: [{ op: 'add_track', kind: 'video' }],
+      description: 'add V1',
+    });
+    expect(trackRes.isError).toBeFalsy();
+    const trackBody = json<{ ok: boolean; results: Array<{ created: string[] }> }>(trackRes);
+    trackId = trackBody.results[0]!.created[0]!;
+    expect(trackId).toMatch(/^t_/);
+
+    const clipRes = await call('apply_edits', {
+      ops: [{ op: 'add_clip', track: trackId, media: mediaId, start: 0 }],
+      description: 'lay the clip',
+    });
+    expect(clipRes.isError).toBeFalsy();
+    const clipBody = json<{
+      ok: boolean;
+      results: Array<{ created: string[] }>;
+      sequenceDurationSeconds: number;
+    }>(clipRes);
+    clipId = clipBody.results[0]!.created[0]!;
+    expect(clipId).toMatch(/^c_/);
+    expect(clipBody.sequenceDurationSeconds).toBeGreaterThan(5.5);
+  }, 30_000);
+
+  it('summarizes the timeline: 1 track, 1 clip', async () => {
+    const res = await call('get_project_summary');
+    expect(res.isError).toBeFalsy();
+    const summary = json<{
+      durationSeconds: number;
+      mediaCount: number;
+      tracks: Array<{ id: string; clipCount: number; clips: Array<{ id: string }> }>;
+    }>(res);
+    expect(summary.mediaCount).toBe(1);
+    expect(summary.tracks).toHaveLength(1);
+    expect(summary.tracks[0]!.clipCount).toBe(1);
+    expect(summary.tracks[0]!.clips[0]!.id).toBe(clipId);
+    expect(summary.durationSeconds).toBeGreaterThan(5.5);
+    expect(summary.durationSeconds).toBeLessThan(6.5);
+  }, 15_000);
+
+  it('returns a real PNG frame from get_frame', async () => {
+    const res = await call('get_frame', { at: 1, width: 320, quality: 'draft' });
+    expect(res.isError).toBeFalsy();
+    const image = res.content.find((c) => c.type === 'image');
+    expect(image).toBeDefined();
+    expect(image!.mimeType).toBe('image/png');
+    const png = Buffer.from(image!.data!, 'base64');
+    expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(firstText(res)).toContain('1.000s');
+  }, 30_000);
+
+  it('snapshot -> bad edit fails with machine-readable issues, good edit + undo succeed', async () => {
+    const snapRes = await call('snapshot_project', { label: 'before experiments' });
+    snapshotId = json<{ snapshotId: string }>(snapRes).snapshotId;
+    expect(snapshotId).toMatch(/^snap_/);
+
+    const bad = await call('apply_edits', {
+      ops: [{ op: 'add_clip', track: 't_does_not_exist', media: mediaId, start: 0 }],
+      description: 'bad edit',
+    });
+    expect(bad.isError).toBe(true);
+    const badBody = json<{
+      ok: boolean;
+      failedOpIndex: number;
+      issues: Array<{ code: string; path: string; message: string }>;
+    }>(bad);
+    expect(badBody.ok).toBe(false);
+    expect(badBody.failedOpIndex).toBe(0);
+    expect(badBody.issues.length).toBeGreaterThan(0);
+    expect(badBody.issues[0]!.code).toBe('ref.missing_track');
+
+    // The failed batch must not have touched the document.
+    const summary = json<{ tracks: Array<{ clipCount: number }> }>(await call('get_project_summary'));
+    expect(summary.tracks[0]!.clipCount).toBe(1);
+
+    const good = await call('apply_edits', {
+      ops: [{ op: 'set_clip_props', clip: clipId, volume: 0.5 }],
+      description: 'duck the clip',
+    });
+    expect(good.isError).toBeFalsy();
+
+    const undone = json<{ undone: boolean }>(await call('undo'));
+    expect(undone.undone).toBe(true);
+    const clip = json<{ clip: { volume: number } }>(await call('get_clip', { clipId }));
+    expect(clip.clip.volume).toBe(1);
+  }, 30_000);
+
+  it('transcribes via the stub ai-worker and adds captions from the words', async () => {
+    const res = await call('transcribe', { mediaId });
+    expect(res.isError).toBeFalsy();
+    const body = json<{
+      ok: boolean;
+      words: Array<{ text: string; start: number; dur: number; line: number }>;
+      stats: { wordCount: number; backend: string; lang: string };
+    }>(res);
+    expect(body.ok).toBe(true);
+    expect(body.stats.wordCount).toBe(3);
+    expect(body.stats.backend).toBe('auto');
+    expect(body.stats.lang).toBe('hinglish');
+    // end-form word converted to dur; explicit line index preserved.
+    expect(body.words[0]).toEqual({ text: 'kya', start: 0.5, dur: 0.4, line: 0 });
+    expect(body.words[2]!.line).toBe(1);
+
+    const caps = await call('add_captions', { words: body.words, style: 'word_pop', lang: 'hi-Latn' });
+    expect(caps.isError).toBeFalsy();
+    const capsBody = json<{ ok: boolean; captionTrackId: string; wordCount: number }>(caps);
+    expect(capsBody.ok).toBe(true);
+    expect(capsBody.captionTrackId).toMatch(/^cap_/);
+    expect(capsBody.wordCount).toBe(3);
+  }, 30_000);
+
+  it('exports via the job queue and produces a sane h264+aac mp4', async () => {
+    const startRes = await call('start_export', { fileName: 'final.mp4' });
+    expect(startRes.isError).toBeFalsy();
+    const { jobId, outputPath } = json<{ jobId: string; outputPath: string }>(startRes);
+    expect(jobId).toMatch(/^job_/);
+
+    let state = 'queued';
+    let result: { outputPath: string; durationSeconds: number } | undefined;
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+      const status = json<{
+        state: string;
+        error?: string;
+        result?: { outputPath: string; durationSeconds: number };
+      }>(await call('get_job_status', { jobId }));
+      state = status.state;
+      if (state === 'done') {
+        result = status.result!;
+        break;
+      }
+      if (state === 'error') throw new Error(`export failed: ${status.error}`);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    expect(state).toBe('done');
+    expect(result!.outputPath).toBe(outputPath);
+
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', outputPath,
+    ]);
+    const probed = JSON.parse(stdout) as {
+      format?: { duration?: string };
+      streams?: Array<{ codec_type?: string; codec_name?: string }>;
+    };
+    expect(Math.abs(Number(probed.format?.duration) - 6)).toBeLessThanOrEqual(0.3);
+    expect(probed.streams?.find((s) => s.codec_type === 'video')?.codec_name).toBe('h264');
+    expect(probed.streams?.find((s) => s.codec_type === 'audio')?.codec_name).toBe('aac');
+
+    // Safety: a second export to the same file must refuse without overwrite.
+    const clobber = await call('start_export', { fileName: 'final.mp4' });
+    expect(clobber.isError).toBe(true);
+    expect(firstText(clobber)).toContain('overwrite');
+  }, 90_000);
+});

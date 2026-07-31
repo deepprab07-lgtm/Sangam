@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sangam-ai-worker"
+version = "0.0.1"
+description = "Sangam AI worker sidecar: Hinglish transcription and silence analysis CLIs (Phase 0)."
+requires-python = ">=3.11"
+# Runtime is stdlib-only by design: the mock path (CI, offline dev) must never
+# pull model machinery. Real ASR is the optional "asr" extra.
+dependencies = []
+
+[project.optional-dependencies]
+asr = ["faster-whisper>=1.0.0"]
+# Enhance & Smooth GPU model backends (SANGAM_ENHANCE_BACKEND=rife|realesrgan,
+# RTX 4060-class baseline per Doc 03 section 1). Not wired to real inference
+# yet (Phase 2) — these extras exist so the install hint in
+# backends/rife.py / backends/realesrgan.py has something to point at.
+rife = ["rife-ncnn-vulkan-python"]
+realesrgan = ["realesrgan"]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

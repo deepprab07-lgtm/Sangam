@@ -1,0 +1,239 @@
+// @vitest-environment node
+/**
+ * Engine host tests: drive the command handler map directly (no HTTP) through
+ * the same wire shapes the UI uses, then one HTTP smoke test against
+ * dev-server.ts on an ephemeral port.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { promisify } from 'node:util';
+import type { TimelineSummary } from '@sangam/engine';
+import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from '../src/host/handlers.ts';
+import { startDevServer } from '../src/host/dev-server.ts';
+import { isCommandError, type CommandMap, type CommandName } from '../src/shared/commands.ts';
+
+const execFileAsync = promisify(execFile);
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+let workDir: string;
+let projectDir: string;
+let sourceMp4: string;
+let state: HostState;
+let handlers: CommandHandlers;
+
+/** Typed call that throws on error envelopes — for the happy paths. */
+async function call<C extends CommandName>(
+  cmd: C,
+  args: CommandMap[C]['args'],
+): Promise<CommandMap[C]['result']> {
+  const res = await dispatchCommand(handlers, cmd, args);
+  if (isCommandError(res)) {
+    throw new Error(`${cmd} failed: ${res.error.code}: ${res.error.message}`);
+  }
+  return res as CommandMap[C]['result'];
+}
+
+beforeAll(async () => {
+  workDir = await mkdtemp(join(tmpdir(), 'sangam-host-test-'));
+  projectDir = join(workDir, 'project');
+  sourceMp4 = join(workDir, 'source.mp4');
+
+  // 4s moving test pattern with a sine tone.
+  await execFileAsync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=duration=4:size=640x360:rate=30',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4:sample_rate=48000',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-shortest', sourceMp4,
+  ]);
+
+  state = { session: null };
+  handlers = createHandlers(state);
+}, 60_000);
+
+afterAll(async () => {
+  if (workDir) await rm(workDir, { recursive: true, force: true });
+});
+
+describe('engine host handlers', () => {
+  let mediaId: string;
+  let trackId: string;
+  let clipId: string;
+
+  it('rejects commands before any project is open', async () => {
+    const res = await dispatchCommand(handlers, 'get_summary', {});
+    expect(isCommandError(res)).toBe(true);
+    if (isCommandError(res)) expect(res.error.code).toBe('no_project');
+  });
+
+  it('creates a project and makes it active', async () => {
+    const created = await call('create_project', {
+      directory: projectDir,
+      name: 'Host Test',
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
+    expect(created.projectId).toMatch(/^proj_/);
+    expect(created.directory).toBe(projectDir);
+    expect(state.session).not.toBeNull();
+  }, 30_000);
+
+  it('imports media (copy defaults to true → file lands in media/)', async () => {
+    const imported = await call('import_media', { path: sourceMp4 });
+    mediaId = imported.mediaId;
+    expect(mediaId).toMatch(/^m_/);
+    expect(imported.kind).toBe('video');
+    expect(imported.durationSeconds).toBeGreaterThan(3.5);
+    expect(imported.durationSeconds).toBeLessThan(4.5);
+
+    const listed = await call('list_media', {});
+    expect(listed.media).toHaveLength(1);
+    const item = listed.media[0]!;
+    expect(item.id).toBe(mediaId);
+    expect(item.hasAudio).toBe(true);
+    expect(item.width).toBe(640);
+    expect(item.path.startsWith(join(projectDir, 'media'))).toBe(true);
+  }, 30_000);
+
+  it('applies edits: add_track then add_clip, with auto-snapshots', async () => {
+    const trackRes = await call('apply_edits', {
+      ops: [{ op: 'add_track', kind: 'video' }],
+      description: 'add V1',
+    });
+    expect(trackRes.ok).toBe(true);
+    expect(trackRes.autoSnapshotId).toMatch(/^snap_/);
+    trackId = trackRes.results![0]!.created[0]!;
+    expect(trackId).toMatch(/^t_/);
+
+    const clipRes = await call('apply_edits', {
+      ops: [{ op: 'add_clip', track: trackId, media: mediaId, start: 0 }],
+      description: 'lay the clip',
+    });
+    expect(clipRes.ok).toBe(true);
+    clipId = clipRes.results![0]!.created[0]!;
+    expect(clipId).toMatch(/^c_/);
+  }, 30_000);
+
+  it('summarizes the timeline: 1 track, 1 clip, ~4s', async () => {
+    const summary = await call('get_summary', {});
+    expect(summary.name).toBe('Host Test');
+    expect(summary.mediaCount).toBe(1);
+    expect(summary.tracks).toHaveLength(1);
+    expect(summary.tracks[0]!.clipCount).toBe(1);
+    expect(summary.tracks[0]!.clips[0]!.id).toBe(clipId);
+    expect(summary.durationSeconds).toBeGreaterThan(3.5);
+    expect(summary.durationSeconds).toBeLessThan(4.5);
+  }, 15_000);
+
+  it('renders a real PNG via get_frame', async () => {
+    const frame = await call('get_frame', { at: 1, width: 320 });
+    expect(frame.widthPx).toBe(320);
+    expect(frame.heightPx).toBeGreaterThan(0);
+    expect(frame.atSeconds).toBeCloseTo(1, 2);
+    const png = Buffer.from(frame.pngBase64, 'base64');
+    expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+  }, 30_000);
+
+  it('returns {error: {code: "bad_op"}} for an invalid wire op', async () => {
+    const res = await dispatchCommand(handlers, 'apply_edits', {
+      ops: [{ op: 'explode_timeline' }],
+    });
+    expect(isCommandError(res)).toBe(true);
+    if (isCommandError(res)) {
+      expect(res.error.code).toBe('bad_op');
+      expect(res.error.issues).toBeDefined();
+    }
+  });
+
+  it('returns ok:false with issues for a valid op that breaks a rule', async () => {
+    const res = await call('apply_edits', {
+      ops: [{ op: 'add_clip', track: 't_does_not_exist', media: mediaId, start: 0 }],
+      description: 'bad edit',
+    });
+    expect(res.ok).toBe(false);
+    expect(res.issues![0]!.code).toBe('ref.missing_track');
+    // The failed batch must not have touched the document.
+    const summary = await call('get_summary', {});
+    expect(summary.tracks[0]!.clipCount).toBe(1);
+  });
+
+  it('rejects an unknown command', async () => {
+    const res = await dispatchCommand(handlers, 'sudo_rm_rf', {});
+    expect(isCommandError(res)).toBe(true);
+    if (isCommandError(res)) expect(res.error.code).toBe('unknown_command');
+  });
+
+  it('undoes the last change', async () => {
+    const second = await call('apply_edits', {
+      ops: [{ op: 'add_clip', track: trackId, media: mediaId, start: 10 }],
+      description: 'second clip at 10s',
+    });
+    expect(second.ok).toBe(true);
+    const grown = await call('get_summary', {});
+    expect(grown.durationSeconds).toBeGreaterThan(13);
+
+    const undone = await call('undo', {});
+    expect(undone.ok).toBe(true);
+    const summary = await call('get_summary', {});
+    expect(summary.durationSeconds).toBeLessThan(4.5);
+    expect(summary.tracks[0]!.clipCount).toBe(1);
+  });
+
+  it('serves project files via read_preview_file and rejects traversal', async () => {
+    const relative = join('media', basename(sourceMp4));
+    const served = await call('read_preview_file', { path: relative });
+    expect(served.mimeType).toBe('video/mp4');
+    expect(served.base64.length).toBeGreaterThan(1000);
+
+    for (const evil of ['../source.mp4', '..', join('media', '..', '..', 'source.mp4'), '/etc/hostname']) {
+      const res = await dispatchCommand(handlers, 'read_preview_file', { path: evil });
+      expect(isCommandError(res), `expected rejection for ${evil}`).toBe(true);
+      if (isCommandError(res)) expect(res.error.code).toBe('path_outside_project');
+    }
+  });
+
+  it('reports health', async () => {
+    const health = await call('check_health', {});
+    expect(health.ffmpeg).toContain('ffmpeg');
+    expect(health.node).toBe(process.version);
+    expect(health.project).toBe(projectDir);
+    expect(typeof health.aiWorker).toBe('boolean');
+  }, 30_000);
+});
+
+describe('HTTP dev server', () => {
+  it('boots, answers POST /api/command, 404s everything else', async () => {
+    const handle = await startDevServer({ port: 0, projectDir });
+    try {
+      const res = await fetch(`http://127.0.0.1:${handle.port}/api/command`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cmd: 'get_summary', args: {} }),
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('application/json');
+      const body: unknown = await res.json();
+      expect(isCommandError(body)).toBe(false);
+      const summary = body as TimelineSummary;
+      expect(summary.name).toBe('Host Test');
+      expect(summary.tracks[0]!.clipCount).toBe(1);
+
+      const missing = await fetch(`http://127.0.0.1:${handle.port}/nope`, { method: 'POST' });
+      expect(missing.status).toBe(404);
+
+      const badJson = await fetch(`http://127.0.0.1:${handle.port}/api/command`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: 'not json',
+      });
+      expect(badJson.status).toBe(400);
+    } finally {
+      await handle.close();
+    }
+  }, 30_000);
+});

@@ -1,0 +1,221 @@
+/**
+ * Read-side timeline queries shared by the renderer, the MCP server, and tests.
+ */
+
+import {
+  add,
+  cmp,
+  lte,
+  lt,
+  mul,
+  sub,
+  toSeconds,
+  ZERO,
+  type Clip,
+  type RationalTime,
+  type SangamDocument,
+  type Track,
+  type TransitionKind,
+} from '@sangam/formats';
+
+export function sequenceDuration(doc: SangamDocument): RationalTime {
+  let end = ZERO;
+  for (const clip of Object.values(doc.clips)) {
+    const clipEnd = add(clip.start, clip.dur);
+    if (lt(end, clipEnd)) end = clipEnd;
+  }
+  for (const cap of doc.captionTracks) {
+    for (const item of cap.items) {
+      const itemEnd = add(item.start, item.dur);
+      if (lt(end, itemEnd)) end = itemEnd;
+    }
+  }
+  return end;
+}
+
+export function videoTracksBottomUp(doc: SangamDocument): Track[] {
+  return doc.tracks.filter((t) => t.kind === 'video');
+}
+
+export function audioTracks(doc: SangamDocument): Track[] {
+  return doc.tracks.filter((t) => t.kind === 'audio');
+}
+
+/** The clip active on a track at time T, if any. */
+export function clipAt(doc: SangamDocument, track: Track, t: RationalTime): Clip | undefined {
+  for (const cid of track.clips) {
+    const clip = doc.clips[cid];
+    if (!clip) continue;
+    const end = add(clip.start, clip.dur);
+    if (lte(clip.start, t) && lt(t, end)) return clip;
+  }
+  return undefined;
+}
+
+/** Map a timeline time inside a clip to the source-media time it reads. */
+export function sourceTimeAt(clip: Clip, t: RationalTime): RationalTime {
+  const offset = add(clip.in, {
+    num: (t.num * clip.start.den - clip.start.num * t.den) * clip.speed.num,
+    den: t.den * clip.start.den * clip.speed.den,
+  });
+  return offset;
+}
+
+export interface SourceWord {
+  text: string;
+  /** Time in the SOURCE media. */
+  start: RationalTime;
+  dur: RationalTime;
+  line: number;
+}
+
+/**
+ * Remap transcript words from source-media time to timeline time through the
+ * clips of that media. A transcript describes the source; after cuts, only
+ * words inside a placed clip's source range survive, shifted (and re-lined)
+ * to where that clip sits on the timeline. Words falling in removed material
+ * are dropped; words spanning a clip's out-point are clamped to it.
+ */
+export function remapWordsToTimeline(
+  doc: SangamDocument,
+  mediaId: string,
+  words: SourceWord[],
+): SourceWord[] {
+  const clips = Object.values(doc.clips)
+    .filter((c) => c.media === mediaId)
+    .sort((a, b) => cmp(a.start, b.start));
+
+  const out: SourceWord[] = [];
+  let lineOffset = 0;
+  let lastSourceLine = -1;
+
+  for (const clip of clips) {
+    const sourceLen = mul(clip.dur, clip.speed);
+    const sourceEnd = add(clip.in, sourceLen);
+    for (const word of words) {
+      if (lt(word.start, clip.in) || !lt(word.start, sourceEnd)) continue;
+      // timeline = clip.start + (word.start - clip.in) / speed
+      const offsetInClip = mul(sub(word.start, clip.in), {
+        num: clip.speed.den,
+        den: clip.speed.num,
+      });
+      const start = add(clip.start, offsetInClip);
+      const wordSourceEnd = add(word.start, word.dur);
+      const clampedDur = lte(wordSourceEnd, sourceEnd)
+        ? mul(word.dur, { num: clip.speed.den, den: clip.speed.num })
+        : mul(sub(sourceEnd, word.start), { num: clip.speed.den, den: clip.speed.num });
+      if (word.line !== lastSourceLine) {
+        // New source line — allocate the next timeline line index so lines
+        // never merge across cut boundaries.
+        lineOffset += 1;
+        lastSourceLine = word.line;
+      }
+      out.push({ text: word.text, start, dur: clampedDur, line: lineOffset - 1 });
+    }
+    // Force a line break at every cut.
+    lastSourceLine = -1;
+  }
+  return out;
+}
+
+export interface TimelineSummary {
+  projectId: string;
+  name: string;
+  settings: { width: number; height: number; fps: string; sampleRate: number };
+  durationSeconds: number;
+  mediaCount: number;
+  tracks: Array<{
+    id: string;
+    kind: string;
+    name: string;
+    clipCount: number;
+    clips: Array<{
+      id: string;
+      media: string;
+      startSeconds: number;
+      durationSeconds: number;
+      inSeconds: number;
+      speed: string;
+      hasCrop: boolean;
+      fxCount: number;
+    }>;
+  }>;
+  captionTracks: Array<{
+    id: string;
+    style: string;
+    lang: string;
+    wordCount: number;
+    firstWords: string;
+  }>;
+  /** Transitions sitting on cuts (Doc 01 §4.7); empty when the doc has none. */
+  transitions: Array<{
+    id: string;
+    track: string;
+    fromClip: string;
+    kind: TransitionKind;
+    durSeconds: number;
+    cutSeconds: number;
+  }>;
+}
+
+/**
+ * A compact, token-friendly summary of the whole timeline: what an agent reads
+ * before deciding what to inspect in detail (Doc 02 §6.1 — never dump the
+ * whole document).
+ */
+export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
+  return {
+    projectId: doc.id,
+    name: doc.name,
+    settings: {
+      width: doc.settings.width,
+      height: doc.settings.height,
+      fps: `${doc.settings.fps.num}/${doc.settings.fps.den}`,
+      sampleRate: doc.settings.sampleRate,
+    },
+    durationSeconds: toSeconds(sequenceDuration(doc)),
+    mediaCount: Object.keys(doc.media).length,
+    tracks: doc.tracks.map((track) => ({
+      id: track.id,
+      kind: track.kind,
+      name: track.name,
+      clipCount: track.clips.length,
+      clips: track.clips
+        .map((cid) => doc.clips[cid])
+        .filter((c): c is Clip => c !== undefined)
+        .sort((a, b) => cmp(a.start, b.start))
+        .map((clip) => ({
+          id: clip.id,
+          media: clip.media,
+          startSeconds: toSeconds(clip.start),
+          durationSeconds: toSeconds(clip.dur),
+          inSeconds: toSeconds(clip.in),
+          speed: `${clip.speed.num}/${clip.speed.den}`,
+          hasCrop: clip.crop !== undefined,
+          fxCount: clip.fx.length,
+        })),
+    })),
+    captionTracks: doc.captionTracks.map((cap) => ({
+      id: cap.id,
+      style: cap.style,
+      lang: cap.lang,
+      wordCount: cap.items.length,
+      firstWords: cap.items
+        .slice(0, 8)
+        .map((w) => w.text)
+        .join(' '),
+    })),
+    transitions: Object.values(doc.transitions ?? {}).map((tr) => {
+      const fromClip = doc.clips[tr.fromClip];
+      const cutSeconds = fromClip !== undefined ? toSeconds(add(fromClip.start, fromClip.dur)) : 0;
+      return {
+        id: tr.id,
+        track: tr.track,
+        fromClip: tr.fromClip,
+        kind: tr.kind,
+        durSeconds: toSeconds(tr.dur),
+        cutSeconds,
+      };
+    }),
+  };
+}

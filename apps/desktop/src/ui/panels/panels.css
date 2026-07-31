@@ -1,0 +1,617 @@
+/*
+ * Edit-workspace panel styles (bin / viewer / timeline). Extends theme.css —
+ * tokens only, 4px grid, radius 6px. The timeline NEVER animates: every
+ * transition is explicitly disabled on clips, ghost and playhead (Doc 04
+ * allows motion on the playhead only; v0 keeps it instant too).
+ */
+
+/* ---------- media bin ---------- */
+
+.bin-import {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.bin-import input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.bin-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.bin-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bin-item:hover {
+  background: var(--bg-raised);
+}
+
+/* Selected-card fill on dark = red-tint per the token table. */
+.bin-item.selected {
+  background: var(--red-tint);
+}
+
+.bin-item.selected .bin-name {
+  color: var(--text-bright);
+}
+
+.bin-kind {
+  width: 26px;
+  height: 20px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.bin-kind.video {
+  color: var(--wave-music);
+  background: rgba(110, 155, 216, 0.14);
+}
+
+.bin-kind.audio {
+  color: var(--wave-dialogue);
+  background: rgba(123, 198, 126, 0.12);
+}
+
+.bin-kind.image {
+  color: var(--text-muted);
+  background: rgba(138, 143, 152, 0.16);
+}
+
+.bin-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bin-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bin-meta {
+  font-size: 11px;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.bin-meta .timecode {
+  font-size: 11px;
+}
+
+.bin-proxy-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--red);
+  background: var(--red-tint);
+  border: 1px solid #7c343a;
+  border-radius: 3px;
+  padding: 1px 4px;
+  flex: none;
+}
+
+.bin-proxy-btn {
+  flex: none;
+  font-size: 10px;
+  padding: 3px 6px;
+  white-space: nowrap;
+}
+
+.bin-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.bin-status {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 11px;
+  border-top: 1px solid var(--border);
+  word-break: break-word;
+}
+
+/* ---------- viewer ---------- */
+
+.viewer-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.viewer-frame-box {
+  position: relative;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  /* The sequence frame is often mostly black; a hairline keeps its bounds
+     legible against the black stage. */
+  outline: 1px solid var(--border);
+}
+
+.viewer-frame-box img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  user-select: none;
+}
+
+.viewer-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+}
+
+.viewer-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  z-index: 3;
+  cursor: pointer;
+}
+
+.viewer-preview-chip {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+}
+
+.viewer-claude-chip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+}
+
+.viewer-transport {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+}
+
+.viewer-status {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  border-top: 1px solid var(--border);
+  word-break: break-word;
+}
+
+/* ---------- timeline ---------- */
+
+.tl-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tl-toolbar .tl-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 4px;
+  flex: none;
+}
+
+.tl-issue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  margin-left: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.tl-canvas {
+  position: relative;
+  min-height: 100%;
+}
+
+.tl-row {
+  display: flex;
+  border-bottom: 1px solid var(--border);
+}
+
+.tl-row.video {
+  height: 48px;
+}
+
+.tl-row.audio {
+  height: 40px;
+}
+
+.tl-row.caption {
+  height: 28px;
+}
+
+.tl-ruler-row {
+  height: 26px;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+
+.tl-lane {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.tl-head {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  width: 132px;
+  flex: none;
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 8px;
+  overflow: hidden;
+}
+
+.tl-head-kind {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex: none;
+}
+
+.tl-head-name {
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.tl-head-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 0;
+  flex: none;
+}
+
+.tl-head-btn {
+  padding: 2px 3px;
+  border-radius: 4px;
+}
+
+.tl-corner {
+  height: 100%;
+  background: var(--bg-panel);
+  z-index: 5;
+}
+
+.tl-ruler {
+  position: relative;
+  height: 100%;
+  background: var(--bg-panel);
+  cursor: ew-resize;
+  overflow: hidden;
+  user-select: none;
+}
+
+.tl-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 6px;
+  background: var(--border);
+  pointer-events: none;
+}
+
+.tl-tick.major {
+  height: 11px;
+  background: #3a3e47;
+}
+
+.tl-tick-label {
+  position: absolute;
+  bottom: 9px;
+  left: 3px;
+  font-size: 9px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tl-mark {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  background: var(--text-bright);
+  pointer-events: none;
+}
+
+.tl-mark-flag {
+  position: absolute;
+  top: 0;
+  font-size: 8px;
+  font-weight: 700;
+  color: var(--text-bright);
+  line-height: 1;
+}
+
+.tl-mark-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.07);
+  pointer-events: none;
+}
+
+/* Clips: instant geometry, no transitions ever. */
+.tl-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  transition: none !important;
+}
+
+.tl-clip.selected {
+  border: 2px solid var(--text-bright);
+  padding: 0 7px;
+}
+
+.tl-clip.caption {
+  background: var(--red-tint);
+  border-color: #7c343a;
+  color: var(--text-bright);
+  cursor: default;
+  top: 3px;
+  bottom: 3px;
+}
+
+/* Decorative waveform strip: bottom 40% of the chip, low opacity, never
+   affects chip geometry or intercepts drag/trim pointer events. */
+.tl-clip-waveform {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 40%;
+  width: 100%;
+  object-fit: fill;
+  opacity: 0.5;
+  pointer-events: none;
+  user-select: none;
+}
+
+.tl-clip-name {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.tl-clip-dur {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-left: auto;
+  flex: none;
+}
+
+.tl-clip.caption .tl-clip-name {
+  color: var(--text-bright);
+}
+
+.tl-trim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 1;
+}
+
+.tl-trim.in {
+  left: 0;
+}
+
+.tl-trim.out {
+  right: 0;
+}
+
+.tl-clip:hover .tl-trim,
+.tl-clip.selected .tl-trim {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* Transition marker: bowtie/hourglass centered on the cut, top edge of the
+   lane, red-tint per the caption-chip convention. Never animates. */
+.tl-transition {
+  position: absolute;
+  top: 0;
+  height: 14px;
+  background: var(--red-tint);
+  border: 1px solid #7c343a;
+  clip-path: polygon(0 0, 100% 0, 0 100%, 100% 100%);
+  cursor: pointer;
+  z-index: 2;
+  transition: none !important;
+}
+
+.tl-transition.selected {
+  border: 2px solid var(--text-bright);
+}
+
+/* Transition controls embedded in the timeline toolbar (add/update/remove). */
+.tl-transition-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tl-transition-controls select,
+.tl-transition-controls input {
+  font-size: 11px;
+  padding: 3px 6px;
+}
+
+.tl-transition-controls input[type='number'] {
+  width: 56px;
+}
+
+/* Ghost outline while dragging: dashed red (Doc 04 pending-change grammar). */
+.tl-ghost {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border: 1.5px dashed var(--red);
+  border-radius: var(--radius);
+  pointer-events: none;
+  z-index: 2;
+  transition: none !important;
+}
+
+/* The one red vertical: the playhead. */
+.tl-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--red);
+  pointer-events: none;
+  z-index: 2;
+  transition: none !important;
+}
+
+/* Playhead marker inside the (sticky) ruler strip: cap + line segment. */
+.tl-ruler-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--red);
+  pointer-events: none;
+  z-index: 2;
+  transition: none !important;
+}
+
+.tl-playhead-cap {
+  position: absolute;
+  top: 0;
+  left: -4px;
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 7px solid var(--red);
+}
+
+/* ---------- viewer safe zones ---------- */
+
+.safezone {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.safezone-rect {
+  position: absolute;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 2px;
+}
+
+.safezone-rect.action {
+  inset: 5%;
+}
+
+.safezone-rect.title {
+  inset: 10%;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.safezone-label {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* ---------- shared ---------- */
+
+.spin {
+  animation: sangam-spin 900ms linear infinite;
+}
+
+@keyframes sangam-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
