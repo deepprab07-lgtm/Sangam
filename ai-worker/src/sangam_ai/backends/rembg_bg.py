@@ -57,6 +57,14 @@ def device() -> str:
     try:
         import onnxruntime  # type: ignore[import-untyped]
 
+        # ORT 1.21+: load CUDA/cuDNN DLLs from nvidia pip wheels if present
+        # (Windows especially — without this the provider can exist but fail).
+        preload = getattr(onnxruntime, "preload_dlls", None)
+        if preload is not None:
+            try:
+                preload()
+            except Exception:  # noqa: BLE001 — diagnostic path, never fatal
+                pass
         if "CUDAExecutionProvider" in onnxruntime.get_available_providers():
             return "cuda"
     except ImportError:
@@ -64,6 +72,30 @@ def device() -> str:
     return "cpu"
 
 
+def ort_packages() -> str:
+    """Which onnxruntime distributions are installed — the CPU package
+    shadowing onnxruntime-gpu is the #1 cause of silent CPU inference."""
+    from importlib import metadata
+
+    found = []
+    for dist in ("onnxruntime", "onnxruntime-gpu", "onnxruntime-directml"):
+        try:
+            found.append(f"{dist}=={metadata.version(dist)}")
+        except metadata.PackageNotFoundError:
+            continue
+    return ", ".join(found) if found else "no onnxruntime distribution found"
+
+
+def cuda_hint() -> str:
+    return (
+        f"onnxruntime has no CUDAExecutionProvider — inference runs on CPU. Installed: {ort_packages()}. "
+        "Fix: python -m pip uninstall -y onnxruntime onnxruntime-gpu && python -m pip install onnxruntime-gpu "
+        "(RTX 50-series needs the LATEST onnxruntime-gpu). "
+        "Full report: python -m sangam_ai.doctor"
+    )
+
+
+# Kept for backward reference; prefer cuda_hint() which names installed packages.
 CUDA_HINT = (
     "onnxruntime has no CUDAExecutionProvider — inference will run on CPU. "
     'For GPU: pip uninstall onnxruntime && pip install onnxruntime-gpu '

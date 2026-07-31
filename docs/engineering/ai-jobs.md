@@ -43,6 +43,14 @@ frames piped out, matte piped back in as gray rawvideo, `alphamerge` +
 - `blur` — background gaussian-blurred by `--blur` sigma, subject sharp.
 - `color` — subject over a solid `--bg-color` card (default `0x00FF00`).
 
+Results and estimates carry `backendDetail` (why this backend was chosen,
+naming the exact interpreter) and, for the model backend, `device`
+(`cuda` | `cpu` from onnxruntime's provider list; the session is created
+CUDA-first). **`python -m sangam_ai.doctor`** prints a one-shot environment
+report — interpreter, onnxruntime distribution(s), providers, rembg state —
+with targeted pip advice (e.g. the CPU `onnxruntime` package shadowing
+`onnxruntime-gpu`, the top real-world cause of silent CPU inference).
+
 **Honest mock caveat:** the always-available backend is a deterministic
 centered soft-rectangle matte (central 60% opaque, feathered edge). It is a
 non-ML stand-in that exists only to exercise the pipeline in tests/CI and on

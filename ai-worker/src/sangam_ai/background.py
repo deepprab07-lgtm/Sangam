@@ -294,7 +294,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         else f"mock matte (pipeline test only, NOT a real segmentation) — {availability}"
     )
     if chosen == "model" and device == "cpu":
-        backend_detail += f"; {model_backend.CUDA_HINT}"
+        backend_detail += f"; {model_backend.cuda_hint()}"
 
     try:
         info = probe_media(args.input)
