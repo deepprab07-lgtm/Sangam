@@ -51,6 +51,18 @@ export interface ActiveTransition {
   cutTime: RationalTime;
 }
 
+/** The transition (if any) sitting on the cut immediately after `clip` on `track`. */
+export function transitionAfterClip(
+  doc: SangamDocument,
+  track: Track,
+  clip: Clip,
+): Transition | undefined {
+  for (const tr of Object.values(doc.transitions ?? {})) {
+    if (tr.track === track.id && tr.fromClip === clip.id) return tr;
+  }
+  return undefined;
+}
+
 /** The transition active on a track at time t, if t falls inside its window. */
 export function transitionAt(
   doc: SangamDocument,

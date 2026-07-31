@@ -8,6 +8,13 @@
  *    yet and is ignored in Phase 0), then scaled to FIT inside the sequence
  *    frame preserving aspect (centered, letterboxed), then overlaid.
  *  - Captions burn in via a generated ASS file and the libass "ass" filter.
+ *  - Transitions: exportSequence groups each track's touching clips into
+ *    "runs" (see the Run type below). A run with no transitions keeps the
+ *    plain per-clip overlay path above unchanged; a run with a transition
+ *    becomes one chained xfade stream with extended decode handles, then
+ *    that whole run is placed on the timeline as a single overlay (offset
+ *    derivation documented at its call site in exportSequence). Audio stays
+ *    a hard, per-clip cut through a transition in this v0 (no acrossfade).
  *
  * Determinism: inputs and filters are emitted in stable order (tracks
  * bottom-up, clips by start time), all numbers are fixed-point formatted, and
@@ -35,10 +42,11 @@ import {
   type RationalTime,
   type SangamDocument,
   type Track,
+  type Transition,
 } from '@sangam/formats';
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
 import { effectFilters } from './effects.js';
-import { XFADE_BY_KIND, transitionAt } from './transitions.js';
+import { XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
 import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
 import type {
@@ -121,6 +129,79 @@ function clipsByStart(doc: SangamDocument, track: Track): Clip[] {
 interface ClipWithMedia {
   clip: Clip;
   media: MediaItem;
+}
+
+/**
+ * A maximal chain of touching (end == next.start exactly) clips on one
+ * track, in start order. `transitions[i]` is the transition (if any) on the
+ * cut between `clips[i]` and `clips[i + 1]`; a run may freely mix hard cuts
+ * (undefined) and transitions — exportSequence below folds hard cuts into
+ * the same chained stream via `concat` when a run contains any transition,
+ * or keeps every clip on the pre-existing per-clip overlay path when it
+ * doesn't (byte-identical to the transition-unaware exporter).
+ */
+interface Run {
+  clips: Clip[];
+  transitions: (Transition | undefined)[];
+}
+
+function groupRuns(doc: SangamDocument, track: Track, clips: Clip[]): Run[] {
+  const runs: Run[] = [];
+  let current: Clip[] = [];
+  let transitions: (Transition | undefined)[] = [];
+  for (const clip of clips) {
+    if (current.length > 0) {
+      const prev = current[current.length - 1]!;
+      if (cmp(add(prev.start, prev.dur), clip.start) === 0) {
+        transitions.push(transitionAfterClip(doc, track, prev));
+        current.push(clip);
+        continue;
+      }
+      runs.push({ clips: current, transitions });
+      current = [];
+      transitions = [];
+    }
+    current.push(clip);
+  }
+  if (current.length > 0) runs.push({ clips: current, transitions });
+  return runs;
+}
+
+/** Half a transition's duration, in the same (timeline) units as clip.dur. */
+function halfDur(tr: Transition): RationalTime {
+  return { num: tr.dur.num, den: tr.dur.den * 2 };
+}
+
+/**
+ * Per-segment chain for a clip inside a transition run: retime, crop, fx,
+ * fit — then (unlike the plain per-clip path) pad to the exact sequence size
+ * and force yuv420p, because xfade requires every input to match exactly
+ * (mirrors the transition branch of renderFrame).
+ */
+function transitionSegmentSteps(
+  doc: SangamDocument,
+  clip: Clip,
+  media: MediaItem,
+  fps: RationalTime,
+  seqW: number,
+  seqH: number,
+): string[] {
+  const steps: string[] = [];
+  if (media.kind !== 'image' && (clip.speed.num !== 1 || clip.speed.den !== 1)) {
+    steps.push(`setpts=(PTS-STARTPTS)*${clip.speed.den}/${clip.speed.num}`);
+  } else {
+    steps.push('setpts=PTS-STARTPTS');
+  }
+  steps.push(`fps=${fps.num}/${fps.den}`);
+  if (clip.crop) steps.push(cropFilter(clip.crop));
+  for (const fxId of clip.fx) {
+    const effect = doc.effects[fxId];
+    if (effect) steps.push(...effectFilters(effect));
+  }
+  steps.push(fitFilter(seqW, seqH, 'bicubic'));
+  steps.push(`pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black`);
+  steps.push('format=yuv420p');
+  return steps;
 }
 
 /** Visible clips at time t, bottom-up. Muted video tracks are hidden. */
@@ -369,16 +450,6 @@ export class FfmpegRenderer implements Renderer {
     }
     const durS = sec(dur);
 
-    // Visible video clips, bottom-up track order then start order.
-    const videoEntries: ClipWithMedia[] = [];
-    for (const track of videoTracksBottomUp(doc)) {
-      if (track.muted) continue;
-      for (const clip of clipsByStart(doc, track)) {
-        const media = doc.media[clip.media];
-        if (!media || media.kind === 'audio') continue;
-        videoEntries.push({ clip, media });
-      }
-    }
     // Audible clips across all unmuted tracks (video-track clips may carry audio).
     const audioEntries: ClipWithMedia[] = [];
     for (const track of doc.tracks) {
@@ -424,34 +495,150 @@ export class FfmpegRenderer implements Renderer {
         return idx;
       };
 
+      // Transition-run segments read EXTENDED (handle) ranges that differ
+      // from a clip's nominal in/dur, so they never share `ensureInput`'s
+      // per-clip cache — each segment use gets its own trimmed input.
+      const addTransitionSegmentInput = (
+        media: MediaItem,
+        sourceIn: RationalTime,
+        sourceDur: RationalTime,
+        timelineDur: RationalTime,
+      ): number => {
+        if (media.kind === 'image') {
+          args.push('-loop', '1', '-t', sec(timelineDur), '-i', media.path);
+        } else {
+          args.push('-ss', sec(sourceIn), '-t', sec(sourceDur), '-i', media.path);
+        }
+        return nextInput++;
+      };
+
       const filters: string[] = [];
       let cur = '0:v';
-      videoEntries.forEach(({ clip, media }, i) => {
-        const k = ensureInput(clip, media);
-        const steps: string[] = [];
-        if (media.kind !== 'image' && (clip.speed.num !== 1 || clip.speed.den !== 1)) {
-          // Retime the trimmed segment: speed s maps source PTS p to p/s.
-          steps.push(`setpts=(PTS-STARTPTS)*${clip.speed.den}/${clip.speed.num}`);
-        } else {
-          steps.push('setpts=PTS-STARTPTS');
+      // Global label counter for the plain (no-transition) per-clip path,
+      // incremented in exactly the track-bottom-up / start-order sequence the
+      // pre-transition-aware exporter used, so a document with zero
+      // transitions produces a byte-identical filter graph to before.
+      let plainClipIdx = 0;
+      // Unique label namespace per chained transition run.
+      let runToken = 0;
+
+      for (const track of videoTracksBottomUp(doc)) {
+        if (track.muted) continue;
+        const trackClips = clipsByStart(doc, track).filter((c) => {
+          const media = doc.media[c.media];
+          return media !== undefined && media.kind !== 'audio';
+        });
+
+        for (const run of groupRuns(doc, track, trackClips)) {
+          const hasTransition = run.transitions.some((t) => t !== undefined);
+
+          if (!hasTransition) {
+            // Unchanged per-clip path (see module comment): each clip fits
+            // + centers on its own, placed on the timeline via `enable`.
+            for (const clip of run.clips) {
+              const media = doc.media[clip.media]!;
+              const k = ensureInput(clip, media);
+              const steps: string[] = [];
+              if (media.kind !== 'image' && (clip.speed.num !== 1 || clip.speed.den !== 1)) {
+                // Retime the trimmed segment: speed s maps source PTS p to p/s.
+                steps.push(`setpts=(PTS-STARTPTS)*${clip.speed.den}/${clip.speed.num}`);
+              } else {
+                steps.push('setpts=PTS-STARTPTS');
+              }
+              steps.push(`fps=${fps.num}/${fps.den}`);
+              if (clip.crop) steps.push(cropFilter(clip.crop));
+              for (const fxId of clip.fx) {
+                const effect = doc.effects[fxId];
+                if (effect) steps.push(...effectFilters(effect));
+              }
+              steps.push(fitFilter(seqW, seqH, 'bicubic'));
+              steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
+              const i = plainClipIdx++;
+              filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);
+              const start = sec(clip.start);
+              const end = sec(add(clip.start, clip.dur));
+              filters.push(
+                `[${cur}][v${i}]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=pass:` +
+                  `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
+              );
+              cur = `b${i}`;
+            }
+            continue;
+          }
+
+          // Chained xfade run. Offset derivation: each segment's timeline
+          // length L_j already includes the dur/2 "handle" extension on any
+          // side that touches a transition (see transitionSegmentSteps'
+          // caller below). Chaining segment j onto the accumulated chain of
+          // length `chainedLen` via xfade of duration D consumes D seconds of
+          // overlap, so:
+          //   offset_j   = chainedLen - D        (xfade starts D before the
+          //                                        accumulated chain's end)
+          //   chainedLen' = chainedLen + L_j - D  (the overlap is shared, not
+          //                                        summed)
+          // A hard cut (no transition on that pair) is a D=0 concatenation:
+          // chainedLen' = chainedLen + L_j, no overlap. Working the algebra
+          // through a run shows chainedLen always equals the sum of the
+          // clips' NOMINAL (non-extended) durations seen so far, i.e. the
+          // run's true timeline length — the handle extensions cancel out
+          // pairwise across each transition.
+          const token = runToken++;
+          const segLabels: string[] = [];
+          const segLens: RationalTime[] = [];
+          run.clips.forEach((clip, j) => {
+            const media = doc.media[clip.media]!;
+            const precedingTr = j > 0 ? run.transitions[j - 1] : undefined;
+            const followingTr = j < run.clips.length - 1 ? run.transitions[j] : undefined;
+            let timelineDur = clip.dur;
+            if (precedingTr) timelineDur = add(timelineDur, halfDur(precedingTr));
+            if (followingTr) timelineDur = add(timelineDur, halfDur(followingTr));
+            const sourceIn = precedingTr
+              ? sub(clip.in, mul(halfDur(precedingTr), clip.speed))
+              : clip.in;
+            const sourceDur = mul(timelineDur, clip.speed);
+            const inputIdx = addTransitionSegmentInput(media, sourceIn, sourceDur, timelineDur);
+            const steps = transitionSegmentSteps(doc, clip, media, fps, seqW, seqH);
+            const label = `rs${token}_${j}`;
+            filters.push(`[${inputIdx}:v]${steps.join(',')}[${label}]`);
+            segLabels.push(label);
+            segLens.push(timelineDur);
+          });
+
+          let curChainLabel = segLabels[0]!;
+          let chainedLen = segLens[0]!;
+          for (let j = 1; j < run.clips.length; j++) {
+            const tr = run.transitions[j - 1];
+            const segLabel = segLabels[j]!;
+            if (tr) {
+              const offset = sub(chainedLen, tr.dur);
+              const newLabel = `rx${token}_${j}`;
+              filters.push(
+                `[${curChainLabel}][${segLabel}]xfade=transition=${XFADE_BY_KIND[tr.kind]}:` +
+                  `duration=${sec(tr.dur)}:offset=${sec(offset)}[${newLabel}]`,
+              );
+              chainedLen = sub(add(chainedLen, segLens[j]!), tr.dur);
+              curChainLabel = newLabel;
+            } else {
+              const newLabel = `rc${token}_${j}`;
+              filters.push(`[${curChainLabel}][${segLabel}]concat=n=2:v=1:a=0[${newLabel}]`);
+              chainedLen = add(chainedLen, segLens[j]!);
+              curChainLabel = newLabel;
+            }
+          }
+
+          const runStart = run.clips[0]!.start;
+          const lastClip = run.clips[run.clips.length - 1]!;
+          const runEnd = add(lastClip.start, lastClip.dur);
+          const placedLabel = `rp${token}`;
+          filters.push(`[${curChainLabel}]setpts=PTS+${sec(runStart)}/TB[${placedLabel}]`);
+          const overlayLabel = `rb${token}`;
+          filters.push(
+            `[${cur}][${placedLabel}]overlay=x=0:y=0:eof_action=pass:` +
+              `enable='gte(t,${sec(runStart)})*lt(t,${sec(runEnd)})'[${overlayLabel}]`,
+          );
+          cur = overlayLabel;
         }
-        steps.push(`fps=${fps.num}/${fps.den}`);
-        if (clip.crop) steps.push(cropFilter(clip.crop));
-        for (const fxId of clip.fx) {
-          const effect = doc.effects[fxId];
-          if (effect) steps.push(...effectFilters(effect));
-        }
-        steps.push(fitFilter(seqW, seqH, 'bicubic'));
-        steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
-        filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);
-        const start = sec(clip.start);
-        const end = sec(add(clip.start, clip.dur));
-        filters.push(
-          `[${cur}][v${i}]overlay=x=(W-w)/2:y=(H-h)/2:eof_action=pass:` +
-            `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
-        );
-        cur = `b${i}`;
-      });
+      }
 
       const burnCaptions = req.burnCaptions !== false && doc.captionTracks.length > 0;
       const vTail: string[] = [];

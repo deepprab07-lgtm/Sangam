@@ -151,6 +151,26 @@ function px(raw: Buffer, width: number, x: number, y: number): [number, number, 
   return [raw[o]!, raw[o + 1]!, raw[o + 2]!];
 }
 
+/** Pull one decoded frame from an exported file at `atSeconds` as a PNG. */
+async function extractFrame(path: string, atSeconds: number): Promise<Buffer> {
+  const dir = await mkdtemp(join(tmpdir(), 'sangam-exportframe-'));
+  try {
+    const outPath = join(dir, 'frame.png');
+    // Output-side seek (after -i): decode-accurate, fine for these short clips.
+    await ffmpeg([
+      '-i', path,
+      '-ss', atSeconds.toFixed(6),
+      '-frames:v', '1',
+      '-f', 'image2',
+      '-c:v', 'png',
+      outPath,
+    ]);
+    return await readFile(outPath);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 describe('FfmpegRenderer.renderFrame', () => {
   it('returns a PNG with expected dimensions and the clip color at center', async () => {
     const doc = makeDoc({
@@ -391,6 +411,9 @@ describe('FfmpegRenderer.renderContactSheet', () => {
   }, 60_000);
 });
 
+// exportSequence + transitions: video crosses over per the run's xfade chain;
+// audio is still a hard, per-clip cut across the transition in this v0 (no
+// acrossfade) — noted here rather than as a contract field.
 describe('FfmpegRenderer.exportSequence', () => {
   it('encodes two clips back to back with captions and an SRT sidecar', async () => {
     const doc = makeDoc({
@@ -431,6 +454,110 @@ describe('FfmpegRenderer.exportSequence', () => {
       expect(srt).toContain('dusri line');
       expect(srt).toContain('-->');
       expect(srt.startsWith('1\n')).toBe(true);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports a dip-to-black transition on the cut (dark at the cut, normal either side)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [
+        // Outgoing red clip 0-4 (source 0-4 of 10s media: out-handle exists).
+        { id: 'c_a', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) },
+        // Incoming testsrc clip 4-8 reading source from 5s (pre-handle exists).
+        { id: 'c_b', media: 'm_test', start: rt(4, 1), dur: rt(4, 1), in: rt(5, 1) },
+      ],
+    });
+    doc.transitions = {
+      tr_1: { id: 'tr_1', track: 't_v1', fromClip: 'c_a', kind: 'dip_black', dur: rt(1, 1) },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-transition-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath, crf: 28 });
+      expect(Math.abs(result.durationSeconds - 8)).toBeLessThanOrEqual(0.15);
+
+      const { stdout } = await execFileAsync('ffprobe', [
+        '-v', 'error', '-print_format', 'json', '-show_format', outputPath,
+      ]);
+      const probed = JSON.parse(stdout) as { format?: { duration?: string } };
+      expect(Math.abs(Number(probed.format?.duration) - 8)).toBeLessThanOrEqual(0.15);
+
+      const rawRed = await pngToRaw(await extractFrame(outputPath, 2.0));
+      const [rRed] = px(rawRed, 320, 160, 90);
+      expect(rRed).toBeGreaterThan(200);
+
+      const rawMid = await pngToRaw(await extractFrame(outputPath, 4.0));
+      const [rMid, gMid, bMid] = px(rawMid, 320, 160, 90);
+      expect(Math.max(rMid, gMid, bMid)).toBeLessThan(100);
+
+      const rawTest = await pngToRaw(await extractFrame(outputPath, 6.0));
+      const [rTest, gTest, bTest] = px(rawTest, 320, 160, 90);
+      expect(rTest > 200 && gTest < 60 && bTest < 60).toBe(false);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports the same cut WITHOUT a transition unchanged (no-transition path regression)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [
+        { id: 'c_a', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) },
+        { id: 'c_b', media: 'm_test', start: rt(4, 1), dur: rt(4, 1), in: rt(5, 1) },
+      ],
+    });
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-notransition-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath, crf: 28 });
+      expect(Math.abs(result.durationSeconds - 8)).toBeLessThanOrEqual(0.15);
+
+      const { stdout } = await execFileAsync('ffprobe', [
+        '-v', 'error', '-print_format', 'json', '-show_format', outputPath,
+      ]);
+      const probed = JSON.parse(stdout) as { format?: { duration?: string } };
+      expect(Math.abs(Number(probed.format?.duration) - 8)).toBeLessThanOrEqual(0.15);
+
+      const rawRed = await pngToRaw(await extractFrame(outputPath, 2.0));
+      const [rRed, gRed, bRed] = px(rawRed, 320, 160, 90);
+      expect(rRed).toBeGreaterThan(200);
+      expect(gRed).toBeLessThan(60);
+      expect(bRed).toBeLessThan(60);
+
+      const rawTest = await pngToRaw(await extractFrame(outputPath, 6.0));
+      const [rTest, gTest, bTest] = px(rawTest, 320, 160, 90);
+      expect(rTest > 200 && gTest < 60 && bTest < 60).toBe(false);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports a crossfade so the cut frame is a genuine red/testsrc mix', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [
+        { id: 'c_a', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) },
+        { id: 'c_b', media: 'm_test', start: rt(4, 1), dur: rt(4, 1), in: rt(5, 1) },
+      ],
+    });
+    doc.transitions = {
+      tr_1: { id: 'tr_1', track: 't_v1', fromClip: 'c_a', kind: 'crossfade', dur: rt(1, 1) },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-crossfade-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      await renderer.exportSequence(doc, { outputPath, crf: 28 });
+
+      const rawMid = await pngToRaw(await extractFrame(outputPath, 4.0));
+      const [rMid, gMid, bMid] = px(rawMid, 320, 160, 90);
+      // Neither pure red (outgoing clip alone) nor near-black: a real blend.
+      expect(rMid).toBeLessThan(200);
+      expect(Math.max(rMid, gMid, bMid)).toBeGreaterThan(60);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
