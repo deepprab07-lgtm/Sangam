@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ProjectProvider } from './store.tsx';
+import { ProjectProvider, useProject } from './store.tsx';
 import { MediaBin } from './panels/MediaBin.tsx';
 import { Viewer } from './panels/Viewer.tsx';
 import { Timeline } from './panels/Timeline.tsx';
@@ -35,6 +35,40 @@ function PlaceholderWorkspace({ name }: { name: Workspace }) {
   );
 }
 
+/**
+ * Setup banner: everything in the UI is disabled until the engine host is
+ * reachable AND a project is open, so say which of the two is missing and the
+ * exact command that fixes it — instead of a wall of silently greyed inputs.
+ */
+function HostBanner() {
+  const { summary, hostDown } = useProject();
+  if (hostDown) {
+    return (
+      <div className="host-banner down" role="alert">
+        <strong>Engine host not running</strong>
+        <span>
+          Nothing can connect to 127.0.0.1:5175. In a terminal, run{' '}
+          <code>pnpm -C apps/desktop dev:all</code> — it starts the engine host and the UI together
+          and opens a project automatically.
+        </span>
+      </div>
+    );
+  }
+  if (summary === null) {
+    return (
+      <div className="host-banner" role="status">
+        <strong>No project open</strong>
+        <span>
+          The engine host is running but was started without a project. Restart it as{' '}
+          <code>pnpm -C apps/desktop dev:all</code> (auto-creates one) or pass{' '}
+          <code>--project C:\SangamProjects\demo</code> to <code>dev:host</code>.
+        </span>
+      </div>
+    );
+  }
+  return null;
+}
+
 export function App() {
   const [workspace, setWorkspace] = useState<Workspace>('Edit');
   const [claudeCollapsed, setClaudeCollapsed] = useState(false);
@@ -42,6 +76,7 @@ export function App() {
   return (
     <ProjectProvider>
       <div className="app">
+        <HostBanner />
         <div className="topbar">
           <div className="brand">
             <span className="brand-mark" />

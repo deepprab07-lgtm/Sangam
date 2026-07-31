@@ -7,6 +7,7 @@
   "scripts": {
     "dev:host": "node --experimental-strip-types src/host/dev-server.ts",
     "dev": "vite",
+    "dev:all": "node scripts/dev-all.mjs",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",

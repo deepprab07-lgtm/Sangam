@@ -186,7 +186,16 @@ if (isMain) {
       console.error(`sangam-host: command API on http://127.0.0.1:${port}/api/command`);
     })
     .catch((err: unknown) => {
-      console.error('sangam-host: fatal:', err);
+      if (err instanceof Error && (err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+        console.error(
+          'sangam-host: port 5175 is already in use — another engine host is probably still running.\n' +
+            '  Close its terminal, or kill stale node processes and retry:\n' +
+            '    Windows:    taskkill /F /IM node.exe\n' +
+            '    macOS/Linux: pkill -f dev-server.ts',
+        );
+      } else {
+        console.error('sangam-host: fatal:', err);
+      }
       process.exit(1);
     });
 }

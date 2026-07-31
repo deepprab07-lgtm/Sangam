@@ -315,3 +315,40 @@ textarea:focus-visible {
     animation: none !important;
   }
 }
+
+/* Setup banner (host unreachable / no project) — sits between topbar and
+   workspace. Red is reserved for the true error state (host down). */
+.host-banner {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 14px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+.host-banner.down {
+  background: var(--red-tint);
+  border-bottom-color: var(--red);
+}
+.host-banner strong {
+  flex: none;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11px;
+}
+.host-banner span {
+  color: var(--text-muted);
+}
+.host-banner code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  user-select: all;
+}

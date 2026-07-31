@@ -12,3 +12,6 @@ goldens/out/
 
 # Rust
 engine-rs/target/
+
+# Auto-created dev project (pnpm -C apps/desktop dev:all)
+apps/desktop/dev-project/

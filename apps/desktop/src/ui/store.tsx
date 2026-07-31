@@ -17,7 +17,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { TimelineSummary } from '@sangam/engine';
-import { invoke } from './api.ts';
+import { ApiError, invoke } from './api.ts';
 
 export interface ProjectState {
   summary: TimelineSummary | null;
@@ -33,6 +33,12 @@ export interface ProjectState {
   markOut: number | null;
   /** Monotonic counter bumped after every mutation; viewers re-render frames off it. */
   revision: number;
+  /**
+   * True when the engine host itself is unreachable (fetch/proxy failure) —
+   * distinct from "host up, no project open" (summary null, hostDown false).
+   * The app shell shows a setup banner off this.
+   */
+  hostDown: boolean;
 }
 
 interface ProjectApi extends ProjectState {
@@ -59,7 +65,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [markIn, setMarkIn] = useState<number | null>(null);
   const [markOut, setMarkOut] = useState<number | null>(null);
   const [revision, setRevision] = useState(0);
+  const [hostDown, setHostDown] = useState(false);
   const refreshing = useRef(false);
+  const hostDownRef = useRef(false);
+
+  const markHost = useCallback((down: boolean) => {
+    hostDownRef.current = down;
+    setHostDown(down);
+  }, []);
 
   const refresh = useCallback(async () => {
     if (refreshing.current) return;
@@ -68,13 +81,17 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       const next = await invoke('get_summary', {});
       setSummary(next);
       setRevision((r) => r + 1);
-    } catch {
-      // No project open yet — the empty state handles it.
+      markHost(false);
+    } catch (err) {
+      // An ApiError means the host answered (e.g. no project open yet — the
+      // empty states handle it); anything else is a transport failure, i.e.
+      // the host process itself isn't reachable.
       setSummary(null);
+      markHost(!(err instanceof ApiError));
     } finally {
       refreshing.current = false;
     }
-  }, []);
+  }, [markHost]);
 
   const mutate = useCallback(
     async <T,>(fn: () => Promise<T>): Promise<T> => {
@@ -101,6 +118,11 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       try {
         const s = await invoke('poll_state', {});
         if (cancelled) return;
+        if (hostDownRef.current) {
+          // Host just came (back) up — resync the summary and drop the banner.
+          markHost(false);
+          void refresh();
+        }
         if (lastSeq.current !== null && s.seq !== lastSeq.current) {
           void refresh();
         }
@@ -109,8 +131,14 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         }
         lastSeq.current = s.seq;
         lastVisionSeq.current = s.visionSeq;
-      } catch {
-        // Host briefly unreachable (restart) — keep polling quietly.
+      } catch (err) {
+        if (cancelled) return;
+        // ApiError = host answered (e.g. no project open); a host answering
+        // while the banner is up means it recovered — resync. Transport
+        // failures keep (or raise) the banner; polling continues quietly.
+        const down = !(err instanceof ApiError);
+        if (hostDownRef.current && !down) void refresh();
+        markHost(down);
       }
     };
     const interval = window.setInterval(() => void tick(), 2000);
@@ -119,7 +147,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [refresh]);
+  }, [refresh, markHost]);
 
   const value = useMemo<ProjectApi>(
     () => ({
@@ -132,6 +160,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       markIn,
       markOut,
       revision,
+      hostDown,
       refresh,
       mutate,
       setPlayhead,
@@ -142,7 +171,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setMarkIn,
       setMarkOut,
     }),
-    [summary, playhead, selectedClipId, tool, snap, zoom, markIn, markOut, revision, refresh, mutate],
+    [summary, playhead, selectedClipId, tool, snap, zoom, markIn, markOut, revision, hostDown, refresh, mutate],
   );
 
   return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>;
