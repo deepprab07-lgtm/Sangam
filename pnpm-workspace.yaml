@@ -2,3 +2,4 @@ packages:
   - formats
   - engine
   - mcp
+  - apps/*

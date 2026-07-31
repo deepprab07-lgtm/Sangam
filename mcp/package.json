@@ -23,5 +23,22 @@
     "tsx": "^4.23.1",
     "typescript": "^5.6.0",
     "vitest": "^3.0.0"
+  },
+  "exports": {
+    ".": {
+      "default": "./dist/server.js"
+    },
+    "./session": {
+      "default": "./dist/project-session.js"
+    },
+    "./ops-schema": {
+      "default": "./dist/ops-schema.js"
+    },
+    "./time-input": {
+      "default": "./dist/time-input.js"
+    },
+    "./jobs": {
+      "default": "./dist/jobs.js"
+    }
   }
 }

@@ -1,0 +1,317 @@
+/*
+ * Sangam design system — Doc 04 tokens, verbatim.
+ * Red is meaningful, not decorative: playhead, primary action, active or
+ * recording states, and Claude's presence. Nothing else is red.
+ */
+
+:root {
+  --bg-base: #0e0f12;
+  --bg-panel: #111318;
+  --bg-raised: #16181d;
+  --bg-raised-2: #1c1f26;
+  --border: #2a2d34;
+  --text-primary: #e8eaed;
+  --text-bright: #ffffff;
+  --text-muted: #8a8f98;
+  --red: #e5484d;
+  --red-deep: #c8102e;
+  --red-tint: #5a1e22;
+  --success: #7bc67e;
+  --wave-dialogue: #7bc67e;
+  --wave-music: #6e9bd8;
+
+  --radius: 6px;
+  --radius-card: 8px;
+  --font-ui:
+    'Inter', -apple-system, 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', monospace;
+  --ease: cubic-bezier(0.25, 0.9, 0.3, 1);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--red-tint);
+  color: var(--text-bright);
+}
+
+/* ---------- primitives ---------- */
+
+.panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  user-select: none;
+  flex: none;
+}
+
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+button {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: background 140ms var(--ease), border-color 140ms var(--ease);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+button:hover {
+  background: var(--bg-raised-2);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--text-bright);
+  outline-offset: 1px;
+}
+
+button.primary {
+  background: var(--red);
+  border-color: var(--red);
+  color: var(--text-bright);
+  font-weight: 600;
+}
+
+button.primary:hover {
+  background: var(--red-deep);
+  border-color: var(--red-deep);
+}
+
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+button.ghost:hover {
+  color: var(--text-primary);
+  background: var(--bg-raised);
+}
+
+button.toggled {
+  border-color: var(--red);
+  color: var(--text-bright);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 8px;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--text-bright);
+  outline-offset: 0;
+}
+
+.timecode {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.chip-red {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--red-tint);
+  color: var(--text-bright);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.presence-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--red);
+  flex: none;
+}
+
+/* Empty states teach: one sentence + one action. */
+.empty-state {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 24px;
+}
+
+/* ---------- app frame ---------- */
+
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-base);
+}
+
+.topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 12px;
+  height: 42px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  user-select: none;
+}
+
+.brand {
+  font-weight: 700;
+  color: var(--text-bright);
+  letter-spacing: 0.02em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--red-deep);
+}
+
+.workspaces {
+  display: flex;
+  gap: 2px;
+}
+
+.workspace-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  font-weight: 500;
+}
+
+.workspace-tab:hover {
+  color: var(--text-primary);
+  background: var(--bg-raised);
+}
+
+.workspace-tab.active {
+  color: var(--text-bright);
+  background: var(--bg-raised-2);
+}
+
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.workspace-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+}
+
+/* Edit workspace: bin | viewer | claude, timeline below. */
+.workspace-grid.edit {
+  grid-template-columns: 280px 1fr 340px;
+  grid-template-rows: minmax(0, 1.1fr) minmax(0, 1fr);
+  grid-template-areas:
+    'bin viewer claude'
+    'timeline timeline claude';
+}
+
+.workspace-grid.edit.claude-collapsed {
+  grid-template-columns: 280px 1fr 48px;
+}
+
+.area-bin {
+  grid-area: bin;
+}
+.area-viewer {
+  grid-area: viewer;
+}
+.area-claude {
+  grid-area: claude;
+}
+.area-timeline {
+  grid-area: timeline;
+}
+
+/* Motion: reduced-motion users get none of ours. */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
