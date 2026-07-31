@@ -37,11 +37,16 @@ def availability_detail() -> tuple[bool, str]:
     """(available, human detail). The detail names the exact interpreter so a
     'pip installed into a different Python' mismatch is visible at a glance —
     the #1 real-world cause of the mock backend running unexpectedly."""
+    import contextlib
     import sys
 
     try:
-        import rembg  # noqa: F401
-        from PIL import Image  # noqa: F401
+        # The model stack (rembg/onnxruntime/pooch, especially on Windows)
+        # can print import-time noise to STDOUT — which is our JSON channel.
+        # Route anything it prints to stderr instead.
+        with contextlib.redirect_stdout(sys.stderr):
+            import rembg  # noqa: F401
+            from PIL import Image  # noqa: F401
     except ImportError as err:
         return False, f"rembg not importable by {sys.executable}: {err}"
     return True, f"rembg importable ({sys.executable}), device: {device()}"
@@ -54,19 +59,24 @@ def is_available() -> bool:
 def device() -> str:
     """'cuda' when onnxruntime lists the CUDA provider, else 'cpu'. Cheap —
     no session/model download — so estimates can report it honestly."""
-    try:
-        import onnxruntime  # type: ignore[import-untyped]
+    import contextlib
+    import sys
 
-        # ORT 1.21+: load CUDA/cuDNN DLLs from nvidia pip wheels if present
-        # (Windows especially — without this the provider can exist but fail).
-        preload = getattr(onnxruntime, "preload_dlls", None)
-        if preload is not None:
-            try:
-                preload()
-            except Exception:  # noqa: BLE001 — diagnostic path, never fatal
-                pass
-        if "CUDAExecutionProvider" in onnxruntime.get_available_providers():
-            return "cuda"
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            import onnxruntime  # type: ignore[import-untyped]
+
+            # ORT 1.21+: load CUDA/cuDNN DLLs from nvidia pip wheels if
+            # present (Windows especially — without this the provider can
+            # exist but fail to load).
+            preload = getattr(onnxruntime, "preload_dlls", None)
+            if preload is not None:
+                try:
+                    preload()
+                except Exception:  # noqa: BLE001 — diagnostic path, never fatal
+                    pass
+            if "CUDAExecutionProvider" in onnxruntime.get_available_providers():
+                return "cuda"
     except ImportError:
         pass
     return "cpu"
@@ -106,16 +116,22 @@ CUDA_HINT = (
 def create_matte_fn() -> MatteFn:
     """Return a (rgb24_frame_bytes, width, height) -> alpha_bytes callable
     backed by a shared BiRefNet session, or raise BackendUnavailable."""
+    import contextlib
+    import sys
+
     available, detail = availability_detail()
     if not available:
         raise BackendUnavailable(f"{INSTALL_HINT} ({detail})")
 
-    from PIL import Image
-    from rembg import new_session, remove
+    # Session creation may download the model (~1 GB, pooch/tqdm) — keep any
+    # of its output off stdout, which is reserved for the JSON result.
+    with contextlib.redirect_stdout(sys.stderr):
+        from PIL import Image
+        from rembg import new_session, remove
 
-    # CUDA-first: onnxruntime silently falls back to CPU when the CUDA
-    # provider is missing, so device() is what reports the truth upstream.
-    session = new_session(MODEL_NAME, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+        # CUDA-first: onnxruntime silently falls back to CPU when the CUDA
+        # provider is missing, so device() is what reports the truth upstream.
+        session = new_session(MODEL_NAME, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
 
     def matte(frame: bytes, width: int, height: int) -> bytes:
         img = Image.frombytes("RGB", (width, height), frame)

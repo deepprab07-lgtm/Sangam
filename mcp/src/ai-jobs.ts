@@ -237,11 +237,38 @@ export async function runAiJobProcess(kind: AiJobKind, argv: string[]): Promise<
       `${moduleName} failed: ${stderr.slice(-2000) || (err as Error).message}`,
     );
   }
+  return parseJsonFromStdout(stdout, moduleName);
+}
+
+/**
+ * Model stacks (rembg/onnxruntime/pooch on Windows especially) can print
+ * import-time noise to STDOUT before our module emits its JSON result line.
+ * Contract: our modules print the result as the LAST stdout line — so parse
+ * the whole stream if it's clean, else scan lines bottom-up for the first
+ * that parses to an object.
+ */
+export function parseJsonFromStdout(stdout: string, moduleName: string): Record<string, unknown> {
   try {
-    return JSON.parse(stdout) as Record<string, unknown>;
+    const whole = JSON.parse(stdout) as unknown;
+    if (typeof whole === 'object' && whole !== null) return whole as Record<string, unknown>;
   } catch {
-    throw new AiJobError('ai_worker.bad_output', `${moduleName} did not emit valid JSON on stdout`);
+    // fall through to line scan
   }
+  const lines = stdout.split('\n').filter((l) => l.trim().length > 0);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (typeof parsed === 'object' && parsed !== null) return parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+  }
+  throw new AiJobError(
+    'ai_worker.bad_output',
+    `${moduleName} did not emit valid JSON on stdout (got: ${stdout.slice(-400).trim() || 'empty'})`,
+  );
 }
 
 /**
@@ -290,7 +317,7 @@ export async function runAiDoctor(): Promise<AiDoctorReport> {
     env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
     maxBuffer: 4 * 1024 * 1024,
   });
-  return JSON.parse(stdout) as AiDoctorReport;
+  return parseJsonFromStdout(stdout, 'sangam_ai.doctor') as unknown as AiDoctorReport;
 }
 
 export interface EstimateAiJobResult {

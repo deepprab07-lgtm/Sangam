@@ -86,7 +86,9 @@ def run(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     info = collect()
     if args.json:
-        print(json.dumps(info, indent=2))
+        # Compact single line: model imports can splash noise onto stdout, and
+        # consumers parse the LAST valid JSON line (mcp parseJsonFromStdout).
+        print(json.dumps(info))
         return 0
     print(f"python:      {info['pythonExecutable']} ({info['pythonVersion']})")
     print(f"platform:    {info['platform']}")

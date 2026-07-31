@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseJsonFromStdout } from '../src/ai-jobs.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -207,4 +208,22 @@ describe('AI job tools (standalone server)', () => {
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]!.title).toBe('wow kya baat');
   }, 15_000);
+});
+
+describe('parseJsonFromStdout', () => {
+  it('parses clean JSON, JSON after import noise, and multi-line stdout', () => {
+    expect(parseJsonFromStdout('{"a":1}', 'm')).toEqual({ a: 1 });
+    // Model stacks (rembg/onnxruntime on Windows) splash noise before the result.
+    expect(parseJsonFromStdout('INFO: loading model\nprogress 50%\n{"backend":"rembg"}\n', 'm')).toEqual({
+      backend: 'rembg',
+    });
+    // Noise lines that start with { but are not JSON are skipped.
+    expect(parseJsonFromStdout('{broken\n{"ok":true}', 'm')).toEqual({ ok: true });
+  });
+
+  it('throws ai_worker.bad_output with the tail of stdout when nothing parses', () => {
+    expect(() => parseJsonFromStdout('no json here at all', 'sangam_ai.background')).toThrowError(
+      /did not emit valid JSON.*no json here/,
+    );
+  });
 });
