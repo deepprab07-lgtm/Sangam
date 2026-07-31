@@ -69,6 +69,47 @@ guarded rembg/BiRefNet backend (both MIT — RobustVideoMatting (GPL) and
 Ultralytics (AGPL) are banned by the license screen) and runs on the user's
 RTX 4060-class machine.
 
+## `sangam_ai.fillers` — filler words and stutters
+
+Reads a transcript (the word list `transcribe` emits), not audio, so it
+returns instantly on a two-hour podcast. Emits per-word hits with a `reason`
+(`filler` or `stutter`) plus merged cut `ranges` in the same rational shape
+as `silence`, so both apply through one timeline path.
+
+The vocabulary is Hinglish-first — an English-only filler list is useless on
+the audio this product exists to cut — and matched on a normalized form, so
+`Matlab,`, `matlab…` and `MATLAB` are one word.
+
+Three deliberate behaviours:
+
+- Words that are markers *and* content (`matlab`, `toh`, `kya`, `na`,
+  `right`, `chalo`, `dekho`) are only cut when the speaker pauses around
+  them. `--aggressive` drops that check; `--gap` sets the threshold.
+- A stutter cuts the FIRST of the repeated pair — the second continues into
+  the sentence, so cutting it joins mid-thought.
+- Adjacent cuts merge into one range: three fillers in a row is one cut, not
+  three joins for the renderer to click through.
+
+`--extra` and `--keep` take comma-separated words, for a creator whose verbal
+tic is not on the list (or whose catchphrase is).
+
+## `sangam_ai.tts` — local voiceover
+
+Synthesizes a script to a mono 24 kHz WAV and reports `durationSeconds` plus
+a rational `dur`, so the caller places the clip without re-probing the file.
+
+Backends: `kokoro` (Apache-2.0, ~82M params — fits the RTX 4060 baseline and
+runs near real time on CPU, and speaks Hindi, which is why it beat the
+English-only options; Bark and XTTS are excluded by the licence screen) and
+`mock`. Voices: `hi_female` (default), `hi_male`, `en_female`, `en_male`.
+
+**Honest mock caveat, same rule as everywhere else:** the mock emits
+word-shaped tone bursts — realistic in *timing* so word-placement bugs show
+up in the audio strip, and never presented as speech. `speech` is `false` in
+the result, an `auto` run that falls back explains itself in `note`, and
+`--backend kokoro` fails loudly with the pip command rather than quietly
+substituting tones.
+
 ## Host / MCP integration
 
 - Command API: `estimate_ai_job` and `run_ai_job {kind, mediaId, params}` →
