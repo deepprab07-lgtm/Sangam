@@ -109,6 +109,19 @@ export type EditOp =
       clip: string;
       delta: RationalTime;
     }
+  | {
+      /**
+       * Slide the clip along the timeline: its own in/dur stay fixed while a
+       * TOUCHING previous clip's out edge and a TOUCHING next clip's in edge
+       * follow, so total track duration is unchanged. A missing or
+       * non-touching neighbor on either side is left alone (whole-document
+       * validation still rejects any resulting overlap).
+       */
+      op: 'slide_clip';
+      opId?: string;
+      clip: string;
+      delta: RationalTime;
+    }
   | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
   | { op: 'remove_transition'; opId?: string; transition: string };
 
@@ -527,6 +540,70 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         }
       }
       clip.in = newIn;
+      return result;
+    }
+
+    case 'slide_clip': {
+      const clip = getClip(doc, op.clip);
+      const track = getTrack(doc, clip.track);
+      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      const newStart = add(clip.start, op.delta);
+      if (newStart.num < 0) {
+        fail('slide.before_zero', `/clips/${clip.id}`, `slide would move the clip before 0`);
+      }
+
+      const ordered = track.clips
+        .map((cid) => doc.clips[cid])
+        .filter((c): c is NonNullable<typeof c> => c !== undefined)
+        .sort((a, b) => cmp(a.start, b.start));
+      const idx = ordered.findIndex((c) => c.id === clip.id);
+      const prev = idx > 0 ? ordered[idx - 1] : undefined;
+      const next = idx >= 0 ? ordered[idx + 1] : undefined;
+      const clipEndT = add(clip.start, clip.dur);
+      const prevTouches = prev !== undefined && cmp(add(prev.start, prev.dur), clip.start) === 0;
+      const nextTouches = next !== undefined && cmp(next.start, clipEndT) === 0;
+
+      // Touching previous clip: its OUT edge follows the slid clip's start.
+      if (prevTouches && prev !== undefined) {
+        const newPrevDur = add(prev.dur, op.delta);
+        if (newPrevDur.num <= 0) {
+          fail('slide.prev_collapsed', `/clips/${prev.id}`, `slide would collapse the previous clip`);
+        }
+        const prevMedia = doc.media[prev.media];
+        if (prevMedia && prevMedia.kind !== 'image') {
+          const prevSourceEnd = add(prev.in, mul(newPrevDur, prev.speed));
+          if (!lte(prevSourceEnd, prevMedia.dur)) {
+            fail(
+              'slide.no_prev_handle',
+              `/clips/${prev.id}`,
+              `previous clip has no out-handle left in media ${prevMedia.id}`,
+            );
+          }
+        }
+        prev.dur = newPrevDur;
+      }
+
+      // Touching next clip: its IN edge follows the slid clip's end; the
+      // next clip's own end (and source out point) stay fixed.
+      if (nextTouches && next !== undefined) {
+        const newNextDur = sub(next.dur, op.delta);
+        if (newNextDur.num <= 0) {
+          fail('slide.next_collapsed', `/clips/${next.id}`, `slide would collapse the next clip`);
+        }
+        const newNextIn = add(next.in, mul(op.delta, next.speed));
+        if (newNextIn.num < 0) {
+          fail(
+            'slide.no_next_handle',
+            `/clips/${next.id}`,
+            `next clip has no in-handle before the source start`,
+          );
+        }
+        next.start = add(next.start, op.delta);
+        next.dur = newNextDur;
+        next.in = newNextIn;
+      }
+
+      clip.start = newStart;
       return result;
     }
 

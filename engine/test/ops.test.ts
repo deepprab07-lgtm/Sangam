@@ -245,6 +245,84 @@ describe('slip_clip', () => {
   });
 });
 
+describe('slide_clip', () => {
+  /** A [0,10) in 10 · B [10,20) in 0 · C [20,30) in 20 — all touching, m_a (120s). */
+  function threeClips(): { doc: SangamDocument; a: string; b: string; c: string } {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_a', start: rt(0, 1), in: rt(10, 1), dur: rt(10, 1) },
+      { op: 'add_clip', track, media: 'm_a', start: rt(10, 1), in: rt(0, 1), dur: rt(10, 1) },
+      { op: 'add_clip', track, media: 'm_a', start: rt(20, 1), in: rt(20, 1), dur: rt(10, 1) },
+    ]);
+    return {
+      doc: r2.doc,
+      a: r2.results[0]!.created[0]!,
+      b: r2.results[1]!.created[0]!,
+      c: r2.results[2]!.created[0]!,
+    };
+  }
+
+  it('moves the clip while both touching neighbors\' edges follow (duration unchanged)', () => {
+    const { doc, a, b, c } = threeClips();
+    const before = toSeconds(sequenceDuration(doc));
+    const out = mustApply(doc, [{ op: 'slide_clip', clip: b, delta: rt(5, 1) }]);
+    expect(toSeconds(out.doc.clips[b]!.start)).toBe(15);
+    expect(toSeconds(out.doc.clips[b]!.in)).toBe(0); // slid clip's source window untouched
+    expect(toSeconds(out.doc.clips[a]!.dur)).toBe(15); // prev out edge extended
+    expect(toSeconds(out.doc.clips[c]!.start)).toBe(25); // next in edge follows...
+    expect(toSeconds(out.doc.clips[c]!.dur)).toBe(5);
+    expect(toSeconds(out.doc.clips[c]!.in)).toBe(25); // ...reading later source
+    expect(toSeconds(sequenceDuration(out.doc))).toBe(before);
+
+    const back = mustApply(doc, [{ op: 'slide_clip', clip: b, delta: rt(-5, 1) }]);
+    expect(toSeconds(back.doc.clips[a]!.dur)).toBe(5);
+    expect(toSeconds(back.doc.clips[c]!.start)).toBe(15);
+    expect(toSeconds(back.doc.clips[c]!.dur)).toBe(15);
+    expect(toSeconds(back.doc.clips[c]!.in)).toBe(15);
+  });
+
+  it('rejects slides that collapse a neighbor or run out of handles', () => {
+    const { doc, b, c } = threeClips();
+    const tooFarRight = applyEdits(doc, [{ op: 'slide_clip', clip: b, delta: rt(10, 1) }]);
+    expect(tooFarRight.ok).toBe(false);
+    if (!tooFarRight.ok) expect(tooFarRight.issues[0]?.code).toBe('slide.next_collapsed');
+
+    const tooFarLeft = applyEdits(doc, [{ op: 'slide_clip', clip: b, delta: rt(-10, 1) }]);
+    expect(tooFarLeft.ok).toBe(false);
+    if (!tooFarLeft.ok) expect(tooFarLeft.issues[0]?.code).toBe('slide.prev_collapsed');
+
+    // Next clip without an in-handle: A [5,15) then B [15,25) reading from 0.
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_a', start: rt(5, 1), in: rt(10, 1), dur: rt(10, 1) },
+      { op: 'add_clip', track, media: 'm_a', start: rt(15, 1), in: rt(0, 1), dur: rt(10, 1) },
+    ]);
+    const aClip = r2.results[0]!.created[0]!;
+    const needsHandle = applyEdits(r2.doc, [{ op: 'slide_clip', clip: aClip, delta: rt(-3, 1) }]);
+    expect(needsHandle.ok).toBe(false);
+    if (!needsHandle.ok) expect(needsHandle.issues[0]?.code).toBe('slide.no_next_handle');
+  });
+
+  it('slides freely when a side has no touching neighbor', () => {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_a', start: rt(5, 1), in: rt(10, 1), dur: rt(10, 1) },
+    ]);
+    const lone = r2.results[0]!.created[0]!;
+    const out = mustApply(r2.doc, [{ op: 'slide_clip', clip: lone, delta: rt(-3, 1) }]);
+    expect(toSeconds(out.doc.clips[lone]!.start)).toBe(2);
+    const past = applyEdits(r2.doc, [{ op: 'slide_clip', clip: lone, delta: rt(-6, 1) }]);
+    expect(past.ok).toBe(false);
+    if (!past.ok) expect(past.issues[0]?.code).toBe('slide.before_zero');
+  });
+});
+
 describe('transition ops', () => {
   function timelineWithCut(): { doc: SangamDocument; c1: string; c2: string } {
     const base = docWithMedia();

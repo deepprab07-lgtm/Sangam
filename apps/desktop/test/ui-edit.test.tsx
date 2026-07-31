@@ -362,3 +362,53 @@ describe('crop controls', () => {
     });
   });
 });
+
+describe('slip and slide tools', () => {
+  const dragChip = async (chipId: string, dxPx: number): Promise<void> => {
+    const chip = await screen.findByTestId(chipId);
+    // jsdom's synthesized PointerEvent fallback leaves button undefined, which
+    // trips the button!==0 guard — dispatch a real MouseEvent instead.
+    chip.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 400 }));
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 400 + dxPx }));
+    window.dispatchEvent(new MouseEvent('pointerup'));
+  };
+
+  it('slip tool drag commits slip_clip with the dragged delta', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Slip tool'));
+    await dragChip('clip-c1', 80); // 80px @ 80px/s = +1s
+    await waitFor(() => {
+      const slips = appliedOps().filter((op) => op['op'] === 'slip_clip');
+      expect(slips).toHaveLength(1);
+      expect(slips[0]).toMatchObject({ op: 'slip_clip', clip: 'c1', delta: 1 });
+    });
+  });
+
+  it('slip delta clamps to the source handles (c1 has no in-handle)', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Slip tool'));
+    await dragChip('clip-c1', -80); // in=0 → min delta 0 → no-op
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(appliedOps().filter((op) => op['op'] === 'slip_clip')).toHaveLength(0);
+  });
+
+  it('slide tool drag commits slide_clip, clamped by the next neighbor', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Slide tool'));
+    await dragChip('clip-c1', 80); // +1s, c2 (2s) survives
+    await waitFor(() => {
+      const slides = appliedOps().filter((op) => op['op'] === 'slide_clip');
+      expect(slides).toHaveLength(1);
+      expect(slides[0]).toMatchObject({ op: 'slide_clip', clip: 'c1', delta: 1 });
+    });
+    // Way past c2's duration: clamps to just under 2s rather than collapsing it.
+    await dragChip('clip-c1', 800);
+    await waitFor(() => {
+      const slides = appliedOps().filter((op) => op['op'] === 'slide_clip');
+      expect(slides).toHaveLength(2);
+      const delta = (slides[1] as { delta: number }).delta;
+      expect(delta).toBeGreaterThan(1.9);
+      expect(delta).toBeLessThan(2);
+    });
+  });
+});

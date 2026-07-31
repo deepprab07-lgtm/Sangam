@@ -419,10 +419,20 @@ BYO API keys always allowed at zero markup.
   - 275 tests (215 TS + 60 Python). Zoom-to-fill, border stroke and shadow
     (rest of Doc 01 §4.8) wait for the GPU compositor; keyframable crop waits
     for the keyframe system (Phase 3).
+- **2026-07-31 (slip/slide wave): SHIPPED.** slide_clip op in engine + wire
+  schema (touching prev's out edge and next's in edge follow — track duration
+  invariant; slide.prev_collapsed/next_collapsed/no_prev_handle/no_next_handle
+  /before_zero errors; non-touching sides slide free, overlap caught by doc
+  validation); Slip + Slide tools in the timeline toolbar — body-drag gestures
+  with source-handle/neighbor-room clamping computed UI-side, live ±delta
+  readout, commit slip_clip/slide_clip through applyOps. Verified live over
+  HTTP (slide +1.5 kept track duration; slip moved only the source window).
+  282 tests (222 TS + 60 Python). Note: jsdom drag tests must dispatch real
+  MouseEvents — synthesized pointerdown has button undefined.
 - Phase 2 remaining: Rust milestones 1-3 (decoder pool/frame service, wgpu
   compositing parity, swap behind the command API — dedicated sessions);
   background removal + real GPU model backends (run on the user's RTX machine);
-  slide trim verb + slip/slide UI gestures; speed ramps (needs keyframable
-  speed — format addition); nesting/adjustment layers.
+  speed ramps (needs keyframable speed — format addition); nesting/adjustment
+  layers.
 - Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
   Phase 2; then Rust engine hot paths (the performance release).

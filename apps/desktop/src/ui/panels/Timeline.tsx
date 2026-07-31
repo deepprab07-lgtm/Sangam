@@ -18,6 +18,8 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  ChevronsLeftRight,
   LocateFixed,
   Magnet,
   MousePointer2,
@@ -57,7 +59,7 @@ const DRAG_START_PX = 3;
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
-type DragMode = 'move' | 'trim-in' | 'trim-out';
+type DragMode = 'move' | 'trim-in' | 'trim-out' | 'slip' | 'slide';
 
 interface DragState {
   mode: DragMode;
@@ -69,6 +71,11 @@ interface DragState {
   ghostStart: number;
   ghostDur: number;
   moved: boolean;
+  /** Signed drag delta in seconds (slip/slide feedback + commit payload). */
+  deltaSec: number;
+  /** Delta clamp computed at drag start (slip: source handles; slide: neighbor room). */
+  minDelta: number;
+  maxDelta: number;
 }
 
 interface RulerTick {
@@ -386,18 +393,59 @@ export function Timeline() {
     window.addEventListener('pointerup', onUp);
   };
 
+  /** Signed room the slip gesture has in the source, timeline-seconds. */
+  const slipBounds = (clip: SummaryClip): { min: number; max: number } => {
+    const media = mediaById.get(clip.media);
+    if (!media || media.kind === 'image') return { min: -Infinity, max: Infinity };
+    const [num, den] = clip.speed.split('/').map(Number);
+    const speedF = num !== undefined && den !== undefined && den !== 0 ? num / den : 1;
+    return {
+      min: -clip.inSeconds / speedF,
+      max: (media.durationSeconds - clip.inSeconds - clip.durationSeconds * speedF) / speedF,
+    };
+  };
+
+  /** Room the slide gesture has before a touching neighbor collapses. */
+  const slideBounds = (clip: SummaryClip, trackId: string, minDur: number): { min: number; max: number } => {
+    const track = summary?.tracks.find((t) => t.id === trackId);
+    if (!track) return { min: -clip.startSeconds, max: Infinity };
+    const ordered = [...track.clips].sort((a, b) => a.startSeconds - b.startSeconds);
+    const idx = ordered.findIndex((c) => c.id === clip.id);
+    const prev = idx > 0 ? ordered[idx - 1] : undefined;
+    const next = ordered[idx + 1];
+    const clipEnd = clip.startSeconds + clip.durationSeconds;
+    const prevTouches = prev !== undefined && Math.abs(prev.startSeconds + prev.durationSeconds - clip.startSeconds) < 1e-6;
+    const nextTouches = next !== undefined && Math.abs(next.startSeconds - clipEnd) < 1e-6;
+    const min = prevTouches
+      ? -(prev.durationSeconds - minDur)
+      : -(clip.startSeconds - (prev ? prev.startSeconds + prev.durationSeconds : 0));
+    const max = nextTouches ? next.durationSeconds - minDur : next ? next.startSeconds - clipEnd : Infinity;
+    return { min, max };
+  };
+
   const beginClipDrag = (
     e: ReactPointerEvent<HTMLDivElement>,
     clip: SummaryClip,
     trackId: string,
-    mode: DragMode,
+    requested: DragMode,
   ): void => {
-    if (e.button !== 0 || tool !== 'select') return;
+    if (e.button !== 0 || tool === 'razor') return;
     if (trackUi[trackId]?.locked === true) return;
+    // Slip/slide tools take over BODY drags; edge trims stay select-only.
+    const mode: DragMode = tool === 'select' ? requested : requested === 'move' ? tool : requested;
+    if (mode !== requested && tool !== 'slip' && tool !== 'slide') return;
+    if ((requested === 'trim-in' || requested === 'trim-out') && tool !== 'select') return;
     e.preventDefault();
     e.stopPropagation();
     setSelectedClipId(clip.id);
 
+    const minDurEarly = Math.max(frameSec, 0.001);
+    const bounds =
+      mode === 'slip'
+        ? slipBounds(clip)
+        : mode === 'slide'
+          ? slideBounds(clip, trackId, minDurEarly)
+          : { min: -Infinity, max: Infinity };
     const initial: DragState = {
       mode,
       clipId: clip.id,
@@ -408,6 +456,9 @@ export function Timeline() {
       ghostStart: clip.startSeconds,
       ghostDur: clip.durationSeconds,
       moved: false,
+      deltaSec: 0,
+      minDelta: bounds.min,
+      maxDelta: bounds.max,
     };
     setSelectedTransitionId(null);
     dragRef.current = initial;
@@ -423,6 +474,7 @@ export function Timeline() {
       const deltaSec = dx / zoom;
       let ghostStart = d.startSec;
       let ghostDur = d.durSec;
+      let clamped = deltaSec;
       if (d.mode === 'move') {
         let next = Math.max(0, d.startSec + deltaSec);
         if (snap) next = Math.max(0, snapClipStart(next, d.durSec, ctx).time);
@@ -431,11 +483,19 @@ export function Timeline() {
         const to = Math.min(Math.max(0, d.startSec + deltaSec), d.startSec + d.durSec - minDur);
         ghostStart = to;
         ghostDur = d.startSec + d.durSec - to;
-      } else {
+      } else if (d.mode === 'trim-out') {
         const to = Math.max(d.startSec + minDur, d.startSec + d.durSec + deltaSec);
         ghostDur = to - d.startSec;
+      } else if (d.mode === 'slip') {
+        // The clip doesn't move — the ghost overlays it while the delta reads
+        // out in the toolbar; the engine bounds are pre-clamped here.
+        clamped = Math.min(Math.max(deltaSec, d.minDelta), d.maxDelta);
+      } else {
+        clamped = Math.min(Math.max(deltaSec, d.minDelta), d.maxDelta);
+        ghostStart = Math.max(0, d.startSec + clamped);
+        clamped = ghostStart - d.startSec;
       }
-      const next: DragState = { ...d, moved: true, ghostStart, ghostDur };
+      const next: DragState = { ...d, moved: true, ghostStart, ghostDur, deltaSec: clamped };
       dragRef.current = next;
       setDrag(next);
     };
@@ -454,6 +514,14 @@ export function Timeline() {
       if (d.mode === 'move') {
         if (Math.abs(d.ghostStart - d.startSec) > 1e-6) {
           void applyOps([{ op: 'move_clip', clip: d.clipId, start: round3(d.ghostStart) }], 'move clip');
+        }
+      } else if (d.mode === 'slip') {
+        if (Math.abs(d.deltaSec) > 1e-6) {
+          void applyOps([{ op: 'slip_clip', clip: d.clipId, delta: round3(d.deltaSec) }], 'slip clip');
+        }
+      } else if (d.mode === 'slide') {
+        if (Math.abs(d.deltaSec) > 1e-6) {
+          void applyOps([{ op: 'slide_clip', clip: d.clipId, delta: round3(d.deltaSec) }], 'slide clip');
         }
       } else if (d.mode === 'trim-in') {
         void applyOps(
@@ -595,6 +663,24 @@ export function Timeline() {
           <Scissors size={14} />
         </button>
         <button
+          className={`ghost ${tool === 'slip' ? 'toggled' : ''}`}
+          aria-label="Slip tool"
+          aria-pressed={tool === 'slip'}
+          title="Slip tool — drag a clip to shift its source window without moving it"
+          onClick={() => setTool('slip')}
+        >
+          <ArrowLeftRight size={14} />
+        </button>
+        <button
+          className={`ghost ${tool === 'slide' ? 'toggled' : ''}`}
+          aria-label="Slide tool"
+          aria-pressed={tool === 'slide'}
+          title="Slide tool — drag a clip between its neighbors; their edges follow"
+          onClick={() => setTool('slide')}
+        >
+          <ChevronsLeftRight size={14} />
+        </button>
+        <button
           className={`ghost ${snap ? 'toggled' : ''}`}
           aria-label="Toggle snapping (S)"
           aria-pressed={snap}
@@ -643,6 +729,12 @@ export function Timeline() {
           onAdded={() => undefined}
           onRemoved={() => setSelectedTransitionId(null)}
         />
+        {drag !== null && drag.moved && (drag.mode === 'slip' || drag.mode === 'slide') && (
+          <span className="tl-issue timecode" aria-live="polite">
+            {drag.mode === 'slip' ? 'Slip' : 'Slide'} {drag.deltaSec >= 0 ? '+' : ''}
+            {drag.deltaSec.toFixed(2)}s
+          </span>
+        )}
         {issue !== null && (
           <span className="tl-issue muted">
             <AlertTriangle size={12} style={{ flex: 'none' }} />

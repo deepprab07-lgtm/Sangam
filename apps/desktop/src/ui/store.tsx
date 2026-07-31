@@ -24,7 +24,7 @@ export interface ProjectState {
   /** Playhead in seconds. */
   playhead: number;
   selectedClipId: string | null;
-  tool: 'select' | 'razor';
+  tool: 'select' | 'razor' | 'slip' | 'slide';
   snap: boolean;
   /** Timeline zoom, in pixels per second. */
   zoom: number;
@@ -46,7 +46,7 @@ interface ProjectApi extends ProjectState {
   mutate: <T>(fn: () => Promise<T>) => Promise<T>;
   setPlayhead: (seconds: number) => void;
   setSelectedClipId: (id: string | null) => void;
-  setTool: (tool: 'select' | 'razor') => void;
+  setTool: (tool: 'select' | 'razor' | 'slip' | 'slide') => void;
   setSnap: (snap: boolean) => void;
   setZoom: (pxPerSec: number) => void;
   setMarkIn: (seconds: number | null) => void;
@@ -59,7 +59,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [summary, setSummary] = useState<TimelineSummary | null>(null);
   const [playhead, setPlayhead] = useState(0);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
-  const [tool, setTool] = useState<'select' | 'razor'>('select');
+  const [tool, setTool] = useState<'select' | 'razor' | 'slip' | 'slide'>('select');
   const [snap, setSnap] = useState(true);
   const [zoom, setZoom] = useState(80);
   const [markIn, setMarkIn] = useState<number | null>(null);
