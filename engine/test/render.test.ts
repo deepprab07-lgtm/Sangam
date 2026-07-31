@@ -475,6 +475,36 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(px(await pngToRaw(hardFrame.png), 640, 2, 180)[0]).toBeGreaterThan(200);
   }, 60_000);
 
+  it('applies adjustment-layer fx to lower tracks only within its range', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(6, 1) }],
+    });
+    // Adjustment layer 2s–4s on a higher track, fully desaturating.
+    doc.media['m_adj'] = { id: 'm_adj', path: 'adjustment', kind: 'adjustment', dur: rt(86400, 1), hasAudio: false };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
+    doc.clips['c_adj'] = {
+      id: 'c_adj', track: 't_v2', media: 'm_adj', in: rt(0, 1), dur: rt(2, 1), start: rt(2, 1),
+      fx: ['fx_desat'], speed: rt(1, 1), volume: 1,
+    };
+    doc.effects['fx_desat'] = {
+      id: 'fx_desat', type: 'color.basic',
+      params: { temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: -100 },
+    };
+
+    // Inside the layer's range: red fully desaturated → grey (r≈g≈b).
+    const inside = await pngToRaw((await renderer.renderFrame(doc, { at: rt(3, 1), width: 320 })).png);
+    const [ir, ig, ib] = px(inside, 320, 160, 90);
+    expect(Math.abs(ir - ig)).toBeLessThan(12);
+    expect(Math.abs(ig - ib)).toBeLessThan(12);
+    // Outside the range: still red.
+    const outside = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    const [or_, og] = px(outside, 320, 160, 90);
+    expect(or_).toBeGreaterThan(200);
+    expect(og).toBeLessThan(60);
+  }, 60_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({
@@ -607,6 +637,38 @@ describe('FfmpegRenderer.exportSequence', () => {
       const raw = await pngToRaw(await extractFrame(outputPath, 1));
       expect(Math.max(...px(raw, 320, 2, 2))).toBeLessThanOrEqual(24);
       expect(px(raw, 320, 160, 90)[0]).toBeGreaterThan(190);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports adjustment layers enable-gated (desaturated mid-range, red outside)', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.media['m_adj'] = { id: 'm_adj', path: 'adjustment', kind: 'adjustment', dur: rt(86400, 1), hasAudio: false };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
+    doc.clips['c_adj'] = {
+      id: 'c_adj', track: 't_v2', media: 'm_adj', in: rt(0, 1), dur: rt(2, 1), start: rt(1, 1),
+      fx: ['fx_desat'], speed: rt(1, 1), volume: 1,
+    };
+    doc.effects['fx_desat'] = {
+      id: 'fx_desat', type: 'color.basic',
+      params: { temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: -100 },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-adj-test-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      await renderer.exportSequence(doc, { outputPath });
+      const mid = await pngToRaw(await extractFrame(outputPath, 2));
+      const [mr, mg, mb] = px(mid, 320, 160, 90);
+      expect(Math.abs(mr - mg)).toBeLessThan(16);
+      expect(Math.abs(mg - mb)).toBeLessThan(16);
+      const tail = await pngToRaw(await extractFrame(outputPath, 3.5));
+      expect(px(tail, 320, 160, 90)[0]).toBeGreaterThan(190);
+      expect(px(tail, 320, 160, 90)[1]).toBeLessThan(70);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }

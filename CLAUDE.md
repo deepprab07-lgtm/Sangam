@@ -429,10 +429,38 @@ BYO API keys always allowed at zero markup.
   HTTP (slide +1.5 kept track duration; slip moved only the source window).
   282 tests (222 TS + 60 Python). Note: jsdom drag tests must dispatch real
   MouseEvents — synthesized pointerdown has button undefined.
-- Phase 2 remaining: Rust milestones 1-3 (decoder pool/frame service, wgpu
-  compositing parity, swap behind the command API — dedicated sessions);
-  background removal + real GPU model backends (run on the user's RTX machine);
-  speed ramps (needs keyframable speed — format addition); nesting/adjustment
-  layers.
+- **2026-07-31 (Phase 2 completion wave): speed ramps, adjustment layers,
+  background removal, Rust milestone 1 — ALL SHIPPED.**
+  - ramp_speed op: piecewise-constant speed ramps with continuous source
+    reading (first segment keeps the clip id; ripple default true; errors
+    ramp.past_media_end/bad_speed/bad_dur/no_segments); SpeedControls popover
+    in the timeline toolbar (percent + "adjust duration" via single-segment
+    ramp); multi-segment ramps via Claude/MCP. Keyframed interpolated ramps
+    wait for the keyframe system (Phase 3).
+  - Adjustment layers: MediaKind 'adjustment' (virtual singleton media, huge
+    nominal dur); add_adjustment_clip op (video tracks only, own track like
+    Premiere); frame server applies the layer's fx to the composite below;
+    export uses split + fx + enable-gated overlay (works for ANY filter, one
+    full-frame branch per layer); pixel-verified in both paths. Layers button
+    in the timeline toolbar (new track + 4s clip at playhead, fx via Color
+    workspace); 'Adjustment Layer' chip label; bin hides the virtual media.
+    Nesting (multi-sequence) deferred — needs a format v2 sequences map.
+  - Background removal: sangam_ai.background (remove→transparent VP9 WebM /
+    blur / color; rembg+BiRefNet guarded model backend, honest mock matte for
+    plumbing; 11 tests) wired as job kind 'background' end to end: host +
+    standalone MCP + live proxy (remove_background tool) + AI Tools workspace
+    module with backend honesty in the result line. Estimatable like enhance.
+  - Rust milestone 1: DecoderPool (per-entry locking, LRU, introspection) +
+    sangam-frames stdio frame service (NDJSON header + raw RGB24 framing).
+    Bench: 1.9 ms/frame pool scrub, 2.8 ms/frame over stdio vs 108-112
+    spawn-per-frame. The concurrency parity test caught+fixed a real
+    milestone-0 bug (exact-repeat timestamp served the NEXT frame).
+    engine-rs/README.md has the protocol spec.
+  - E2E verified over HTTP: ramp splits + adjustment media/clip + background
+    estimate/job (mock) + auto-import. 309 tests (229 TS + 71 Python + 9 Rust).
+- Phase 2 remaining (needs hardware/dedicated sessions — the ONLY items left):
+  Rust milestones 2-3 (wgpu compositing parity, then the swap behind the
+  command API); real GPU model backends validated on the user's RTX machine
+  (rembg/BiRefNet, RIFE, Real-ESRGAN — code paths exist, guarded).
 - Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
   Phase 2; then Rust engine hot paths (the performance release).

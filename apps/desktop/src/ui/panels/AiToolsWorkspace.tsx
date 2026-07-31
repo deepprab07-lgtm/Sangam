@@ -16,6 +16,7 @@ import {
   CircleAlert,
   Clock,
   Crop,
+  Eraser,
   Flame,
   Loader2,
   Mic,
@@ -42,6 +43,7 @@ const MODULES: Array<{ id: ModuleId; label: string; icon: LucideIcon }> = [
   { id: 'enhance', label: 'Enhance', icon: Sparkles },
   { id: 'voice', label: 'Voice', icon: Mic },
   { id: 'reframe', label: 'Reframe', icon: Crop },
+  { id: 'background', label: 'Background', icon: Eraser },
   { id: 'beats', label: 'Beats', icon: Music },
   { id: 'clips', label: 'Viral Clips', icon: Flame },
   { id: 'silence', label: 'Silence', icon: VolumeX },
@@ -390,6 +392,98 @@ function ReframeModule({ mediaId }: { mediaId: string }) {
 /* ------------------------------------------------------------------ */
 /* Beats                                                                */
 /* ------------------------------------------------------------------ */
+
+function BackgroundModule({ mediaId }: { mediaId: string }) {
+  const { refresh } = useProject();
+  const [mode, setMode] = useState<'blur' | 'color' | 'remove'>('blur');
+  const [bgColor, setBgColor] = useState('0x00FF00');
+  const [blur, setBlur] = useState(25);
+  const [error, setError] = useState<string | null>(null);
+  const { status, busy, start, reset } = useAiJob();
+
+  useEffect(() => {
+    reset();
+    setError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaId]);
+
+  useEffect(() => {
+    if (status?.state === 'done') void refresh();
+  }, [status?.state, refresh]);
+
+  const run = async (): Promise<void> => {
+    if (mediaId === '') return;
+    setError(null);
+    try {
+      const params: Record<string, unknown> = { mode };
+      if (mode === 'color') params['bgColor'] = bgColor;
+      if (mode === 'blur') params['blur'] = blur;
+      const res = await invoke('run_ai_job', { kind: 'background', mediaId, params });
+      start(res.jobId);
+    } catch (err) {
+      setError(describeError(err));
+    }
+  };
+
+  const result = resultRecord(status);
+  const ranBackend = typeof result['backend'] === 'string' ? result['backend'] : null;
+
+  return (
+    <div className="aitools-module">
+      <p className="muted">
+        AI background removal — no green screen. Blur the background, replace it with a color, or export a
+        transparent WebM. Uses the rembg/BiRefNet model on a GPU machine; without it a deterministic mock
+        matte runs that only proves the pipeline (the result says which backend ran).
+      </p>
+      <div className="aitools-controls">
+        <label>
+          Mode
+          <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} disabled={busy}>
+            <option value="blur">Blur background</option>
+            <option value="color">Solid color background</option>
+            <option value="remove">Remove (transparent WebM)</option>
+          </select>
+        </label>
+        {mode === 'color' && (
+          <label>
+            Color (0xRRGGBB)
+            <input value={bgColor} onChange={(e) => setBgColor(e.target.value)} disabled={busy} />
+          </label>
+        )}
+        {mode === 'blur' && (
+          <label>
+            Blur strength
+            <input
+              type="number"
+              min={2}
+              max={80}
+              value={blur}
+              onChange={(e) => setBlur(Number(e.target.value))}
+              disabled={busy}
+            />
+          </label>
+        )}
+      </div>
+      <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
+        <Play size={14} />
+        Run
+      </button>
+      {status && busy && <JobProgress status={status} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'done' && (
+        <div className="aitools-result">
+          <Check size={13} className="ok" />
+          <span>
+            Added to bin as {typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—'}
+            {ranBackend !== null && ` · backend: ${ranBackend}`}
+            {ranBackend === 'mock' && ' (pipeline test only — install rembg on a GPU machine for real mattes)'}
+          </span>
+        </div>
+      )}
+      {error && <ErrorRow text={error} />}
+    </div>
+  );
+}
 
 function BeatsModule({ mediaId }: { mediaId: string }) {
   const [minBpm, setMinBpm] = useState(60);
@@ -776,6 +870,7 @@ export function AiToolsWorkspace() {
                 {activeModule === 'enhance' && <EnhanceModule mediaId={mediaId} />}
                 {activeModule === 'voice' && <VoiceModule mediaId={mediaId} />}
                 {activeModule === 'reframe' && <ReframeModule mediaId={mediaId} />}
+                {activeModule === 'background' && <BackgroundModule mediaId={mediaId} />}
                 {activeModule === 'beats' && <BeatsModule mediaId={mediaId} />}
                 {activeModule === 'clips' && <ClipsModule mediaId={mediaId} />}
                 {activeModule === 'silence' && <SilenceModule mediaId={mediaId} />}

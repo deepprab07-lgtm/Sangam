@@ -308,6 +308,8 @@ export function createServer(): McpServer {
         'result at that time (draft, 640 wide). Op kinds: add_track, add_clip, move_clip, trim_clip, ' +
         'split_clip, delete_clip, slip_clip (shift the source window without moving the clip), ' +
         'slide_clip (move the clip; touching neighbors\' edges follow, track duration unchanged), ' +
+        'ramp_speed (piecewise speed ramp: segments [{speed, dur}] read the source continuously; ripple default true), ' +
+        'add_adjustment_clip (adjustment layer on a video track: its add_effect fx apply to everything below), ' +
         'set_clip_props, add_effect, set_effect_params, remove_effect, ' +
         'add_transition/set_transition/remove_transition (20 kinds on cuts, dur centered), ' +
         'add_caption_track, set_caption_style, ' +
@@ -877,6 +879,31 @@ export function createServer(): McpServer {
       const s = requireSession();
       const params: AiJobParams = { target: args.target ?? '9x16', strategy: args.strategy ?? 'auto' };
       return aiJobResult(runAiJob(s, 'reframe', args.mediaId, params));
+    }),
+  );
+
+  server.registerTool(
+    'remove_background',
+    {
+      description:
+        'Queue AI background removal/blur/replace on a media item (no green screen). Modes: "blur" ' +
+        '(background blurred, subject sharp), "color" (subject over a solid color), "remove" (transparent ' +
+        'WebM). Uses the rembg/BiRefNet model backend on GPU machines; falls back to a deterministic mock ' +
+        'matte that only proves the pipeline (result.backend says which ran — mock output is NOT a real ' +
+        'matte). Job id — poll get_job_status; success auto-imports the output as new media.',
+      inputSchema: {
+        mediaId: z.string(),
+        mode: z.enum(['remove', 'blur', 'color']).optional().describe('Default blur.'),
+        bgColor: z.string().optional().describe('0xRRGGBB for mode "color" (and "remove" to mp4).'),
+        blur: z.number().positive().optional().describe('Blur sigma for mode "blur" (default 25).'),
+      },
+    },
+    guarded(async (args: { mediaId: string; mode?: string | undefined; bgColor?: string | undefined; blur?: number | undefined }) => {
+      const s = requireSession();
+      const params: AiJobParams = { mode: args.mode ?? 'blur' };
+      if (args.bgColor !== undefined) params['bgColor'] = args.bgColor;
+      if (args.blur !== undefined) params['blur'] = args.blur;
+      return aiJobResult(runAiJob(s, 'background', args.mediaId, params));
     }),
   );
 

@@ -91,6 +91,20 @@ export const editOpInput = z.discriminatedUnion('op', [
   z.object({ op: z.literal('slip_clip'), opId, clip: z.string(), delta: timeInput }),
   z.object({ op: z.literal('slide_clip'), opId, clip: z.string(), delta: timeInput }),
   z.object({
+    op: z.literal('ramp_speed'),
+    opId,
+    clip: z.string(),
+    segments: z.array(z.strictObject({ speed: timeInput, dur: timeInput })).min(1),
+    ripple: z.boolean().optional(),
+  }),
+  z.object({
+    op: z.literal('add_adjustment_clip'),
+    opId,
+    track: z.string(),
+    start: timeInput,
+    dur: timeInput.optional(),
+  }),
+  z.object({
     op: z.literal('set_transition'),
     opId,
     transition: z.string(),
@@ -245,6 +259,26 @@ export function toEditOp(input: EditOpInput): EditOp {
         clip: input.clip,
         delta: toRational(input.delta),
       };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'ramp_speed': {
+      const out: Extract<EditOp, { op: 'ramp_speed' }> = {
+        op: 'ramp_speed',
+        clip: input.clip,
+        segments: input.segments.map((s) => ({ speed: toRational(s.speed), dur: toRational(s.dur) })),
+      };
+      if (input.ripple !== undefined) out.ripple = input.ripple;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_adjustment_clip': {
+      const out: Extract<EditOp, { op: 'add_adjustment_clip' }> = {
+        op: 'add_adjustment_clip',
+        track: input.track,
+        start: toRational(input.start),
+      };
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

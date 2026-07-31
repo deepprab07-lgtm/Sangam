@@ -18,7 +18,7 @@ export type WireTime = number | { num: number; den: number };
  * (enhance, voice, reframe) auto-import their output as new media; data
  * kinds (beats, clips, silence) put their JSON straight in the job result.
  */
-export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'beats' | 'clips' | 'silence';
+export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'background' | 'beats' | 'clips' | 'silence';
 
 export interface AiJobWord {
   text: string;
@@ -215,9 +215,9 @@ export interface CommandMap {
       error?: string;
     };
   };
-  /** Only "enhance" supports estimates (docs/engineering/ai-jobs.md). */
+  /** "enhance" and "background" support estimates (docs/engineering/ai-jobs.md). */
   estimate_ai_job: {
-    args: { kind: 'enhance'; mediaId: string; params: Pick<AiJobParams, 'mode'> };
+    args: { kind: 'enhance' | 'background'; mediaId: string; params: Pick<AiJobParams, 'mode'> };
     result: { etaSeconds: number; backend: string; mode: string };
   };
   run_ai_job: {

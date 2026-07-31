@@ -38,7 +38,9 @@ export function MediaBin() {
   const [proxyingMediaId, setProxyingMediaId] = useState<string | null>(null);
   const { status: proxyStatus, busy: proxyBusy, start: startProxyJob } = useAiJob();
 
-  const selected: MediaListItem | null = items.find((item) => item.id === selectedId) ?? null;
+  // The virtual 'adjustment' media is engine plumbing, not browsable footage.
+  const binItems = items.filter((item) => item.kind !== 'adjustment');
+  const selected: MediaListItem | null = binItems.find((item) => item.id === selectedId) ?? null;
 
   // Same pattern as AiToolsWorkspace: poll_state's own refresh loop would
   // eventually pick up the job's completion (its callback bumps seq), but
@@ -171,7 +173,7 @@ export function MediaBin() {
         Project
         {summary !== null && (
           <span className="muted" style={{ marginLeft: 'auto', fontWeight: 400, textTransform: 'none' }}>
-            {items.length} item{items.length === 1 ? '' : 's'}
+            {binItems.length} item{binItems.length === 1 ? '' : 's'}
           </span>
         )}
       </div>
@@ -216,12 +218,12 @@ export function MediaBin() {
           <div className="empty-state">
             <span>No project open.</span>
           </div>
-        ) : items.length === 0 ? (
+        ) : binItems.length === 0 ? (
           <div className="empty-state">
             <span>Drop video files here — or type a file path above, or ask Claude to pull footage in.</span>
           </div>
         ) : (
-          items.map((item) => (
+          binItems.map((item) => (
             <div
               key={item.id}
               className={`bin-item ${item.id === selectedId ? 'selected' : ''}`}

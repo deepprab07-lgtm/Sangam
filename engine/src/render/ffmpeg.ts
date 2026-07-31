@@ -419,6 +419,20 @@ export class FfmpegRenderer implements Renderer {
         if (!clip) continue;
         const media = doc.media[clip.media];
         if (!media || media.kind === 'audio') continue;
+        if (media.kind === 'adjustment') {
+          // Adjustment layer: apply this clip's fx to everything already
+          // composited below it — no source input of its own.
+          const fx = clip.fx
+            .map((fxId) => doc.effects[fxId])
+            .filter((e): e is NonNullable<typeof e> => e !== undefined)
+            .flatMap((e) => effectFilters(e));
+          if (fx.length > 0) {
+            filters.push(`[${cur}]${fx.join(',')}[adj${inputIndex}]`);
+            cur = `adj${inputIndex}`;
+            inputIndex++;
+          }
+          continue;
+        }
         const k = addClipInput(clip, media, req.at);
         const mask = clip.crop ? roundedMaskSteps(clip.crop) : [];
         const maskTail = mask.length > 0 ? `,${mask.join(',')}` : '';
@@ -654,6 +668,28 @@ export class FfmpegRenderer implements Renderer {
             // + centers on its own, placed on the timeline via `enable`.
             for (const clip of run.clips) {
               const media = doc.media[clip.media]!;
+              if (media.kind === 'adjustment') {
+                // Adjustment layer in export: filter a split copy of the
+                // composite and overlay it back enable-gated for the clip's
+                // range — works for ANY filter (no per-filter timeline
+                // support needed) at the cost of one full-frame branch.
+                const fx = clip.fx
+                  .map((fxId) => doc.effects[fxId])
+                  .filter((e): e is NonNullable<typeof e> => e !== undefined)
+                  .flatMap((e) => effectFilters(e));
+                if (fx.length > 0) {
+                  const i = plainClipIdx++;
+                  const s = sec(clip.start);
+                  const e = sec(add(clip.start, clip.dur));
+                  filters.push(`[${cur}]split[aj${i}a][aj${i}b]`);
+                  filters.push(`[aj${i}b]${fx.join(',')}[aj${i}f]`);
+                  filters.push(
+                    `[aj${i}a][aj${i}f]overlay=x=0:y=0:eof_action=pass:enable='gte(t,${s})*lt(t,${e})'[b${i}]`,
+                  );
+                  cur = `b${i}`;
+                }
+                continue;
+              }
               const k = ensureInput(clip, media);
               const steps: string[] = [];
               if (media.kind !== 'image' && (clip.speed.num !== 1 || clip.speed.den !== 1)) {

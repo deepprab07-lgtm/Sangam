@@ -323,6 +323,104 @@ describe('slide_clip', () => {
   });
 });
 
+describe('ramp_speed', () => {
+  it('splits a clip into continuous-source segments and ripples followers', () => {
+    const { doc, c1, c2 } = setupTimeline(); // c1: start 0, dur 20, in 10; c2 starts at 20
+    // 100% for 5s, then 50% slow-mo for 10s, then 200% for 2.5s:
+    // source consumed = 5*1 + 10*0.5 + 2.5*2 = 15s; timeline 17.5s (was 20 → delta -2.5).
+    const out = mustApply(doc, [
+      {
+        op: 'ramp_speed',
+        clip: c1,
+        segments: [
+          { speed: rt(1, 1), dur: rt(5, 1) },
+          { speed: rt(1, 2), dur: rt(10, 1) },
+          { speed: rt(2, 1), dur: rt(5, 2) },
+        ],
+      },
+    ]);
+    expect(out.results[0]!.created).toHaveLength(2);
+    const [s2, s3] = out.results[0]!.created as [string, string];
+    const a = out.doc.clips[c1]!;
+    const b = out.doc.clips[s2]!;
+    const c = out.doc.clips[s3]!;
+    expect([toSeconds(a.start), toSeconds(a.dur), toSeconds(a.in), toSeconds(a.speed)]).toEqual([0, 5, 10, 1]);
+    expect([toSeconds(b.start), toSeconds(b.dur), toSeconds(b.in), b.speed.num / b.speed.den]).toEqual([5, 10, 15, 0.5]);
+    expect([toSeconds(c.start), toSeconds(c.dur), toSeconds(c.in), toSeconds(c.speed)]).toEqual([15, 2.5, 20, 2]);
+    // Follower rippled left by 2.5s.
+    expect(toSeconds(out.doc.clips[c2]!.start)).toBe(17.5);
+  });
+
+  it('ripple: false leaves followers in place (gap opens)', () => {
+    const { doc, c1, c2 } = setupTimeline();
+    const out = mustApply(doc, [
+      {
+        op: 'ramp_speed',
+        clip: c1,
+        ripple: false,
+        segments: [{ speed: rt(2, 1), dur: rt(10, 1) }],
+      },
+    ]);
+    expect(toSeconds(out.doc.clips[c1]!.dur)).toBe(10);
+    expect(toSeconds(out.doc.clips[c2]!.start)).toBe(20);
+  });
+
+  it('rejects ramps that read past the media end and bad segments', () => {
+    const { doc, c1 } = setupTimeline(); // c1 in=10, media m_a 120s → 110s of source left
+    const tooLong = applyEdits(doc, [
+      { op: 'ramp_speed', clip: c1, segments: [{ speed: rt(4, 1), dur: rt(30, 1) }] }, // 120s source
+    ]);
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) expect(tooLong.issues[0]?.code).toBe('ramp.past_media_end');
+
+    const badSpeed = applyEdits(doc, [
+      { op: 'ramp_speed', clip: c1, segments: [{ speed: rt(0, 1), dur: rt(5, 1) }] },
+    ]);
+    expect(badSpeed.ok).toBe(false);
+    if (!badSpeed.ok) expect(badSpeed.issues[0]?.code).toBe('ramp.bad_speed');
+
+    const empty = applyEdits(doc, [{ op: 'ramp_speed', clip: c1, segments: [] }]);
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.issues[0]?.code).toBe('ramp.no_segments');
+  });
+});
+
+describe('add_adjustment_clip', () => {
+  it('creates a singleton adjustment media and a clip on its own video track', () => {
+    const { doc } = setupTimeline();
+    // Adjustment layers live on their own (higher) video track, like
+    // Premiere — same-track overlap rules still apply to them.
+    const t = mustApply(doc, [{ op: 'add_track', kind: 'video' }]);
+    const track = t.results[0]!.created[0]!;
+    const out = mustApply(t.doc, [
+      { op: 'add_adjustment_clip', track, start: rt(2, 1), dur: rt(6, 1) },
+      { op: 'add_adjustment_clip', track, start: rt(30, 1) },
+    ]);
+    // First op creates media + clip; second reuses the media (clip only).
+    expect(out.results[0]!.created).toHaveLength(2);
+    expect(out.results[1]!.created).toHaveLength(1);
+    const adjMedia = Object.values(out.doc.media).filter((m) => m.kind === 'adjustment');
+    expect(adjMedia).toHaveLength(1);
+    const clipId = out.results[0]!.created[1]!;
+    const clip = out.doc.clips[clipId]!;
+    expect(toSeconds(clip.start)).toBe(2);
+    expect(toSeconds(clip.dur)).toBe(6);
+    expect(clip.media).toBe(adjMedia[0]!.id);
+    // Default duration on the second layer.
+    const clip2 = out.doc.clips[out.results[1]!.created[0]!]!;
+    expect(toSeconds(clip2.dur)).toBe(4);
+  });
+
+  it('rejects audio tracks', () => {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'audio' }]);
+    const track = r1.results[0]!.created[0]!;
+    const out = applyEdits(r1.doc, [{ op: 'add_adjustment_clip', track, start: rt(0, 1) }]);
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.issues[0]?.code).toBe('adjustment.not_video_track');
+  });
+});
+
 describe('transition ops', () => {
   function timelineWithCut(): { doc: SangamDocument; c1: string; c2: string } {
     const base = docWithMedia();

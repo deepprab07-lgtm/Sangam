@@ -2,7 +2,7 @@
 name = "sangam-engine"
 version = "0.0.1"
 edition = "2021"
-description = "Sangam Rust engine — Phase 2 hot paths (persistent decode + frame service). Milestone 0: decoder with golden parity against the ffmpeg CLI path."
+description = "Sangam Rust engine — Phase 2 hot paths (persistent decode + frame service). Milestone 1: decoder pool + stdio frame service, golden parity against the ffmpeg CLI path."
 license = "UNLICENSED"
 publish = false
 
@@ -10,11 +10,17 @@ publish = false
 name = "sangam-frame"
 path = "src/bin/sangam_frame.rs"
 
+[[bin]]
+name = "sangam-frames"
+path = "src/bin/sangam_frames.rs"
+
 [dependencies]
 # ffmpeg-next 6.x tracks the libav* ABI of FFmpeg 6 (system libs here are 6.1.1).
 ffmpeg-next = "6.1"
 anyhow = "1"
 png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 lto = true

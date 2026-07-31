@@ -19,6 +19,10 @@ asr = ["faster-whisper>=1.0.0"]
 # backends/rife.py / backends/realesrgan.py has something to point at.
 rife = ["rife-ncnn-vulkan-python"]
 realesrgan = ["realesrgan"]
+# Background matting (SANGAM_BG_BACKEND=model): rembg (MIT) driving a
+# BiRefNet (MIT) session — RVM (GPL) and Ultralytics (AGPL) are banned by
+# the Doc 02 section 7 license screen. GPU-first per the RTX 4060 baseline.
+background = ["rembg[gpu]>=2.0.57"]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]

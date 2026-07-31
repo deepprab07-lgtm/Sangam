@@ -386,6 +386,32 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
   );
 
   server.registerTool(
+    'remove_background',
+    {
+      description:
+        'Queue AI background removal/blur/replace on a media item (no green screen). Modes: blur / color / ' +
+        'remove (transparent WebM). result.backend says whether the real model or the mock matte ran. ' +
+        'Job id — poll get_job_status; success auto-imports the output as new media.',
+      inputSchema: {
+        mediaId: z.string(),
+        mode: z.enum(['remove', 'blur', 'color']).optional().describe('Default blur.'),
+        bgColor: z.string().optional().describe('0xRRGGBB for mode "color".'),
+        blur: z.number().positive().optional().describe('Blur sigma for mode "blur" (default 25).'),
+      },
+    },
+    (args) =>
+      call('run_ai_job', {
+        kind: 'background',
+        mediaId: args.mediaId,
+        params: {
+          mode: args.mode ?? 'blur',
+          ...(args.bgColor !== undefined ? { bgColor: args.bgColor } : {}),
+          ...(args.blur !== undefined ? { blur: args.blur } : {}),
+        },
+      }),
+  );
+
+  server.registerTool(
     'detect_beats',
     {
       description:

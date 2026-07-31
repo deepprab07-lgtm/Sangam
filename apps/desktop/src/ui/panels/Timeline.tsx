@@ -20,6 +20,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   ChevronsLeftRight,
+  Layers,
   LocateFixed,
   Magnet,
   MousePointer2,
@@ -44,6 +45,7 @@ import { ClipChip } from '../components/ClipChip.tsx';
 import { TrackHeader } from '../components/TrackHeader.tsx';
 import { TransitionControls, TRANSITION_KIND_LABELS } from '../components/TransitionControls.tsx';
 import { CropControls } from '../components/CropControls.tsx';
+import { SpeedControls } from '../components/SpeedControls.tsx';
 import './panels.css';
 
 type SummaryTrack = TimelineSummary['tracks'][number];
@@ -351,6 +353,33 @@ export function Timeline() {
     );
   };
 
+  /**
+   * Add an adjustment layer at the playhead on a NEW top video track (its fx
+   * — added via the Color workspace — apply to everything below it).
+   */
+  const addAdjustmentLayer = async (): Promise<void> => {
+    try {
+      const created = await mutate(() =>
+        invoke('apply_edits', { ops: [{ op: 'add_track', kind: 'video' }], description: 'adjustment track' }),
+      );
+      if (!created.ok) {
+        setIssue(describeIssues(created.issues));
+        return;
+      }
+      const trackId = created.results?.[0]?.created[0];
+      if (trackId === undefined) {
+        setIssue('add_track reported no new track id');
+        return;
+      }
+      await applyOps(
+        [{ op: 'add_adjustment_clip', track: trackId, start: round3(playhead) }],
+        'add adjustment layer',
+      );
+    } catch (err) {
+      setIssue(describeError(err));
+    }
+  };
+
   /** Empty timeline: a drop creates the matching track first, then the clip. */
   const emptyDrop = async (e: ReactDragEvent<HTMLDivElement>): Promise<void> => {
     const raw = e.dataTransfer.getData('application/x-sangam-media');
@@ -600,7 +629,7 @@ export function Timeline() {
     <ClipChip
       key={clip.id}
       id={clip.id}
-      label={mediaById.get(clip.media)?.name ?? clip.media}
+      label={mediaById.get(clip.media)?.kind === 'adjustment' ? 'Adjustment Layer' : (mediaById.get(clip.media)?.name ?? clip.media)}
       durationLabel={formatTimecode(clip.durationSeconds, fps)}
       left={clip.startSeconds * zoom}
       width={Math.max(6, clip.durationSeconds * zoom)}
@@ -715,8 +744,25 @@ export function Timeline() {
         <button className="ghost" aria-label="Scroll to playhead" title="Scroll to playhead" onClick={scrollToPlayhead}>
           <LocateFixed size={14} />
         </button>
+        <button
+          className="ghost"
+          aria-label="Add adjustment layer"
+          title="Add an adjustment layer at the playhead (new track; its Color effects apply to everything below)"
+          disabled={summary === null}
+          onClick={() => void addAdjustmentLayer()}
+        >
+          <Layers size={14} />
+        </button>
         {selectedClip !== null && (
           <CropControls clipId={selectedClip.id} crop={selectedClip.crop} onApply={applyOps} />
+        )}
+        {selectedClip !== null && mediaById.get(selectedClip.media)?.kind !== 'adjustment' && (
+          <SpeedControls
+            clipId={selectedClip.id}
+            speed={selectedClip.speed}
+            durationSeconds={selectedClip.durationSeconds}
+            onApply={applyOps}
+          />
         )}
         <TransitionControls
           adjacent={selectedTransition === null ? adjacentForSelectedClip : null}

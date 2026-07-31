@@ -27,6 +27,30 @@ overwrite of the input (Doc 01: non-destructive always).
 | `sangam_ai.beats` | `--min-bpm/--max-bpm` | PCM energy-flux onset picker (deterministic) | librosa beat tracker when importable |
 | `sangam_ai.reframe` | `--target 9x16\|1x1\|4x5`, `--strategy auto\|center` | centered crop path + scale (static v0) | MediaPipe face-tracked crop path when importable (`strategy: "face"` in result) |
 | `sangam_ai.clips` | `--words words.json --count N --min-dur --max-dur` | deterministic heuristic scoring over the transcript (hook words, gap analysis, line boundaries, 15–45 s shaping); result candidates `[{start, dur, score, reason, title}]` | PySceneDetect boundary snap when importable; LLM re-ranking happens in the client (Claude IS the scorer per Doc 02 §7) |
+| `sangam_ai.background` | `--mode remove\|blur\|color`, `--bg-color 0xRRGGBB`, `--blur SIGMA`, `--estimate-only` | deterministic mock matte (centered soft rectangle) through the real ffmpeg compositing path — plumbing/CI only, see caveat below | rembg (MIT) + BiRefNet (MIT) per-frame matte (`SANGAM_BG_BACKEND=model`) — raises BackendUnavailable with install hint off-GPU |
+
+### background
+
+`python -m sangam_ai.background --input clip.mp4 --output out.mp4 --mode …` —
+AI background removal with **no green screen** (Doc 01 §4.6's AI-matte half;
+the parametric Ultra Key lives in the engine). Both backends emit one 8-bit
+alpha plane per frame and share the same ffmpeg compositing path (rgb24
+frames piped out, matte piped back in as gray rawvideo, `alphamerge` +
+`overlay`/`gblur`). Modes:
+
+- `remove` — transparent WebM (libvpx-vp9, `yuva420p`) when `--output` ends
+  in `.webm`; otherwise the matted subject composited over `--bg-color`.
+- `blur` — background gaussian-blurred by `--blur` sigma, subject sharp.
+- `color` — subject over a solid `--bg-color` card (default `0x00FF00`).
+
+**Honest mock caveat:** the always-available backend is a deterministic
+centered soft-rectangle matte (central 60% opaque, feathered edge). It is a
+non-ML stand-in that exists only to exercise the pipeline in tests/CI and on
+GPU-less machines — it is labeled `"backend": "mock"` in the result and must
+never be presented to a user as a real segmentation. The real matte is the
+guarded rembg/BiRefNet backend (both MIT — RobustVideoMatting (GPL) and
+Ultralytics (AGPL) are banned by the license screen) and runs on the user's
+RTX 4060-class machine.
 
 ## Host / MCP integration
 

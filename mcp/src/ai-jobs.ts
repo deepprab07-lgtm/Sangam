@@ -26,20 +26,21 @@ import { AI_WORKER_SRC, PYTHON, runTranscribe } from './transcribe.js';
 
 const execFileAsync = promisify(execFile);
 
-export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'beats' | 'clips' | 'silence';
+export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'background' | 'beats' | 'clips' | 'silence';
 
-export const AI_JOB_KINDS: readonly AiJobKind[] = ['enhance', 'voice', 'reframe', 'beats', 'clips', 'silence'];
+export const AI_JOB_KINDS: readonly AiJobKind[] = ['enhance', 'voice', 'reframe', 'background', 'beats', 'clips', 'silence'];
 
-/** Only "enhance" supports --estimate-only per docs/engineering/ai-jobs.md. */
-export const ESTIMATABLE_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance']);
+/** Kinds supporting --estimate-only per docs/engineering/ai-jobs.md. */
+export const ESTIMATABLE_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance', 'background']);
 
 /** Kinds whose success produces new media that should be auto-imported. */
-export const MEDIA_PRODUCING_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance', 'voice', 'reframe']);
+export const MEDIA_PRODUCING_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance', 'voice', 'reframe', 'background']);
 
 const MODULE_BY_KIND: Record<AiJobKind, string> = {
   enhance: 'sangam_ai.enhance',
   voice: 'sangam_ai.voice',
   reframe: 'sangam_ai.reframe',
+  background: 'sangam_ai.background',
   beats: 'sangam_ai.beats',
   clips: 'sangam_ai.clips',
   silence: 'sangam_ai.silence',
@@ -141,6 +142,17 @@ export function buildAiJobArgv(kind: AiJobKind, opts: BuildArgvOptions): string[
         '--out',
         outputPath,
       ];
+    }
+    case 'background': {
+      if (mediaPath === undefined) throw new AiJobError('bad_args', 'background requires a media path');
+      if (outputPath === undefined) throw new AiJobError('bad_args', 'background requires an output path');
+      const argv = ['--input', mediaPath, '--output', outputPath, '--mode', str(params['mode'], 'blur')];
+      if (typeof params['bgColor'] === 'string' && params['bgColor'].length > 0) {
+        argv.push('--bg-color', params['bgColor']);
+      }
+      if (params['blur'] !== undefined) argv.push('--blur', String(num(params['blur'], 25)));
+      if (estimateOnly) argv.push('--estimate-only');
+      return argv;
     }
     case 'beats': {
       if (mediaPath === undefined) throw new AiJobError('bad_args', 'beats requires a media path');
@@ -268,7 +280,10 @@ export async function estimateAiJob(
   params: AiJobParams,
 ): Promise<EstimateAiJobResult> {
   if (!ESTIMATABLE_KINDS.has(kind)) {
-    throw new AiJobError('unsupported', `only "enhance" supports estimate_ai_job (got "${kind}")`);
+    throw new AiJobError(
+      'unsupported',
+      `only ${[...ESTIMATABLE_KINDS].map((k) => `"${k}"`).join('/')} support estimate_ai_job (got "${kind}")`,
+    );
   }
   const item = session.store.doc.media[mediaId];
   if (!item) throw new AiJobError('unknown_media', `unknown media ${mediaId} — call list_media`);
@@ -329,7 +344,9 @@ async function runAiJobBody(
   if (MEDIA_PRODUCING_KINDS.has(kind)) {
     const cacheAiDir = join(session.cacheDir, 'ai');
     await mkdir(cacheAiDir, { recursive: true });
-    const outputPath = join(cacheAiDir, `${jobId}-${kind}.${outputExtFor(mediaPath)}`);
+    // background mode 'remove' emits transparent VP9 — .webm regardless of source.
+    const ext = kind === 'background' && params['mode'] === 'remove' ? 'webm' : outputExtFor(mediaPath);
+    const outputPath = join(cacheAiDir, `${jobId}-${kind}.${ext}`);
     const argv = buildAiJobArgv(kind, { mediaPath, outputPath, params });
     const raw = await runAiJobProcess(kind, argv);
     setProgress(0.85);

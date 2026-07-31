@@ -53,14 +53,21 @@ extended to out-of-process agents).
 
 ## Tool inventory
 
-Standalone server (23): create_project, open_project, get_project_summary,
+Standalone server (24): create_project, open_project, get_project_summary,
 get_timeline, get_clip, list_media, import_media, apply_edits, transcribe,
 add_captions, set_caption_style, get_frame, get_contact_sheet, diff_frames,
 render_preview, start_export, get_job_status, snapshot_project,
-restore_snapshot, list_snapshots, undo, get_history, check_health.
+restore_snapshot, list_snapshots, undo, get_history, check_health,
+remove_background (plus enhance_media/enhance_voice/auto_reframe/detect_beats/
+find_viral_clips from the AI wave).
 
-Live proxy (17): the same minus get_timeline, get_clip, diff_frames,
+Live proxy (18): the same minus get_timeline, get_clip, diff_frames,
 list_snapshots and with create/open forwarding to the app.
+
+`apply_edits` op surface now also carries slip_clip, slide_clip, ramp_speed
+(piecewise speed ramps — segments read the source continuously) and
+add_adjustment_clip (adjustment layers: the clip's fx apply to everything
+composited below it for its range).
 
 `start_export` (both modes) carries the full Premiere-style option set:
 `crf` (quality mode) or `videoBitrateKbps` (VBR), `encoder`

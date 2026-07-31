@@ -15,6 +15,9 @@
 //! output byte-for-byte in RGB24 (the parity test in tests/parity.rs holds
 //! this to exact equality; scaling uses the bilinear scaler in both paths).
 
+pub mod pool;
+pub use pool::DecoderPool;
+
 use anyhow::{anyhow, Context, Result};
 use ffmpeg_next as ffmpeg;
 use ffmpeg::format::context::Input;
@@ -57,6 +60,12 @@ pub struct MediaDecoder {
     /// instead of re-seeking to the keyframe and re-decoding the whole GOP —
     /// the case that dominates scrubbing, playback, and export.
     last_pts: Option<i64>,
+    /// The frame most recently served, pre-scale. An exact repeat of the same
+    /// target (e.g. two pool clients asking for the same time) must be served
+    /// from here: that frame has already been consumed from the decoder, and
+    /// the sequential path would otherwise return the NEXT frame — a real
+    /// off-by-one the milestone-1 concurrency parity test caught.
+    last_frame: Option<Video>,
 }
 
 impl MediaDecoder {
@@ -78,6 +87,7 @@ impl MediaDecoder {
             decoder,
             time_base,
             last_pts: None,
+            last_frame: None,
         })
     }
 
@@ -90,6 +100,18 @@ impl MediaDecoder {
     /// is what makes CLI parity exact.
     pub fn frame_at(&mut self, at: RationalTime, out_width: u32) -> Result<RgbFrame> {
         let target_ts = (at.seconds() / f64::from(self.time_base)) as i64;
+
+        // Exact-repeat fast path: the target is precisely the PTS of the
+        // frame we just served. That frame is already consumed from the
+        // decoder, so re-serve the cached copy (decoding forward would
+        // wrongly return the next frame; re-seeking would be wasted work).
+        if self.last_pts == Some(target_ts) {
+            if let Some(frame) = self.last_frame.take() {
+                let scaled = self.scale_frame(&frame, out_width);
+                self.last_frame = Some(frame);
+                return scaled;
+            }
+        }
 
         // Sequential fast path: if the target is at-or-after the last decoded
         // frame and within a short forward window, keep decoding from here.
@@ -152,6 +174,14 @@ impl MediaDecoder {
 
         let frame = found.ok_or_else(|| anyhow!("no frame decodable at {}s", at.seconds()))?;
         self.last_pts = frame.pts();
+        let scaled = self.scale_frame(&frame, out_width);
+        self.last_frame = Some(frame);
+        scaled
+    }
+
+    /// Scale a decoded frame to `out_width` (aspect preserved, capped at
+    /// source width) and strip stride padding into tightly packed RGB24.
+    fn scale_frame(&self, frame: &Video, out_width: u32) -> Result<RgbFrame> {
         let out_w = out_width.min(frame.width());
         let out_h = ((out_w as u64 * frame.height() as u64) / frame.width() as u64).max(1) as u32;
         // Bilinear to match the CLI parity test's scaler choice exactly.

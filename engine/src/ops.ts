@@ -22,6 +22,7 @@ import {
   newCaptionItemId,
   newCaptionTrackId,
   newClipId,
+  newMediaId,
   newEffectId,
   newTransitionId,
   newTrackId,
@@ -121,6 +122,36 @@ export type EditOp =
       opId?: string;
       clip: string;
       delta: RationalTime;
+    }
+  | {
+      /**
+       * Speed ramp (Doc 01 §4.12, piecewise-constant v1): replace the clip
+       * with consecutive segments, each with its own constant speed and
+       * timeline duration, reading the source CONTINUOUSLY (segment i starts
+       * in the source exactly where segment i-1 stopped). The first segment
+       * keeps the original clip id; the rest are created. `ripple` (default
+       * true) shifts later clips on the track by the total duration change.
+       * Keyframed (interpolated) ramps arrive with the keyframe system.
+       */
+      op: 'ramp_speed';
+      opId?: string;
+      clip: string;
+      segments: Array<{ speed: RationalTime; dur: RationalTime }>;
+      ripple?: boolean;
+    }
+  | {
+      /**
+       * Add an adjustment layer (Premiere-style): a clip on a video track
+       * whose fx apply to everything composited BELOW it for its time range.
+       * Reuses (or creates) the document's singleton 'adjustment' virtual
+       * media. Add effects to the created clip with add_effect as usual.
+       */
+      op: 'add_adjustment_clip';
+      opId?: string;
+      track: string;
+      start: RationalTime;
+      /** Defaults to 4 seconds. */
+      dur?: RationalTime;
     }
   | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
   | { op: 'remove_transition'; opId?: string; transition: string };
@@ -604,6 +635,112 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       }
 
       clip.start = newStart;
+      return result;
+    }
+
+    case 'ramp_speed': {
+      const clip = getClip(doc, op.clip);
+      const track = getTrack(doc, clip.track);
+      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      if (op.segments.length === 0) {
+        fail('ramp.no_segments', `/clips/${clip.id}`, `ramp_speed needs at least one segment`);
+      }
+      for (const seg of op.segments) {
+        if (seg.dur.num <= 0) fail('ramp.bad_dur', `/clips/${clip.id}`, `segment durations must be positive`);
+        if (seg.speed.num <= 0) fail('ramp.bad_speed', `/clips/${clip.id}`, `segment speeds must be positive`);
+      }
+      const media = doc.media[clip.media];
+      if (!media) fail('ref.missing_media', `/clips/${clip.id}`, `clip media missing`);
+
+      // Source is read continuously: segment i starts where i-1 stopped.
+      let sourceCursor = clip.in;
+      let newTotal: RationalTime = { num: 0, den: 1 };
+      const consumed: RationalTime[] = [];
+      for (const seg of op.segments) {
+        consumed.push(sourceCursor);
+        sourceCursor = add(sourceCursor, mul(seg.dur, seg.speed));
+        newTotal = add(newTotal, seg.dur);
+      }
+      if (media.kind !== 'image' && !lte(sourceCursor, media.dur)) {
+        fail(
+          'ramp.past_media_end',
+          `/clips/${clip.id}`,
+          `ramp would read ${toSeconds(sourceCursor).toFixed(3)}s of source but media ` +
+            `${media.id} ends at ${toSeconds(media.dur).toFixed(3)}s`,
+        );
+      }
+
+      const oldEnd = clipEnd(clip);
+      const delta = sub(newTotal, clip.dur);
+
+      // First segment reuses the clip's identity; the rest are new clips
+      // sharing the same fx/crop/volume (same convention as split_clip).
+      const first = op.segments[0]!;
+      clip.dur = first.dur;
+      clip.speed = first.speed;
+      let segStart = add(clip.start, first.dur);
+      for (let i = 1; i < op.segments.length; i++) {
+        const seg = op.segments[i]!;
+        const id = newClipId();
+        doc.clips[id] = {
+          ...structuredClone(clip),
+          id,
+          in: consumed[i]!,
+          dur: seg.dur,
+          start: segStart,
+          speed: seg.speed,
+          fx: [...clip.fx],
+        };
+        track.clips.push(id);
+        result.created.push(id);
+        segStart = add(segStart, seg.dur);
+      }
+      if (op.ripple !== false && delta.num !== 0) {
+        rippleShift(doc, track, oldEnd, delta);
+      }
+      resortTrack(doc, track);
+      return result;
+    }
+
+    case 'add_adjustment_clip': {
+      const track = getTrack(doc, op.track);
+      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      if (track.kind !== 'video') {
+        fail('adjustment.not_video_track', `/tracks/${track.id}`, `adjustment layers live on video tracks`);
+      }
+      if (op.start.num < 0) fail('clip.bad_start', `/tracks/${track.id}`, `start must be >= 0`);
+      const dur = op.dur ?? { num: 4, den: 1 };
+      if (dur.num <= 0) fail('clip.bad_dur', `/tracks/${track.id}`, `dur must be positive`);
+      // Singleton virtual media: one 'adjustment' entry serves every layer.
+      let mediaId = Object.values(doc.media).find((m) => m.kind === 'adjustment')?.id;
+      if (mediaId === undefined) {
+        const m = newMediaId();
+        doc.media[m] = {
+          id: m,
+          path: 'adjustment',
+          kind: 'adjustment',
+          // Nominal huge duration: an adjustment layer stretches freely.
+          dur: { num: 86400, den: 1 },
+          hasAudio: false,
+        };
+        result.created.push(m);
+        mediaId = m;
+      }
+      const id = newClipId();
+      doc.clips[id] = {
+        id,
+        track: track.id,
+        media: mediaId,
+        in: { num: 0, den: 1 },
+        dur,
+        start: op.start,
+        fx: [],
+        speed: { num: 1, den: 1 },
+        volume: 1,
+      };
+      track.clips.push(id);
+      resortTrack(doc, track);
+      result.created.push(id);
       return result;
     }
 
