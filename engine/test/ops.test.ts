@@ -196,6 +196,60 @@ describe('effect ops', () => {
   });
 });
 
+describe('transition ops', () => {
+  function timelineWithCut(): { doc: SangamDocument; c1: string; c2: string } {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [
+      // Outgoing 0–10 reading source 0–10 (out-handle: media is 120s).
+      { op: 'add_clip', track, media: 'm_a', start: rt(0, 1), in: rt(0, 1), dur: rt(10, 1) },
+      // Incoming 10–20 reading source from 30 (pre-handle exists).
+      { op: 'add_clip', track, media: 'm_a', start: rt(10, 1), in: rt(30, 1), dur: rt(10, 1) },
+    ]);
+    return { doc: r2.doc, c1: r2.results[0]!.created[0]!, c2: r2.results[1]!.created[0]! };
+  }
+
+  it('adds, retunes, and removes a transition on a cut', () => {
+    const { doc, c1 } = timelineWithCut();
+    const added = mustApply(doc, [{ op: 'add_transition', fromClip: c1, kind: 'crossfade', dur: rt(1, 1) }]);
+    const trId = added.results[0]!.created[0]!;
+    expect(added.doc.transitions?.[trId]?.kind).toBe('crossfade');
+
+    const retuned = mustApply(added.doc, [{ op: 'set_transition', transition: trId, kind: 'wipe_left' }]);
+    expect(retuned.doc.transitions?.[trId]?.kind).toBe('wipe_left');
+
+    const removed = mustApply(retuned.doc, [{ op: 'remove_transition', transition: trId }]);
+    expect(removed.doc.transitions?.[trId]).toBeUndefined();
+  });
+
+  it('rejects a transition without source handles', () => {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    // Incoming clip starts at source 0 — no pre-handle material at all.
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_a', start: rt(0, 1), in: rt(20, 1), dur: rt(10, 1) },
+      { op: 'add_clip', track, media: 'm_b', start: rt(10, 1), in: rt(0, 1), dur: rt(10, 1) },
+    ]);
+    const out = applyEdits(r2.doc, [
+      { op: 'add_transition', fromClip: r2.results[0]!.created[0]!, kind: 'crossfade', dur: rt(2, 1) },
+    ]);
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.issues.some((i) => i.code === 'transition.no_in_handle')).toBe(true);
+  });
+
+  it('sweeps orphaned transitions when their cut disappears', () => {
+    const { doc, c1, c2 } = timelineWithCut();
+    const added = mustApply(doc, [{ op: 'add_transition', fromClip: c1, kind: 'crossfade', dur: rt(1, 1) }]);
+    const trId = added.results[0]!.created[0]!;
+    // Ripple-deleting the incoming clip destroys the cut → sweep, not reject.
+    const out = mustApply(added.doc, [{ op: 'delete_clip', clip: c2, ripple: true }]);
+    expect(out.doc.transitions?.[trId]).toBeUndefined();
+    expect(out.results[0]!.warnings.some((w) => w.includes(trId))).toBe(true);
+  });
+});
+
 describe('remapWordsToTimeline', () => {
   it('drops words in removed material and shifts survivors through the cuts', async () => {
     const { remapWordsToTimeline } = await import('../src/timeline.js');

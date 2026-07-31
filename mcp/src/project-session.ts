@@ -334,6 +334,43 @@ export class ProjectSession {
     return { job, outputPath };
   }
 
+  /**
+   * Generate a 720p all-intra scrubbing proxy for a media item (Doc 01 §4.4).
+   * Runs on the job queue; on success the document's media entry gains a
+   * proxy path and draft-quality frame renders switch to it automatically.
+   */
+  makeProxy(mediaId: string, onMutated?: () => void): Job {
+    const item = this.store.doc.media[mediaId];
+    if (!item) throw new Error(`unknown media ${mediaId} — call list_media`);
+    if (item.kind !== 'video') throw new Error(`media ${mediaId} is ${item.kind}; proxies are for video`);
+    const sourcePath = this.resolveMediaPath(item);
+    const proxyDir = join(this.directory, 'cache', 'proxies');
+    const proxyPath = join(proxyDir, `${mediaId}_720.mp4`);
+
+    return this.jobs.enqueue('proxy', async (setProgress) => {
+      setProgress(0.05);
+      await mkdir(proxyDir, { recursive: true });
+      // All-intra (g=1) so every frame is a seek point — instant scrubbing.
+      await runFfmpeg([
+        '-i', sourcePath,
+        '-vf', 'scale=-2:720',
+        '-c:v', 'libx264', '-g', '1', '-crf', '23', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-b:a', '128k',
+        proxyPath,
+      ]);
+      setProgress(0.9);
+      const doc = structuredClone(this.store.doc);
+      const media = doc.media[mediaId];
+      if (media) {
+        media.proxy = proxyPath;
+        this.store.replaceDocument(doc, `proxy ready for ${mediaId}`);
+        await this.save();
+        onMutated?.();
+      }
+      return { mediaId, proxyPath };
+    });
+  }
+
   /** Runs through the job queue (visible in get_job_status) but awaits the result. */
   async transcribe(mediaId: string, backend: string, langMode: string): Promise<TranscribeOutcome> {
     const item = this.store.doc.media[mediaId];

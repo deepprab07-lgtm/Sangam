@@ -240,6 +240,40 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(g2).toBeLessThan(60);
   }, 60_000);
 
+  it('composes transitions on cuts (dip-to-black at the cut midpoint)', async () => {
+    const doc = makeDoc({
+      width: 640,
+      height: 360,
+      clips: [
+        // Outgoing red clip 0–4 (source 0–4 of 10s media: out-handle exists).
+        { id: 'c_a', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) },
+        // Incoming testsrc clip 4–8 reading source from 5s (pre-handle exists).
+        { id: 'c_b', media: 'm_test', start: rt(4, 1), dur: rt(4, 1), in: rt(5, 1) },
+      ],
+    });
+    doc.transitions = {
+      tr_1: { id: 'tr_1', track: 't_v1', fromClip: 'c_a', kind: 'dip_black', dur: rt(1, 1) },
+    };
+
+    // Outside the window: pure outgoing clip.
+    const before = await renderer.renderFrame(doc, { at: rt(3, 1), width: 320 });
+    const rawBefore = await pngToRaw(before.png);
+    const [rB] = px(rawBefore, 320, 160, 90);
+    expect(rB).toBeGreaterThan(200);
+
+    // At the cut (progress 0.5 of dip-to-black): heavily darkened toward
+    // black (xfade's fadeblack curve is not exactly 0 at p=0.5).
+    const mid = await renderer.renderFrame(doc, { at: rt(4, 1), width: 320 });
+    const rawMid = await pngToRaw(mid.png);
+    const [rM, gM, bM] = px(rawMid, 320, 160, 90);
+    expect(Math.max(rM, gM, bM)).toBeLessThan(100);
+    expect(rM).toBeLessThan(rB - 100);
+
+    // Determinism through the transition path.
+    const midAgain = await renderer.renderFrame(doc, { at: rt(4, 1), width: 320 });
+    expect(midAgain.png.equals(mid.png)).toBe(true);
+  }, 60_000);
+
   it('keys out green with key.ultra so the layer below shows through', async () => {
     const doc = makeDoc({
       width: 640,

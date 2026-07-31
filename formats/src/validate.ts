@@ -8,7 +8,7 @@ import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ErrorObject } from 'ajv';
 import { SANGAM_SCHEMA_V1 } from './schema.js';
 import type { SangamDocument, Track } from './types.js';
-import { add, cmp, lte, toSeconds } from './time.js';
+import { add, cmp, lt, lte, mul, toSeconds } from './time.js';
 
 export interface ValidationIssue {
   /** Stable machine code, e.g. "schema", "ref.missing_media", "track.overlap". */
@@ -148,6 +148,73 @@ export function validateDocument(doc: unknown): ValidationResult {
   }
 
   for (const track of d.tracks) checkTrackClips(d, track, issues);
+
+  for (const tr of Object.values(d.transitions ?? {})) {
+    const track = d.tracks.find((t) => t.id === tr.track);
+    const from = d.clips[tr.fromClip];
+    if (!track || !from || from.track !== tr.track) {
+      issues.push({
+        code: 'transition.bad_ref',
+        path: `/transitions/${tr.id}`,
+        message: `transition ${tr.id} must reference an existing clip on its track`,
+      });
+      continue;
+    }
+    const sorted = track.clips
+      .map((cid) => d.clips[cid])
+      .filter((c): c is NonNullable<typeof c> => c !== undefined)
+      .sort((a, b) => cmp(a.start, b.start));
+    const idx = sorted.findIndex((c) => c.id === from.id);
+    const next = idx >= 0 ? sorted[idx + 1] : undefined;
+    const fromEnd = add(from.start, from.dur);
+    if (!next || cmp(fromEnd, next.start) !== 0) {
+      issues.push({
+        code: 'transition.not_adjacent',
+        path: `/transitions/${tr.id}`,
+        message:
+          `transition ${tr.id}: clip ${tr.fromClip} must touch the next clip exactly ` +
+          `(a transition sits on a cut, not a gap)`,
+      });
+      continue;
+    }
+    // Half the duration comes from each side's handle material.
+    const half = { num: tr.dur.num, den: tr.dur.den * 2 };
+    if (!lte(half, from.dur) || !lte(half, next.dur)) {
+      issues.push({
+        code: 'transition.too_long',
+        path: `/transitions/${tr.id}`,
+        message: `transition ${tr.id} duration exceeds half of an adjacent clip`,
+      });
+    }
+    const fromMedia = d.media[from.media];
+    const nextMedia = d.media[next.media];
+    if (fromMedia && fromMedia.kind !== 'image') {
+      // Outgoing side reads dur/2 past its out-point.
+      const need = add(add(from.in, mul(from.dur, from.speed)), mul(half, from.speed));
+      if (!lte(need, fromMedia.dur)) {
+        issues.push({
+          code: 'transition.no_out_handle',
+          path: `/transitions/${tr.id}`,
+          message:
+            `transition ${tr.id}: clip ${from.id} has no source handle past its out-point ` +
+            `(${toSeconds(half).toFixed(3)}s needed)`,
+        });
+      }
+    }
+    if (nextMedia && nextMedia.kind !== 'image') {
+      // Incoming side reads dur/2 before its in-point.
+      const need = mul(half, next.speed);
+      if (lt(next.in, need)) {
+        issues.push({
+          code: 'transition.no_in_handle',
+          path: `/transitions/${tr.id}`,
+          message:
+            `transition ${tr.id}: clip ${next.id} has no source handle before its in-point ` +
+            `(${toSeconds(half).toFixed(3)}s needed)`,
+        });
+      }
+    }
+  }
 
   return { ok: issues.length === 0, issues };
 }

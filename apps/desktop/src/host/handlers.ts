@@ -291,6 +291,14 @@ export function createHandlers(state: HostState): CommandHandlers {
       };
     }),
 
+    make_proxy: guarded(async (args: Args<'make_proxy'>) => {
+      const s = requireSession(state);
+      const job = s.makeProxy(args.mediaId, () => {
+        state.seq = (state.seq ?? 0) + 1;
+      });
+      return { jobId: job.id };
+    }),
+
     get_waveform: guarded(async (args: Args<'get_waveform'>) => {
       const s = requireSession(state);
       const media = s.store.doc.media[args.mediaId];

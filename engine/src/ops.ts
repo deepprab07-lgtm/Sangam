@@ -23,10 +23,12 @@ import {
   newCaptionTrackId,
   newClipId,
   newEffectId,
+  newTransitionId,
   newTrackId,
   type CaptionStyleId,
   type Clip,
   type CropParams,
+  type TransitionKind,
   type RationalTime,
   type SangamDocument,
   type Track,
@@ -90,7 +92,18 @@ export type EditOp =
       items: Array<{ text: string; start: RationalTime; dur: RationalTime; line: number }>;
     }
   | { op: 'set_caption_style'; opId?: string; captionTrack: string; style: CaptionStyleId }
-  | { op: 'remove_caption_track'; opId?: string; captionTrack: string };
+  | { op: 'remove_caption_track'; opId?: string; captionTrack: string }
+  | {
+      op: 'add_transition';
+      opId?: string;
+      /** The outgoing clip; the cut is between it and the next adjacent clip. */
+      fromClip: string;
+      kind: TransitionKind;
+      /** Total duration centered on the cut (default 0.5s). */
+      dur?: RationalTime;
+    }
+  | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
+  | { op: 'remove_transition'; opId?: string; transition: string };
 
 export interface OpResult {
   op: string;
@@ -456,6 +469,49 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       return result;
     }
 
+    case 'add_transition': {
+      const from = getClip(doc, op.fromClip);
+      const id = newTransitionId();
+      doc.transitions ??= {};
+      doc.transitions[id] = {
+        id,
+        track: from.track,
+        fromClip: from.id,
+        kind: op.kind,
+        dur: op.dur ?? { num: 1, den: 2 },
+      };
+      // Adjacency and handle rules are enforced by whole-document validation
+      // after the batch, with machine-readable transition.* issue codes.
+      result.created.push(id);
+      return result;
+    }
+
+    case 'set_transition': {
+      const tr = doc.transitions?.[op.transition];
+      if (!tr) {
+        fail(
+          'ref.missing_transition',
+          `/transitions/${op.transition}`,
+          `transition ${op.transition} does not exist`,
+        );
+      }
+      if (op.kind !== undefined) tr.kind = op.kind;
+      if (op.dur !== undefined) tr.dur = op.dur;
+      return result;
+    }
+
+    case 'remove_transition': {
+      if (!doc.transitions || !(op.transition in doc.transitions)) {
+        fail(
+          'ref.missing_transition',
+          `/transitions/${op.transition}`,
+          `transition ${op.transition} does not exist`,
+        );
+      }
+      delete doc.transitions[op.transition];
+      return result;
+    }
+
     case 'remove_caption_track': {
       const before = doc.captionTracks.length;
       doc.captionTracks = doc.captionTracks.filter((t) => t.id !== op.captionTrack);
@@ -489,6 +545,32 @@ export function applyEdits(doc: SangamDocument, ops: EditOp[]): ApplyResult | Ap
       }
       throw err;
     }
+  }
+
+  // Sweep transitions whose cut no longer exists (their clip was moved,
+  // trimmed, split, or deleted this batch). Dropping them with a warning is
+  // Premiere's behavior; rejecting the whole batch would make ordinary edits
+  // impossible on transitioned cuts.
+  const swept: string[] = [];
+  for (const tr of Object.values(draft.transitions ?? {})) {
+    const from = draft.clips[tr.fromClip];
+    const track = draft.tracks.find((t) => t.id === tr.track);
+    let stillValid = false;
+    if (from && track && from.track === tr.track) {
+      const sorted = track.clips
+        .map((cid) => draft.clips[cid])
+        .filter((c): c is Clip => c !== undefined)
+        .sort((a, b) => cmp(a.start, b.start));
+      const idx = sorted.findIndex((c) => c.id === from.id);
+      const next = idx >= 0 ? sorted[idx + 1] : undefined;
+      stillValid = next !== undefined && cmp(add(from.start, from.dur), next.start) === 0;
+    }
+    if (!stillValid) swept.push(tr.id);
+  }
+  if (swept.length > 0 && draft.transitions) {
+    for (const id of swept) delete draft.transitions[id];
+    const last = results.at(-1);
+    if (last) last.warnings.push(`removed transition(s) ${swept.join(', ')}: their cut no longer exists`);
   }
 
   const validation = validateDocument(draft);

@@ -123,6 +123,11 @@ export interface CommandMap {
     };
     result: { pngBase64: string; widthPx: number; heightPx: number; atSeconds: number };
   };
+  /** Generate a 720p all-intra scrubbing proxy for a video media item (job). */
+  make_proxy: {
+    args: { mediaId: string };
+    result: { jobId: string };
+  };
   /** Audio waveform strip for a media item (cached per media+size). */
   get_waveform: {
     args: { mediaId: string; width?: number; height?: number };

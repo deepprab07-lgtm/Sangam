@@ -119,6 +119,53 @@ export interface CaptionTrack {
   verticalPosition: number;
 }
 
+export type TransitionId = `tr_${string}`;
+
+/**
+ * The curated transition catalog (Doc 01 §4.7 v0): each kind maps onto an
+ * ffmpeg xfade transition in the Phase 0/1 renderer and onto a .sgfx WGSL
+ * program later. The names are ours; the wire format stores them.
+ */
+export const TRANSITION_KINDS = [
+  'crossfade',
+  'dip_black',
+  'dip_white',
+  'wipe_left',
+  'wipe_right',
+  'wipe_up',
+  'wipe_down',
+  'slide_left',
+  'slide_right',
+  'slide_up',
+  'slide_down',
+  'smooth_left',
+  'smooth_right',
+  'circle_open',
+  'circle_close',
+  'radial',
+  'pixelize',
+  'zoom_in',
+  'dissolve',
+  'distance',
+] as const;
+
+export type TransitionKind = (typeof TRANSITION_KINDS)[number];
+
+/**
+ * A transition sits on the CUT between a clip and the next adjacent clip on
+ * the same track (their edit points must touch exactly). It is centered on
+ * the cut: each side contributes dur/2 of handle material beyond its trimmed
+ * range, so both sources must have that much spare media.
+ */
+export interface Transition {
+  id: TransitionId;
+  track: TrackId;
+  /** The outgoing clip; the incoming clip is the next adjacent one on the track. */
+  fromClip: ClipId;
+  kind: TransitionKind;
+  dur: RationalTime;
+}
+
 export interface SangamDocument {
   version: 1;
   id: string;
@@ -130,6 +177,8 @@ export interface SangamDocument {
   clips: Record<string, Clip>;
   effects: Record<string, Effect>;
   captionTracks: CaptionTrack[];
+  /** Optional (additive in v1): transitions keyed by id. */
+  transitions?: Record<string, Transition>;
 }
 
 export function emptyDocument(id: string, name: string, settings: ProjectSettings): SangamDocument {

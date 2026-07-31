@@ -26,6 +26,7 @@ import {
   cmp,
   mul,
   rt,
+  sub,
   toSeconds,
   type CaptionTrack,
   type Clip,
@@ -37,6 +38,7 @@ import {
 } from '@sangam/formats';
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
 import { effectFilters } from './effects.js';
+import { XFADE_BY_KIND, transitionAt } from './transitions.js';
 import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
 import type {
@@ -161,30 +163,70 @@ export class FfmpegRenderer implements Renderer {
       const filters: string[] = [];
       let cur = '0:v';
       let inputIndex = 1;
-      for (const { clip, media } of activeVideoClipsAt(doc, req.at)) {
-        if (media.kind === 'video') {
-          // Input seeking (-ss before -i) keeps single-frame renders fast on long files.
-          args.push('-ss', sec(sourceTimeAt(clip, req.at)), '-i', media.path);
-        } else {
-          // Still image: one decoded frame stands in for any timeline time.
-          args.push('-i', media.path);
-        }
-        const steps: string[] = [];
-        // A seek that lands between source frames leaves the first decoded
-        // frame with a small positive PTS; overlay would then emit the bare
-        // base for PTS 0 and -frames:v 1 would capture it. Rebase to 0 so the
-        // first composed frame always carries the clip's picture.
-        steps.push('setpts=PTS-STARTPTS');
+
+      /** Per-clip chain up to (not including) placement: rebase, crop, fx. */
+      const clipSteps = (clip: (typeof doc.clips)[string]): string[] => {
+        const steps: string[] = ['setpts=PTS-STARTPTS'];
         if (clip.crop) steps.push(cropFilter(clip.crop));
         for (const fxId of clip.fx) {
           const effect = doc.effects[fxId];
           if (effect) steps.push(...effectFilters(effect));
         }
-        steps.push(fitFilter(seqW, seqH, flags));
-        filters.push(`[${inputIndex}:v]${steps.join(',')}[s${inputIndex}]`);
-        filters.push(`[${cur}][s${inputIndex}]overlay=x=(W-w)/2:y=(H-h)/2[o${inputIndex}]`);
-        cur = `o${inputIndex}`;
-        inputIndex++;
+        return steps;
+      };
+
+      const addClipInput = (clip: (typeof doc.clips)[string], media: MediaItem, at: RationalTime): number => {
+        if (media.kind === 'video') {
+          // Draft-quality renders scrub through the 720p all-intra proxy when
+          // one exists; full quality and export always read the original.
+          const path = req.quality === 'draft' && media.proxy ? media.proxy : media.path;
+          // Input seeking (-ss before -i) keeps single-frame renders fast on long files.
+          args.push('-ss', sec(sourceTimeAt(clip, at)), '-i', path);
+        } else {
+          // Still image: one decoded frame stands in for any timeline time.
+          args.push('-i', media.path);
+        }
+        return inputIndex++;
+      };
+
+      for (const track of videoTracksBottomUp(doc)) {
+        if (track.muted) continue;
+
+        const active = transitionAt(doc, track, req.at);
+        if (active) {
+          // Both sides decode from the transition window start; xfade blends
+          // them over the transition duration, and we pick the frame at the
+          // window-local time. Both sides are normalized to the exact
+          // sequence size (fit + pad) so xfade's inputs match.
+          const { transition, fromClip, toClip, windowStart } = active;
+          const fromMedia = doc.media[fromClip.media];
+          const toMedia = doc.media[toClip.media];
+          if (!fromMedia || !toMedia || fromMedia.kind === 'audio' || toMedia.kind === 'audio') continue;
+          const a = addClipInput(fromClip, fromMedia, windowStart);
+          const b = addClipInput(toClip, toMedia, windowStart);
+          const pad = `,pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black,fps=${fps.num}/${fps.den},format=yuv420p`;
+          filters.push(`[${a}:v]${clipSteps(fromClip).join(',')},${fitFilter(seqW, seqH, flags)}${pad}[ta${inputIndex}]`);
+          filters.push(`[${b}:v]${clipSteps(toClip).join(',')},${fitFilter(seqW, seqH, flags)}${pad}[tb${inputIndex}]`);
+          const local = sub(req.at, windowStart);
+          filters.push(
+            `[ta${inputIndex}][tb${inputIndex}]xfade=transition=${XFADE_BY_KIND[transition.kind]}:` +
+              `duration=${sec(transition.dur)}:offset=0,` +
+              `trim=start=${sec(local)},setpts=PTS-STARTPTS[s${inputIndex}]`,
+          );
+          filters.push(`[${cur}][s${inputIndex}]overlay=x=0:y=0[o${inputIndex}]`);
+          cur = `o${inputIndex}`;
+          inputIndex++;
+          continue;
+        }
+
+        const clip = clipAt(doc, track, req.at);
+        if (!clip) continue;
+        const media = doc.media[clip.media];
+        if (!media || media.kind === 'audio') continue;
+        const k = addClipInput(clip, media, req.at);
+        filters.push(`[${k}:v]${clipSteps(clip).join(',')},${fitFilter(seqW, seqH, flags)}[s${k}]`);
+        filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2:y=(H-h)/2[o${k}]`);
+        cur = `o${k}`;
       }
 
       const tail: string[] = [];

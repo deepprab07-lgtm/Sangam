@@ -8,6 +8,8 @@ import { z } from 'zod';
 import type { EditOp } from '@sangam/engine';
 import { timeInput, toRational } from './time-input.js';
 
+const KINDS = ['crossfade','dip_black','dip_white','wipe_left','wipe_right','wipe_up','wipe_down','slide_left','slide_right','slide_up','slide_down','smooth_left','smooth_right','circle_open','circle_close','radial','pixelize','zoom_in','dissolve','distance'] as const;
+
 export const captionStyleInput = z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal']);
 
 const cropInput = z.strictObject({
@@ -77,6 +79,25 @@ export const editOpInput = z.discriminatedUnion('op', [
     op: z.literal('remove_effect'),
     opId,
     effect: z.string(),
+  }),
+  z.object({
+    op: z.literal('add_transition'),
+    opId,
+    fromClip: z.string(),
+    kind: z.enum(KINDS),
+    dur: timeInput.optional(),
+  }),
+  z.object({
+    op: z.literal('set_transition'),
+    opId,
+    transition: z.string(),
+    kind: z.enum(KINDS).optional(),
+    dur: timeInput.optional(),
+  }),
+  z.object({
+    op: z.literal('remove_transition'),
+    opId,
+    transition: z.string(),
   }),
   z.object({
     op: z.literal('add_caption_track'),
@@ -179,6 +200,34 @@ export function toEditOp(input: EditOpInput): EditOp {
       const out: Extract<EditOp, { op: 'remove_effect' }> = {
         op: 'remove_effect',
         effect: input.effect,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_transition': {
+      const out: Extract<EditOp, { op: 'add_transition' }> = {
+        op: 'add_transition',
+        fromClip: input.fromClip,
+        kind: input.kind,
+      };
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'set_transition': {
+      const out: Extract<EditOp, { op: 'set_transition' }> = {
+        op: 'set_transition',
+        transition: input.transition,
+      };
+      if (input.kind !== undefined) out.kind = input.kind;
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'remove_transition': {
+      const out: Extract<EditOp, { op: 'remove_transition' }> = {
+        op: 'remove_transition',
+        transition: input.transition,
       };
       if (input.opId !== undefined) out.opId = input.opId;
       return out;

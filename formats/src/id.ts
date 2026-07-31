@@ -22,4 +22,5 @@ export const newClipId = (): `c_${string}` => `c_${shortId()}`;
 export const newEffectId = (): `fx_${string}` => `fx_${shortId()}`;
 export const newCaptionTrackId = (): `cap_${string}` => `cap_${shortId()}`;
 export const newCaptionItemId = (): `w_${string}` => `w_${shortId()}`;
+export const newTransitionId = (): `tr_${string}` => `tr_${shortId()}`;
 export const newProjectId = (): string => `proj_${shortId(10)}`;
