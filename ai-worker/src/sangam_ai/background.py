@@ -63,7 +63,11 @@ MatteFn = Callable[[bytes, int, int], bytes]
 # GPU integration is benchmarked for real.
 REALTIME_FACTORS: dict[str, dict[str, float]] = {
     "mock": {"remove": 6.0, "blur": 4.0, "color": 3.0},
+    # Per-frame neural matting: CPU is brutal; CUDA still far from realtime
+    # (per-frame PIL + preprocess + BiRefNet inference). Rough planning
+    # numbers until calibrated on real hardware.
     "rembg": {"remove": 60.0, "blur": 60.0, "color": 60.0},
+    "rembg-cuda": {"remove": 12.0, "blur": 12.0, "color": 12.0},
 }
 
 # Mock matte geometry: central MOCK_COVERAGE of each axis fully opaque,
@@ -216,9 +220,11 @@ class PipelineError(RuntimeError):
 
 
 def _run_pipeline(input_path: str, writer_cmd: list[str], matte_fn: MatteFn,
-                  width: int, height: int) -> int:
+                  width: int, height: int,
+                  progress_cb: "Callable[[int], None] | None" = None) -> int:
     """Decode rgb24 frames from `input_path`, feed matte_fn's alpha planes
-    into the compositor writer, and return the number of frames processed."""
+    into the compositor writer, and return the number of frames processed.
+    progress_cb (if given) is called with the running frame count."""
     reader_cmd = [
         "ffmpeg", "-hide_banner", "-nostdin", "-v", "error",
         "-i", input_path,
@@ -240,6 +246,8 @@ def _run_pipeline(input_path: str, writer_cmd: list[str], matte_fn: MatteFn,
                         break  # EOF (or truncated tail frame — drop it)
                     writer.stdin.write(matte_fn(frame, width, height))
                     frames += 1
+                    if progress_cb is not None:
+                        progress_cb(frames)
             except BrokenPipeError:
                 pass  # writer died early; its stderr tells the story below
             finally:
@@ -307,7 +315,8 @@ def run(argv: Sequence[str] | None = None) -> int:
     assert width is not None and height is not None
 
     if args.estimate_only:
-        eta = info.duration_seconds * REALTIME_FACTORS[backend_label][args.mode]
+        factor_key = "rembg-cuda" if backend_label == "rembg" and device == "cuda" else backend_label
+        eta = info.duration_seconds * REALTIME_FACTORS[factor_key][args.mode]
         estimate: dict[str, object] = {
             "etaSeconds": eta,
             "backend": backend_label,
@@ -336,9 +345,24 @@ def run(argv: Sequence[str] | None = None) -> int:
     graph = _filter_graph(args.mode, transparent, width, height, fps, bg_rgb, args.blur)
     writer_cmd = _writer_cmd(args.input, args.output, graph, width, height, fps, transparent, info.has_audio)
 
+    # Live progress on stderr: one {"progress": 0..1} JSON line every ~24
+    # frames (stdout stays reserved for the final result JSON). Total frames
+    # estimated from the probed duration and fps.
+    fps_num, _, fps_den = fps.partition("/")
+    try:
+        fps_value = float(fps_num) / float(fps_den or "1")
+    except ValueError:
+        fps_value = 30.0
+    total_frames = max(1, round(info.duration_seconds * fps_value))
+
+    def report_progress(frames_done: int) -> None:
+        if frames_done % 24 == 0 or frames_done == total_frames:
+            fraction = min(1.0, frames_done / total_frames)
+            print(json.dumps({"progress": fraction}), file=sys.stderr, flush=True)
+
     start = time.monotonic()
     try:
-        _run_pipeline(args.input, writer_cmd, matte_fn, width, height)
+        _run_pipeline(args.input, writer_cmd, matte_fn, width, height, report_progress)
     except PipelineError as err:
         return _fail(err.code, str(err))
     wall = time.monotonic() - start

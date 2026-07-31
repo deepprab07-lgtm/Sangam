@@ -401,7 +401,7 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [probe, setProbe] = useState<
     | { state: 'checking' }
-    | { state: 'ready'; backend: string; device?: string; backendDetail?: string }
+    | { state: 'ready'; backend: string; etaSeconds: number; device?: string; backendDetail?: string }
     | { state: 'failed'; message: string }
     | null
   >(null);
@@ -430,12 +430,13 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
     }
     let cancelled = false;
     setProbe({ state: 'checking' });
-    invoke('estimate_ai_job', { kind: 'background', mediaId, params: { mode: 'blur' } })
+    invoke('estimate_ai_job', { kind: 'background', mediaId, params: { mode } })
       .then((res) => {
         if (!cancelled) {
           setProbe({
             state: 'ready',
             backend: res.backend,
+            etaSeconds: res.etaSeconds,
             ...(res.device !== undefined ? { device: res.device } : {}),
             ...(res.backendDetail !== undefined ? { backendDetail: res.backendDetail } : {}),
           });
@@ -447,7 +448,7 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [mediaId]);
+  }, [mediaId, mode]);
 
   const runDoctor = async (): Promise<void> => {
     setDoctor({ state: 'running' });
@@ -500,9 +501,17 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
       {probe?.state === 'ready' && probe.backend !== 'mock' && (
         <p className={probe.device === 'cuda' ? 'muted' : ''}>
           {probe.device === 'cuda'
-            ? `Model ready: ${probe.backend} on GPU (CUDA).`
-            : `Model found but will run on CPU (slow). ${probe.backendDetail ?? ''}`}
+            ? `Model ready: ${probe.backend} on GPU (CUDA). Estimated ~${formatEta(probe.etaSeconds)} for this clip.`
+            : `Model found but will run on CPU (slow) — estimated ~${formatEta(probe.etaSeconds)}. ${probe.backendDetail ?? ''}`}
         </p>
+      )}
+      {probe?.state === 'ready' && probe.backend !== 'mock' && probe.etaSeconds > 600 && (
+        <ErrorRow
+          text={
+            `This is per-frame AI on a long clip (~${formatEta(probe.etaSeconds)}). ` +
+            'Tip: razor a 10-20s test cut on the timeline, export it, and run Background on that first.'
+          }
+        />
       )}
       <div>
         <button className="ghost" disabled={doctor?.state === 'running'} onClick={() => void runDoctor()}>

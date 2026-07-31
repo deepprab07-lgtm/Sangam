@@ -14,7 +14,7 @@
  * that becomes the job result directly.
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
@@ -201,8 +201,17 @@ async function aiWorkerModulePresent(): Promise<boolean> {
   }
 }
 
-/** Runs one `python -m sangam_ai.<module> <argv>` and returns its parsed JSON stdout. */
-export async function runAiJobProcess(kind: AiJobKind, argv: string[]): Promise<Record<string, unknown>> {
+/**
+ * Runs one `python -m sangam_ai.<module> <argv>` and returns its parsed JSON
+ * stdout. Long-running modules stream `{"progress": 0..1}` JSON lines on
+ * stderr — onProgress receives each one live (so a 30-minute matte job shows
+ * a moving bar instead of sitting at 5%).
+ */
+export async function runAiJobProcess(
+  kind: AiJobKind,
+  argv: string[],
+  onProgress?: (fraction: number) => void,
+): Promise<Record<string, unknown>> {
   const moduleName = MODULE_BY_KIND[kind];
   if (!(await aiWorkerModulePresent())) {
     throw new AiJobError(
@@ -211,16 +220,43 @@ export async function runAiJobProcess(kind: AiJobKind, argv: string[]): Promise<
         `install it so "python -m ${moduleName}" runs`,
     );
   }
-  let stdout: string;
-  try {
-    const result = await execFileAsync(PYTHON, ['-m', moduleName, ...argv], {
-      env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
-      maxBuffer: 256 * 1024 * 1024,
-    });
-    stdout = result.stdout;
-  } catch (err) {
-    const stderr = ((err as { stderr?: string }).stderr ?? '').trim();
-    const lastLine = stderr.split('\n').filter((l) => l.trim().length > 0).at(-1);
+  const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number }>(
+    (resolveRun, rejectRun) => {
+      const child = spawn(PYTHON, ['-m', moduleName, ...argv], {
+        env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+      });
+      let out = '';
+      let errBuf = '';
+      let errCarry = '';
+      child.stdout.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        const text = errCarry + chunk.toString('utf8');
+        const lines = text.split('\n');
+        errCarry = lines.pop() ?? '';
+        for (const line of lines) {
+          errBuf += `${line}\n`;
+          const trimmed = line.trim();
+          if (onProgress !== undefined && trimmed.startsWith('{') && trimmed.includes('"progress"')) {
+            try {
+              const parsed = JSON.parse(trimmed) as { progress?: number };
+              if (typeof parsed.progress === 'number') onProgress(Math.min(1, Math.max(0, parsed.progress)));
+            } catch {
+              // not a progress line — kept in errBuf for error reporting
+            }
+          }
+        }
+      });
+      child.on('error', rejectRun);
+      child.on('close', (exitCode) => {
+        resolveRun({ stdout: out, stderr: errBuf + errCarry, code: exitCode ?? 1 });
+      });
+    },
+  );
+  if (code !== 0) {
+    const trimmed = stderr.trim();
+    const lastLine = trimmed.split('\n').filter((l) => l.trim().length > 0).at(-1);
     if (lastLine !== undefined) {
       try {
         const parsed = JSON.parse(lastLine) as { error?: { code?: string; message?: string } };
@@ -232,10 +268,7 @@ export async function runAiJobProcess(kind: AiJobKind, argv: string[]): Promise<
         // stderr's last line was not a structured error — fall through.
       }
     }
-    throw new AiJobError(
-      'ai_worker.failed',
-      `${moduleName} failed: ${stderr.slice(-2000) || (err as Error).message}`,
-    );
+    throw new AiJobError('ai_worker.failed', `${moduleName} failed: ${trimmed.slice(-2000) || `exit ${code}`}`);
   }
   return parseJsonFromStdout(stdout, moduleName);
 }
@@ -408,7 +441,8 @@ async function runAiJobBody(
     const ext = kind === 'background' && params['mode'] === 'remove' ? 'webm' : outputExtFor(mediaPath);
     const outputPath = join(cacheAiDir, `${jobId}-${kind}.${ext}`);
     const argv = buildAiJobArgv(kind, { mediaPath, outputPath, params });
-    const raw = await runAiJobProcess(kind, argv);
+    // The module's streamed progress owns 5%..85%; import + finish take the rest.
+    const raw = await runAiJobProcess(kind, argv, (p) => setProgress(0.05 + p * 0.8));
     setProgress(0.85);
     const { id: newMediaId, item } = await session.importMedia(outputPath, false);
     onMutated?.();

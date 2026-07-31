@@ -222,3 +222,23 @@ def test_missing_input_is_structured_error(mock_env: dict[str, str], tmp_path: P
     )
     assert result.returncode == 1
     assert json.loads(result.stderr)["error"]["code"] == "probe.not_found"
+
+
+def test_color_mode_streams_progress_lines_on_stderr(
+    small_video: Path, mock_env: dict[str, str], tmp_path: Path
+) -> None:
+    out = tmp_path / "progress.mp4"
+    result = _run(
+        ["--input", str(small_video), "--output", str(out), "--mode", "color"],
+        mock_env,
+    )
+    assert result.returncode == 0, result.stderr
+    progress = [
+        json.loads(line)["progress"]
+        for line in result.stderr.splitlines()
+        if line.strip().startswith("{") and '"progress"' in line
+    ]
+    # 2s @ 25fps = 50 frames → at least the frame-24 and frame-48 reports.
+    assert len(progress) >= 2
+    assert all(0 < p <= 1 for p in progress)
+    assert progress == sorted(progress)
