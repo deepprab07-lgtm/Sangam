@@ -24,6 +24,10 @@ const STYLES: Array<{ id: CaptionTrack['style']; name: string }> = [
   { id: 'word_pop', name: 'Word Pop' },
   { id: 'bold_chunk', name: 'Bold Chunk' },
   { id: 'minimal', name: 'Minimal' },
+  { id: 'bounce', name: 'Bounce' },
+  { id: 'neon_glow', name: 'Neon Glow' },
+  { id: 'typewriter', name: 'Typewriter' },
+  { id: 'lyric', name: 'Lyric Mode' },
 ];
 
 function toSec(t: RationalTime): number {
@@ -60,6 +64,26 @@ function StyleMini({ style }: { style: CaptionTrack['style'] }) {
       );
     case 'minimal':
       return <div className="style-mini minimal">swagat hai</div>;
+    case 'bounce':
+      return (
+        <div className="style-mini bounce">
+          swagat <span className="pop">hai</span>
+        </div>
+      );
+    case 'neon_glow':
+      return <div className="style-mini neon_glow">swagat hai</div>;
+    case 'typewriter':
+      return (
+        <div className="style-mini typewriter">
+          swagat ha<span className="caret">|</span>
+        </div>
+      );
+    case 'lyric':
+      return (
+        <div className="style-mini lyric">
+          <span>swagat hai</span>
+        </div>
+      );
   }
 }
 

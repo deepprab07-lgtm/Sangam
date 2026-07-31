@@ -174,11 +174,19 @@ export interface Effect {
   params: Record<string, number | string | boolean>;
 }
 
-export type CaptionStyleId =
-  | 'karaoke_fill'
-  | 'word_pop'
-  | 'bold_chunk'
-  | 'minimal';
+/** The one-click caption/lyric styles (Doc 01 §4.11). */
+export const CAPTION_STYLES = [
+  'karaoke_fill',
+  'word_pop',
+  'bold_chunk',
+  'minimal',
+  'bounce',
+  'neon_glow',
+  'typewriter',
+  'lyric',
+] as const;
+
+export type CaptionStyleId = (typeof CAPTION_STYLES)[number];
 
 export interface CaptionItem {
   id: CaptionItemId;

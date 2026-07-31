@@ -296,7 +296,7 @@ export function createAgentTools(): AgentTool[] {
       inputSchema: objectSchema(
         {
           words: { type: 'array', minItems: 1, items: WORD_SCHEMA },
-          style: { type: 'string', enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal'] },
+          style: { type: 'string', enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric'] },
           lang: { type: 'string', description: 'BCP-47, e.g. "hi-Latn", "en" (default hi-Latn).' },
           verticalPosition: { type: 'number', minimum: 0, maximum: 1, description: '0 top .. 1 bottom (default 0.82).' },
           remapFromMedia: {
@@ -320,7 +320,7 @@ export function createAgentTools(): AgentTool[] {
       inputSchema: objectSchema(
         {
           captionTrackId: { type: 'string', description: 'Caption track id, e.g. "cap_abc123".' },
-          style: { type: 'string', enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal'] },
+          style: { type: 'string', enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric'] },
         },
         ['captionTrackId', 'style'],
       ),

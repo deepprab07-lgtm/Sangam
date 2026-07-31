@@ -176,7 +176,9 @@ export const SANGAM_SCHEMA_V1 = {
         type: 'object',
         properties: {
           id: { type: 'string', pattern: '^cap_[A-Za-z0-9]+$' },
-          style: { enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal'] },
+          style: {
+            enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric'],
+          },
           lang: { type: 'string', minLength: 2 },
           verticalPosition: { type: 'number', minimum: 0, maximum: 1 },
           items: {

@@ -166,7 +166,7 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         'through the timeline cuts (words in removed material are dropped).',
       inputSchema: {
         words: z.array(captionWord).min(1),
-        style: z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal']).optional(),
+        style: z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric']).optional(),
         lang: z.string().optional().describe('Default hi-Latn.'),
         verticalPosition: z.number().min(0).max(1).optional(),
         remapFromMedia: z.string().optional(),
@@ -181,7 +181,7 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
       description: 'Restyle an existing caption track.',
       inputSchema: {
         captionTrackId: z.string(),
-        style: z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal']),
+        style: z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric']),
       },
     },
     (args) => call('set_caption_style', args),

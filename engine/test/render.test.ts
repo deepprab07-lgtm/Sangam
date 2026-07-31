@@ -774,6 +774,32 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(px(inverted, 320, 6, 6)[0]).toBeGreaterThan(150);
   }, 90_000);
 
+  it('burns every caption style without error and draws pixels', async () => {
+    // All eight Doc 01 §4.11 styles must survive libass and put ink on the
+    // frame — a style that generates malformed ASS fails the render outright.
+    const styles = [
+      'karaoke_fill', 'word_pop', 'bold_chunk', 'minimal',
+      'bounce', 'neon_glow', 'typewriter', 'lyric',
+    ] as const;
+    for (const style of styles) {
+      const captions = hinglishCaptions();
+      const doc = makeDoc({
+        width: 320,
+        height: 180,
+        clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(5, 1) }],
+        captions: [{ ...captions, style }],
+      });
+      const frame = await renderer.renderFrame(doc, { at: rt(3, 2), width: 320 });
+      const raw = await pngToRaw(frame.png);
+      let nonRed = 0;
+      for (let i = 0; i < raw.length; i += 3) {
+        // Caption ink is anything that is not the plain red backdrop.
+        if (raw[i + 1]! > 90 || raw[i + 2]! > 90) nonRed++;
+      }
+      expect(nonRed, `style ${style} drew nothing`).toBeGreaterThan(40);
+    }
+  }, 180_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({

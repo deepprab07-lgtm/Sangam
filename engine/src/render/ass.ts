@@ -26,6 +26,8 @@ const DARK_BOX = '&H60000000';
 /** Soft translucent shadow colour. */
 const SOFT_SHADOW = '&H80000000';
 
+/** Neon glow accent (ASS is &HBBGGRR): a bright cyan that reads on any footage. */
+const NEON = '&H00FFF04D';
 const FONT = 'DejaVu Sans';
 
 export interface CaptionLine {
@@ -149,6 +151,52 @@ function styleLine(track: CaptionTrack, name: string, w: number, h: number): str
       outline = 0;
       shadow = 2;
       break;
+    case 'bounce':
+      // Same weight as word_pop; the motion lives in the event tags.
+      fontSize = Math.round(h * 0.072);
+      primary = WHITE;
+      secondary = WHITE;
+      outlineColour = BLACK;
+      backColour = SOFT_SHADOW;
+      bold = -1;
+      borderStyle = 1;
+      outline = Math.max(3, Math.round(h * 0.005));
+      shadow = 0;
+      break;
+    case 'neon_glow':
+      fontSize = Math.round(h * 0.068);
+      primary = WHITE;
+      secondary = WHITE;
+      // The glow is the (blurred) outline colour.
+      outlineColour = NEON;
+      backColour = NEON;
+      bold = -1;
+      borderStyle = 1;
+      outline = Math.max(3, Math.round(h * 0.006));
+      shadow = 0;
+      break;
+    case 'typewriter':
+      fontSize = Math.round(h * 0.048);
+      primary = WHITE;
+      secondary = WHITE;
+      outlineColour = BLACK;
+      backColour = SOFT_SHADOW;
+      bold = 0;
+      borderStyle = 1;
+      outline = Math.max(2, Math.round(h * 0.002));
+      shadow = 1;
+      break;
+    case 'lyric':
+      fontSize = Math.round(h * 0.062);
+      primary = RED;
+      secondary = WHITE;
+      outlineColour = BLACK;
+      backColour = SOFT_SHADOW;
+      bold = -1;
+      borderStyle = 1;
+      outline = Math.max(2, Math.round(h * 0.003));
+      shadow = 0;
+      break;
   }
 
   return (
@@ -209,6 +257,46 @@ function trackEvents(track: CaptionTrack, style: string): string[] {
             style,
             sanitize(line.items.map((i) => i.text).join(' ')),
           ),
+        );
+        break;
+      case 'bounce':
+        // Overshoot then settle: squash in, past 100%, back to 100%.
+        for (const item of line.items) {
+          const start = toSeconds(item.start);
+          const end = toSeconds(add(item.start, item.dur));
+          const text =
+            '{\\fscx55\\fscy55\\t(0,90,\\fscx118\\fscy118)' +
+            `\\t(90,190,\\fscx100\\fscy100)}${sanitize(item.text)}`;
+          events.push(dialogue(start, end, style, text));
+        }
+        break;
+      case 'neon_glow':
+        // \blur softens the coloured border into a halo; the fill stays crisp.
+        for (const item of line.items) {
+          const start = toSeconds(item.start);
+          const end = toSeconds(add(item.start, item.dur));
+          events.push(dialogue(start, end, style, `{\\blur6\\bord4}${sanitize(item.text)}`));
+        }
+        break;
+      case 'typewriter': {
+        // Words accumulate: each event shows everything typed so far, so the
+        // line builds up left to right and holds complete until the line ends.
+        const typed: string[] = [];
+        for (let i = 0; i < line.items.length; i++) {
+          const item = line.items[i]!;
+          typed.push(sanitize(item.text));
+          const start = toSeconds(item.start);
+          const next = line.items[i + 1];
+          const end = next !== undefined ? toSeconds(next.start) : line.endSeconds;
+          if (end <= start) continue;
+          events.push(dialogue(start, end, style, typed.join(' ')));
+        }
+        break;
+      }
+      case 'lyric':
+        // Karaoke fill on a centred line, with a soft fade in/out.
+        events.push(
+          dialogue(line.startSeconds, line.endSeconds, style, `{\\fad(200,200)}${karaokeText(line)}`),
         );
         break;
     }

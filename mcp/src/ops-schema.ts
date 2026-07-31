@@ -10,7 +10,16 @@ import { timeInput, toRational } from './time-input.js';
 
 const KINDS = ['crossfade','dip_black','dip_white','wipe_left','wipe_right','wipe_up','wipe_down','slide_left','slide_right','slide_up','slide_down','smooth_left','smooth_right','circle_open','circle_close','radial','pixelize','zoom_in','dissolve','distance'] as const;
 
-export const captionStyleInput = z.enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal']);
+export const captionStyleInput = z.enum([
+  'karaoke_fill',
+  'word_pop',
+  'bold_chunk',
+  'minimal',
+  'bounce',
+  'neon_glow',
+  'typewriter',
+  'lyric',
+]);
 
 const cropInput = z.strictObject({
   left: z.number().min(0).max(1),
