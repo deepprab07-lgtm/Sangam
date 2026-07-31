@@ -186,3 +186,19 @@
   gap: 8px;
   align-items: flex-start;
 }
+
+/* GPU doctor report: monospace block, scrolls rather than wraps badly. */
+.aitools-doctor {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-width: 720px;
+}

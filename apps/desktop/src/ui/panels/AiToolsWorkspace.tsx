@@ -34,7 +34,7 @@ import { useMediaList, type MediaListItem } from '../hooks/useMediaList.ts';
 import { useAiJob, type AiJobStatus } from '../hooks/useAiJob.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { planSilenceRemoval, asSeconds, type TimelineClipLite } from '../hooks/silenceOps.ts';
-import type { AiJobKind, WireEditOp } from '../../shared/commands.ts';
+import type { AiJobKind, CommandMap, WireEditOp } from '../../shared/commands.ts';
 import './aitools.css';
 
 type ModuleId = AiJobKind;
@@ -399,7 +399,18 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
   const [bgColor, setBgColor] = useState('0x00FF00');
   const [blur, setBlur] = useState(25);
   const [error, setError] = useState<string | null>(null);
-  const [probe, setProbe] = useState<{ backend: string; device?: string; backendDetail?: string } | null>(null);
+  const [probe, setProbe] = useState<
+    | { state: 'checking' }
+    | { state: 'ready'; backend: string; device?: string; backendDetail?: string }
+    | { state: 'failed'; message: string }
+    | null
+  >(null);
+  const [doctor, setDoctor] = useState<
+    | { state: 'running' }
+    | { state: 'done'; report: CommandMap['ai_doctor']['result'] }
+    | { state: 'failed'; message: string }
+    | null
+  >(null);
   const { status, busy, start, reset } = useAiJob();
 
   useEffect(() => {
@@ -409,30 +420,44 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
   }, [mediaId]);
 
   // Probe which backend WILL run before the user commits to a job — the #1
-  // support question is "why did the mock run / why is my GPU idle".
+  // support question is "why did the mock run / why is my GPU idle". Every
+  // state is visible: checking (rembg import can take many seconds on
+  // Windows), ready, or failed with the reason — never a silent nothing.
   useEffect(() => {
     if (mediaId === '') {
       setProbe(null);
       return;
     }
     let cancelled = false;
+    setProbe({ state: 'checking' });
     invoke('estimate_ai_job', { kind: 'background', mediaId, params: { mode: 'blur' } })
       .then((res) => {
         if (!cancelled) {
           setProbe({
+            state: 'ready',
             backend: res.backend,
             ...(res.device !== undefined ? { device: res.device } : {}),
             ...(res.backendDetail !== undefined ? { backendDetail: res.backendDetail } : {}),
           });
         }
       })
-      .catch(() => {
-        if (!cancelled) setProbe(null);
+      .catch((err: unknown) => {
+        if (!cancelled) setProbe({ state: 'failed', message: describeError(err) });
       });
     return () => {
       cancelled = true;
     };
   }, [mediaId]);
+
+  const runDoctor = async (): Promise<void> => {
+    setDoctor({ state: 'running' });
+    try {
+      const report = await invoke('ai_doctor', {});
+      setDoctor({ state: 'done', report });
+    } catch (err) {
+      setDoctor({ state: 'failed', message: describeError(err) });
+    }
+  };
 
   useEffect(() => {
     if (status?.state === 'done') void refresh();
@@ -462,7 +487,9 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
         transparent WebM. Uses the rembg/BiRefNet model on a GPU machine; without it a deterministic mock
         matte runs that only proves the pipeline (the result says which backend ran).
       </p>
-      {probe !== null && probe.backend === 'mock' && (
+      {probe?.state === 'checking' && <p className="muted">Checking AI backend (imports the model stack — can take a moment)…</p>}
+      {probe?.state === 'failed' && <ErrorRow text={`Backend check failed: ${probe.message}`} />}
+      {probe?.state === 'ready' && probe.backend === 'mock' && (
         <ErrorRow
           text={
             'Real AI matte NOT available — running would use the placeholder rectangle matte. ' +
@@ -470,12 +497,28 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
           }
         />
       )}
-      {probe !== null && probe.backend !== 'mock' && (
+      {probe?.state === 'ready' && probe.backend !== 'mock' && (
         <p className={probe.device === 'cuda' ? 'muted' : ''}>
           {probe.device === 'cuda'
             ? `Model ready: ${probe.backend} on GPU (CUDA).`
             : `Model found but will run on CPU (slow). ${probe.backendDetail ?? ''}`}
         </p>
+      )}
+      <div>
+        <button className="ghost" disabled={doctor?.state === 'running'} onClick={() => void runDoctor()}>
+          {doctor?.state === 'running' ? 'Checking GPU setup…' : 'Check GPU setup'}
+        </button>
+      </div>
+      {doctor?.state === 'failed' && <ErrorRow text={doctor.message} />}
+      {doctor?.state === 'done' && (
+        <pre className="aitools-doctor">
+          {`python:      ${doctor.report.pythonExecutable} (${doctor.report.pythonVersion})\n` +
+            `onnxruntime: ${doctor.report.ortVersion ?? 'n/a'} [${doctor.report.ortPackages}]\n` +
+            `providers:   ${doctor.report.providers.join(', ') || 'none'}\n` +
+            `device:      ${doctor.report.device}\n` +
+            `rembg:       ${doctor.report.rembg}\n` +
+            doctor.report.advice.map((a) => `advice:      ${a}`).join('\n')}
+        </pre>
       )}
       <div className="aitools-controls">
         <label>

@@ -266,6 +266,33 @@ export async function writeWordsTempFile(
   return { path, cleanup: () => rm(dir, { recursive: true, force: true }) };
 }
 
+export interface AiDoctorReport {
+  pythonExecutable: string;
+  pythonVersion: string;
+  platform: string;
+  ortVersion?: string;
+  ortPackages: string;
+  providers: string[];
+  device: string;
+  rembg: string;
+  advice: string[];
+}
+
+/** `python -m sangam_ai.doctor --json` — the GPU/backend environment report. */
+export async function runAiDoctor(): Promise<AiDoctorReport> {
+  if (!(await aiWorkerModulePresent())) {
+    throw new AiJobError(
+      'ai_worker.unavailable',
+      `the Python ai-worker is not importable (PYTHONPATH=${AI_WORKER_SRC}, python=${PYTHON})`,
+    );
+  }
+  const { stdout } = await execFileAsync(PYTHON, ['-m', 'sangam_ai.doctor', '--json'], {
+    env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  return JSON.parse(stdout) as AiDoctorReport;
+}
+
 export interface EstimateAiJobResult {
   etaSeconds: number;
   backend: string;

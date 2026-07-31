@@ -216,6 +216,25 @@ export interface CommandMap {
       error?: string;
     };
   };
+  /**
+   * GPU/backend environment report (`python -m sangam_ai.doctor --json`):
+   * which interpreter the host spawns, onnxruntime distribution(s),
+   * execution providers, rembg state, and targeted pip advice.
+   */
+  ai_doctor: {
+    args: Record<string, never>;
+    result: {
+      pythonExecutable: string;
+      pythonVersion: string;
+      platform: string;
+      ortVersion?: string;
+      ortPackages: string;
+      providers: string[];
+      device: string;
+      rembg: string;
+      advice: string[];
+    };
+  };
   /** "enhance" and "background" support estimates (docs/engineering/ai-jobs.md). */
   estimate_ai_job: {
     args: { kind: 'enhance' | 'background'; mediaId: string; params: Pick<AiJobParams, 'mode'> };

@@ -28,7 +28,7 @@ import {
   type SourceWord,
 } from '@sangam/engine';
 import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
-import { AiJobError } from '@sangam/mcp/ai-jobs';
+import { AiJobError, runAiDoctor } from '@sangam/mcp/ai-jobs';
 import { ProjectSession } from '@sangam/mcp/session';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from '@sangam/mcp/ops-schema';
 import { timeInput, toRational } from '@sangam/mcp/time-input';
@@ -524,6 +524,15 @@ export function createHandlers(state: HostState): CommandHandlers {
         ...(job.result !== undefined ? { result: job.result } : {}),
         ...(job.error !== undefined ? { error: job.error } : {}),
       };
+    }),
+
+    ai_doctor: guarded(async (_args: Args<'ai_doctor'>) => {
+      try {
+        return await runAiDoctor();
+      } catch (err) {
+        if (err instanceof AiJobError) return commandError(err.code, err.message);
+        throw err;
+      }
     }),
 
     estimate_ai_job: guarded(async (args: Args<'estimate_ai_job'>) => {
