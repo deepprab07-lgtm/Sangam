@@ -15,13 +15,58 @@
  * pair down.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 
 const appDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const repoRoot = resolve(appDir, '..', '..');
+
+/**
+ * The host imports @sangam/formats|engine|mcp via their compiled dist/ (the
+ * app's own sources run through --experimental-strip-types, but workspace
+ * deps resolve through package exports). A pull that touches those packages
+ * without a rebuild crashes the host with a missing-export SyntaxError —
+ * so build any package whose src/ is newer than its dist/ before starting.
+ */
+function newestMtime(dir) {
+  let newest = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      newest = Math.max(newest, newestMtime(p));
+    } else {
+      newest = Math.max(newest, statSync(p).mtimeMs);
+    }
+  }
+  return newest;
+}
+
+function buildStaleWorkspaceDeps() {
+  const stale = ['formats', 'engine', 'mcp'].filter((name) => {
+    const src = join(repoRoot, name, 'src');
+    const dist = join(repoRoot, name, 'dist');
+    if (!existsSync(dist)) return true;
+    return newestMtime(src) > newestMtime(dist);
+  });
+  if (stale.length === 0) return;
+  console.error(`[dev:all] building stale workspace packages: ${stale.join(', ')}`);
+  for (const name of stale) {
+    const result = spawnSync(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['-C', join(repoRoot, name), 'build'], {
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
+    });
+    if (result.status !== 0) {
+      console.error(`[dev:all] build of ${name} failed — fix the error above and retry`);
+      process.exit(result.status ?? 1);
+    }
+  }
+}
+
+buildStaleWorkspaceDeps();
 
 const args = process.argv.slice(2).filter((a) => a !== '--');
 let projectDir;
