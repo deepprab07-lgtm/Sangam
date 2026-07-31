@@ -169,6 +169,25 @@ export type EditOp =
       keyframes: Array<{ t: RationalTime; value: number; ease?: EaseKind; bezier?: [number, number, number, number] }>;
     }
   | { op: 'remove_animation'; opId?: string; animation: string }
+  | {
+      /**
+       * Add a text (title) layer on a video track: a clip over the document's
+       * singleton virtual 'text' media, carrying a text.basic effect with the
+       * content and styling. Animate it like any other effect with
+       * set_animation, or add a transform effect for motion.
+       */
+      op: 'add_text_clip';
+      opId?: string;
+      track: string;
+      start: RationalTime;
+      text: string;
+      /** Defaults to 4 seconds. */
+      dur?: RationalTime;
+      fontSize?: number;
+      color?: string;
+      x?: number;
+      y?: number;
+    }
   | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
   | { op: 'remove_transition'; opId?: string; transition: string };
 
@@ -822,6 +841,65 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         );
       }
       delete doc.animations[op.animation];
+      return result;
+    }
+
+    case 'add_text_clip': {
+      const track = getTrack(doc, op.track);
+      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      if (track.kind !== 'video') {
+        fail('text.not_video_track', `/tracks/${track.id}`, `text layers live on video tracks`);
+      }
+      if (op.text.length === 0) {
+        fail('text.empty', `/tracks/${track.id}`, `text layers need non-empty text`);
+      }
+      if (op.start.num < 0) fail('clip.bad_start', `/tracks/${track.id}`, `start must be >= 0`);
+      const dur = op.dur ?? { num: 4, den: 1 };
+      if (dur.num <= 0) fail('clip.bad_dur', `/tracks/${track.id}`, `dur must be positive`);
+
+      let mediaId = Object.values(doc.media).find((m) => m.kind === 'text')?.id;
+      if (mediaId === undefined) {
+        const m = newMediaId();
+        doc.media[m] = {
+          id: m,
+          path: 'text',
+          kind: 'text',
+          dur: { num: 86400, den: 1 },
+          hasAudio: false,
+        };
+        result.created.push(m);
+        mediaId = m;
+      }
+      const fxId = newEffectId();
+      doc.effects[fxId] = {
+        id: fxId,
+        type: 'text.basic',
+        params: {
+          text: op.text,
+          fontSize: op.fontSize ?? 72,
+          color: op.color ?? '0xFFFFFF',
+          x: op.x ?? 0,
+          y: op.y ?? 0,
+          opacity: 100,
+          borderWidth: 0,
+          borderColor: '0x000000',
+        },
+      };
+      const id = newClipId();
+      doc.clips[id] = {
+        id,
+        track: track.id,
+        media: mediaId,
+        in: { num: 0, den: 1 },
+        dur,
+        start: op.start,
+        fx: [fxId],
+        speed: { num: 1, den: 1 },
+        volume: 1,
+      };
+      track.clips.push(id);
+      resortTrack(doc, track);
+      result.created.push(fxId, id);
       return result;
     }
 

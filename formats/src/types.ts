@@ -26,8 +26,13 @@ export interface ProjectSettings {
   sampleRate: number;
 }
 
-/** 'adjustment' is a virtual source: clips referencing it apply their fx to everything composited below them (Premiere adjustment layers). */
-export type MediaKind = 'video' | 'audio' | 'image' | 'adjustment';
+/**
+ * Virtual sources have no file behind them: 'adjustment' clips apply their fx
+ * to everything composited below (Premiere adjustment layers), and 'text'
+ * clips draw a title onto a transparent canvas (their text.basic effect
+ * carries the content and styling).
+ */
+export type MediaKind = 'video' | 'audio' | 'image' | 'adjustment' | 'text';
 
 export interface MediaItem {
   id: MediaId;

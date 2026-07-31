@@ -150,6 +150,18 @@ export interface TimelineSummary {
     wordCount: number;
     firstWords: string;
   }>;
+  /**
+   * Keyframe animations driving effect params (Doc 01 §4.10); empty when the
+   * doc has none. Times are CLIP-relative seconds, matching the document.
+   */
+  animations: Array<{
+    id: string;
+    effect: string;
+    param: string;
+    /** The clip carrying the animated effect, for timeline placement. */
+    clip: string | null;
+    keyframes: Array<{ atSeconds: number; value: number; ease: string }>;
+  }>;
   /** Transitions sitting on cuts (Doc 01 §4.7); empty when the doc has none. */
   transitions: Array<{
     id: string;
@@ -208,6 +220,17 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
         .slice(0, 8)
         .map((w) => w.text)
         .join(' '),
+    })),
+    animations: Object.values(doc.animations ?? {}).map((anim) => ({
+      id: anim.id,
+      effect: anim.effect,
+      param: anim.param,
+      clip: Object.values(doc.clips).find((c) => (c.fx as string[]).includes(anim.effect))?.id ?? null,
+      keyframes: anim.keyframes.map((k) => ({
+        atSeconds: toSeconds(k.t),
+        value: k.value,
+        ease: k.ease as string,
+      })),
     })),
     transitions: Object.values(doc.transitions ?? {}).map((tr) => {
       const fromClip = doc.clips[tr.fromClip];

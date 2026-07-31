@@ -105,6 +105,7 @@ function makeSummary(overrides: Partial<TimelineSummary> = {}): TimelineSummary 
       },
     ],
     captionTracks: [{ id: 'cap1', style: 'karaoke', lang: 'hi-en', wordCount: 20, firstWords: 'hello' }],
+    animations: [],
     transitions: [],
     ...overrides,
   };

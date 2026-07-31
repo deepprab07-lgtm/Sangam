@@ -93,6 +93,7 @@ function makeSummary(): TimelineSummary {
     captionTracks: [],
     // One existing transition sits on the c1/c2 cut (at 4s); the c2/c3 cut
     // (at 6s) is left bare so "Add transition" has something to act on.
+    animations: [],
     transitions: [{ id: 'tr1', track: 'trk_v1', fromClip: 'c1', kind: 'crossfade', durSeconds: 0.5, cutSeconds: 4 }],
   };
 }

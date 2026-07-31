@@ -115,6 +115,18 @@ export const editOpInput = z.discriminatedUnion('op', [
   }),
   z.object({ op: z.literal('remove_animation'), opId, animation: z.string() }),
   z.object({
+    op: z.literal('add_text_clip'),
+    opId,
+    track: z.string(),
+    start: timeInput,
+    text: z.string().min(1),
+    dur: timeInput.optional(),
+    fontSize: z.number().positive().optional(),
+    color: z.string().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+  }),
+  z.object({
     op: z.literal('add_adjustment_clip'),
     opId,
     track: z.string(),
@@ -311,6 +323,21 @@ export function toEditOp(input: EditOpInput): EditOp {
         op: 'remove_animation',
         animation: input.animation,
       };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_text_clip': {
+      const out: Extract<EditOp, { op: 'add_text_clip' }> = {
+        op: 'add_text_clip',
+        track: input.track,
+        start: toRational(input.start),
+        text: input.text,
+      };
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.fontSize !== undefined) out.fontSize = input.fontSize;
+      if (input.color !== undefined) out.color = input.color;
+      if (input.x !== undefined) out.x = input.x;
+      if (input.y !== undefined) out.y = input.y;
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

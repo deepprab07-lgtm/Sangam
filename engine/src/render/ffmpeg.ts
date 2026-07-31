@@ -579,6 +579,12 @@ export class FfmpegRenderer implements Renderer {
       };
 
       const addClipInput = (clip: (typeof doc.clips)[string], media: MediaItem, at: RationalTime): number => {
+        if (media.kind === 'text') {
+          // A title has no source: draw onto a transparent canvas the size of
+          // the sequence, which the clip's text.basic effect then paints.
+          args.push('-f', 'lavfi', '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den},format=rgba`);
+          return inputIndex++;
+        }
         if (media.kind === 'video') {
           // Draft-quality renders scrub through the 720p all-intra proxy when
           // one exists; full quality and export always read the original.
@@ -831,6 +837,15 @@ export class FfmpegRenderer implements Renderer {
       const ensureInput = (clip: Clip, media: MediaItem): number => {
         const existing = inputIndexByClip.get(clip.id);
         if (existing !== undefined) return existing;
+        if (media.kind === 'text') {
+          args.push(
+            '-f', 'lavfi',
+            '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}:d=${sec(clip.dur)},format=rgba`,
+          );
+          const idx = nextInput++;
+          inputIndexByClip.set(clip.id, idx);
+          return idx;
+        }
         if (media.kind === 'image') {
           args.push('-loop', '1', '-t', sec(clip.dur), '-i', media.path);
         } else {

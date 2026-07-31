@@ -634,6 +634,71 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(Math.max(...px(late, 320, 160 - 85, 90))).toBeLessThanOrEqual(24);
   }, 90_000);
 
+  it('draws a text layer over the video below it', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.media['m_text'] = { id: 'm_text', path: 'text', kind: 'text', dur: rt(86400, 1), hasAudio: false };
+    doc.effects['fx_txt'] = {
+      id: 'fx_txt', type: 'text.basic',
+      params: { text: 'HELLO', fontSize: 48, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0 },
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
+    doc.clips['c_txt'] = {
+      id: 'c_txt', track: 't_v2', media: 'm_text', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+      fx: ['fx_txt'], speed: rt(1, 1), volume: 1,
+    };
+
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    let white = 0;
+    for (let i = 0; i < raw.length; i += 3) {
+      if (raw[i]! > 200 && raw[i + 1]! > 200 && raw[i + 2]! > 200) white++;
+    }
+    expect(white).toBeGreaterThan(300); // glyphs are on screen
+    // The layer is transparent outside the glyphs: the red clip shows through.
+    expect(px(raw, 320, 8, 170)[0]).toBeGreaterThan(180);
+  }, 60_000);
+
+  it('animates text opacity (fade-in) in the frame server', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.media['m_text'] = { id: 'm_text', path: 'text', kind: 'text', dur: rt(86400, 1), hasAudio: false };
+    doc.effects['fx_txt'] = {
+      id: 'fx_txt', type: 'text.basic',
+      params: { text: 'FADE', fontSize: 60, color: '0xFFFFFF', x: 0, y: 0, opacity: 0, borderWidth: 0 },
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
+    doc.clips['c_txt'] = {
+      id: 'c_txt', track: 't_v2', media: 'm_text', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+      fx: ['fx_txt'], speed: rt(1, 1), volume: 1,
+    };
+    doc.animations = {
+      anim_op: {
+        id: 'anim_op', effect: 'fx_txt', param: 'opacity',
+        keyframes: [
+          { t: rt(0, 1), value: 0, ease: 'linear' },
+          { t: rt(4, 1), value: 100, ease: 'linear' },
+        ],
+      },
+    };
+    const countWhite = (raw: Buffer): number => {
+      let n = 0;
+      for (let i = 0; i < raw.length; i += 3) {
+        if (raw[i]! > 200 && raw[i + 1]! > 200 && raw[i + 2]! > 200) n++;
+      }
+      return n;
+    };
+    const early = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 20), width: 320 })).png);
+    const late = await pngToRaw((await renderer.renderFrame(doc, { at: rt(39, 10), width: 320 })).png);
+    expect(countWhite(early)).toBe(0); // fully transparent at the head
+    expect(countWhite(late)).toBeGreaterThan(300); // opaque at the tail
+  }, 90_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({

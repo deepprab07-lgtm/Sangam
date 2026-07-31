@@ -219,6 +219,8 @@ export function effectFilters(effect: Effect): string[] {
       return ultraKeyFilters(effect);
     case 'transform':
       return transformFilters(effect);
+    case 'text.basic':
+      return textFilters(effect);
     default:
       return [];
   }
@@ -380,4 +382,54 @@ function transformFilters(effect: Effect): string[] {
 function numOr(params: Effect['params'], key: string, fallback: number): number {
   const v = params[key];
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+/**
+ * Escape a string for an ffmpeg filtergraph text argument: backslashes and
+ * the option/graph delimiters, plus '%' (drawtext expands strftime-style
+ * sequences) and newlines (kept as literal line breaks drawtext honours).
+ */
+export function escapeDrawtext(text: string): string {
+  return text
+    .replace(/\\/g, '\\\\\\\\')
+    .replace(/'/g, "\\\\\\'")
+    .replace(/:/g, '\\\\:')
+    .replace(/%/g, '\\\\%')
+    .replace(/\r?\n/g, '\\\\n');
+}
+
+/** Default font shipped everywhere we test; overridable per effect. */
+const DEFAULT_FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+
+/**
+ * text.basic — a title drawn on the clip (Doc 01 §4.10 kinetic type v1).
+ * Params: text, fontSize (output px), color (0xRRGGBB), opacity (percent),
+ * x / y (output px from the frame CENTRE), borderWidth + borderColor, and
+ * fontFile. Position/size/alpha are emitted as drawtext EXPRESSIONS, so the
+ * animation layer can drive them per frame in export as well as preview.
+ */
+function textFilters(effect: Effect): string[] {
+  const text = typeof effect.params['text'] === 'string' ? effect.params['text'] : '';
+  if (text.length === 0) return [];
+  const fontSize = clamp(numOr(effect.params, 'fontSize', 72), 4, 2000);
+  const x = numOr(effect.params, 'x', 0);
+  const y = numOr(effect.params, 'y', 0);
+  const opacity = clamp(numOr(effect.params, 'opacity', 100), 0, 100) / 100;
+  const borderWidth = Math.max(0, Math.round(numOr(effect.params, 'borderWidth', 0)));
+  const color = str(effect.params, 'color', '0xFFFFFF');
+  const borderColor = str(effect.params, 'borderColor', '0x000000');
+  const fontFile = str(effect.params, 'fontFile', DEFAULT_FONT);
+
+  const opts = [
+    `fontfile='${filterPath(fontFile)}'`,
+    `text='${escapeDrawtext(text)}'`,
+    `fontsize=${fontSize.toFixed(2)}`,
+    `fontcolor=${color}`,
+    `alpha='${opacity.toFixed(4)}'`,
+    // Centre the text box, then offset — x/y read as frame-centre relative.
+    `x='(w-text_w)/2+(${x.toFixed(2)})'`,
+    `y='(h-text_h)/2+(${y.toFixed(2)})'`,
+  ];
+  if (borderWidth > 0) opts.push(`borderw=${borderWidth}`, `bordercolor=${borderColor}`);
+  return [`drawtext=${opts.join(':')}`];
 }

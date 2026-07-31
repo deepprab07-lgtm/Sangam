@@ -421,6 +421,47 @@ describe('add_adjustment_clip', () => {
   });
 });
 
+describe('add_text_clip', () => {
+  it('creates the singleton text media, a styled effect and the clip', () => {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const out = mustApply(r1.doc, [
+      { op: 'add_text_clip', track, start: rt(1, 1), text: 'Namaste', fontSize: 90, color: '0xE5484D' },
+      { op: 'add_text_clip', track, start: rt(10, 1), text: 'Doston' },
+    ]);
+    // First op mints media + effect + clip; the second reuses the media.
+    expect(out.results[0]!.created).toHaveLength(3);
+    expect(out.results[1]!.created).toHaveLength(2);
+    expect(Object.values(out.doc.media).filter((m) => m.kind === 'text')).toHaveLength(1);
+
+    const clipId = out.results[0]!.created[2]!;
+    const clip = out.doc.clips[clipId]!;
+    expect(toSeconds(clip.start)).toBe(1);
+    expect(toSeconds(clip.dur)).toBe(4); // default
+    const fx = out.doc.effects[clip.fx[0]!]!;
+    expect(fx.type).toBe('text.basic');
+    expect(fx.params['text']).toBe('Namaste');
+    expect(fx.params['fontSize']).toBe(90);
+    expect(fx.params['color']).toBe('0xE5484D');
+  });
+
+  it('rejects empty text and audio tracks', () => {
+    const base = docWithMedia();
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }, { op: 'add_track', kind: 'audio' }]);
+    const videoTrack = r1.results[0]!.created[0]!;
+    const audioTrack = r1.results[1]!.created[0]!;
+
+    const empty = applyEdits(r1.doc, [{ op: 'add_text_clip', track: videoTrack, start: rt(0, 1), text: '' }]);
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.issues[0]?.code).toBe('text.empty');
+
+    const onAudio = applyEdits(r1.doc, [{ op: 'add_text_clip', track: audioTrack, start: rt(0, 1), text: 'x' }]);
+    expect(onAudio.ok).toBe(false);
+    if (!onAudio.ok) expect(onAudio.issues[0]?.code).toBe('text.not_video_track');
+  });
+});
+
 describe('transition ops', () => {
   function timelineWithCut(): { doc: SangamDocument; c1: string; c2: string } {
     const base = docWithMedia();
