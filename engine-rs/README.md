@@ -22,7 +22,7 @@ arbitrary times.
 ## Build & test
 
 ```sh
-apt-get install -y pkg-config clang libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
+apt-get install -y pkg-config clang libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavfilter-dev libavdevice-dev
 cd engine-rs && cargo test --release
 ```
 
