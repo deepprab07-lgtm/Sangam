@@ -44,6 +44,7 @@ import {
   type Clip,
   type CropParams,
   type Effect,
+  type MaskParams,
   type Keyframe,
   type MediaItem,
   type RationalTime,
@@ -120,6 +121,36 @@ export function roundedMaskSteps(crop: CropParams): string[] {
     // Blurring a fully-opaque alpha plane does nothing at the frame border,
     // so pad a transparent margin first — the blur then rolls alpha off
     // across the straight edges too, not just the rounded-mask boundary.
+    const margin = Math.ceil(feather * 2);
+    steps.push(
+      `pad=w=iw+${2 * margin}:h=ih+${2 * margin}:x=${margin}:y=${margin}:color=black@0`,
+      `gblur=sigma=${feather.toFixed(3)}:planes=8`,
+    );
+  }
+  return steps;
+}
+
+/**
+ * Alpha mask steps for a clip's shape mask (Doc 01 §4.10). Geometry is in
+ * frame fractions, so the expressions read W/H at filter time and stay
+ * correct at any render size. Rect uses a box test, ellipse the normalised
+ * radial test; `inverted` keeps the outside instead. Feather blurs the alpha
+ * plane only, after a transparent pad so the roll-off works at frame edges
+ * too (same technique as roundedMaskSteps).
+ */
+export function maskSteps(mask: MaskParams): string[] {
+  const feather = mask.feather ?? 0;
+  const cx = `W*${mask.x.toFixed(6)}`;
+  const cy = `H*${mask.y.toFixed(6)}`;
+  const rx = `max(1,W*${(mask.width / 2).toFixed(6)})`;
+  const ry = `max(1,H*${(mask.height / 2).toFixed(6)})`;
+  const inside =
+    mask.shape === 'rect'
+      ? `lte(abs(X+0.5-(${cx}))\,${rx})*lte(abs(Y+0.5-(${cy}))\,${ry})`
+      : `lte(pow((X+0.5-(${cx}))/(${rx})\,2)+pow((Y+0.5-(${cy}))/(${ry})\,2)\,1)`;
+  const keep = mask.inverted === true ? `if(${inside},0,alpha(X,Y))` : `if(${inside},alpha(X,Y),0)`;
+  const steps = ['format=yuva444p', `geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='${keep}'`];
+  if (feather > 0) {
     const margin = Math.ceil(feather * 2);
     steps.push(
       `pad=w=iw+${2 * margin}:h=ih+${2 * margin}:x=${margin}:y=${margin}:color=black@0`,
@@ -651,7 +682,10 @@ export class FfmpegRenderer implements Renderer {
           continue;
         }
         const k = addClipInput(clip, media, req.at);
-        const mask = clip.crop ? roundedMaskSteps(clip.crop) : [];
+        const mask = [
+          ...(clip.crop ? roundedMaskSteps(clip.crop) : []),
+          ...(clip.mask ? maskSteps(clip.mask) : []),
+        ];
         const maskTail = mask.length > 0 ? `,${mask.join(',')}` : '';
         filters.push(`[${k}:v]${clipSteps(clip).join(',')},${fitFilter(seqW, seqH, flags)}${maskTail}[s${k}]`);
         // transform x/y ride on the compositing overlay, not the clip chain.
@@ -992,6 +1026,7 @@ export class FfmpegRenderer implements Renderer {
               steps.push(...effectSteps);
               steps.push(fitFilter(seqW, seqH, 'bicubic'));
               if (clip.crop) steps.push(...roundedMaskSteps(clip.crop));
+              if (clip.mask) steps.push(...maskSteps(clip.mask));
               steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
               const i = plainClipIdx++;
               filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);

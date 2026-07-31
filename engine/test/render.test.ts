@@ -740,6 +740,40 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(px(multiply, 320, 160, 90)[0]).toBeLessThan(px(normal, 320, 160, 90)[0] - 30);
   }, 90_000);
 
+  it('masks a layer to an ellipse, and inverts it', async () => {
+    const build = (inverted: boolean): SangamDocument => {
+      const doc = makeDoc({
+        width: 320,
+        height: 180,
+        clips: [{ id: 'c_1', media: 'm_grey', start: rt(0, 1), dur: rt(4, 1) }],
+      });
+      doc.media['m_grey'] = {
+        id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
+        width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+      };
+      doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+      doc.clips['c_top'] = {
+        id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+        fx: [], speed: rt(1, 1), volume: 1,
+        mask: { shape: 'ellipse', x: 0.5, y: 0.5, width: 0.5, height: 0.5, inverted },
+      };
+      return doc;
+    };
+
+    const normal = await pngToRaw((await renderer.renderFrame(build(false), { at: rt(1, 1), width: 320 })).png);
+    // Inside the ellipse: the red layer. Outside: the grey clip below.
+    expect(px(normal, 320, 160, 90)[0]).toBeGreaterThan(180);
+    expect(px(normal, 320, 160, 90)[1]).toBeLessThan(70);
+    const corner = px(normal, 320, 6, 6);
+    expect(Math.abs(corner[0] - corner[1])).toBeLessThan(30); // grey, not red
+
+    const inverted = await pngToRaw((await renderer.renderFrame(build(true), { at: rt(1, 1), width: 320 })).png);
+    // Inversion swaps them.
+    const centre = px(inverted, 320, 160, 90);
+    expect(Math.abs(centre[0] - centre[1])).toBeLessThan(30);
+    expect(px(inverted, 320, 6, 6)[0]).toBeGreaterThan(150);
+  }, 90_000);
+
   it('respects clip.in and renders deterministically', async () => {
     const clipAtIn = (inPoint: RationalTime): SangamDocument =>
       makeDoc({

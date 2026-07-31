@@ -63,6 +63,19 @@ export const editOpInput = z.discriminatedUnion('op', [
     speed: timeInput.optional(),
     volume: z.number().min(0).max(2).optional(),
     blend: z.string().nullable().optional().describe('Layer blend mode, e.g. screen|multiply|add; null or "normal" clears it.'),
+    mask: z
+      .strictObject({
+        shape: z.enum(['rect', 'ellipse']),
+        x: z.number().min(0).max(1),
+        y: z.number().min(0).max(1),
+        width: z.number().min(0).max(1),
+        height: z.number().min(0).max(1),
+        feather: z.number().min(0).optional(),
+        inverted: z.boolean().optional(),
+      })
+      .nullable()
+      .optional()
+      .describe('Shape mask in frame fractions; null removes it.'),
   }),
   z.object({
     op: z.literal('add_effect'),
@@ -236,6 +249,20 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.speed !== undefined) out.speed = toRational(input.speed);
       if (input.volume !== undefined) out.volume = input.volume;
       if (input.blend !== undefined) out.blend = input.blend as never;
+      if (input.mask !== undefined) {
+        out.mask =
+          input.mask === null
+            ? null
+            : {
+                shape: input.mask.shape,
+                x: input.mask.x,
+                y: input.mask.y,
+                width: input.mask.width,
+                height: input.mask.height,
+                ...(input.mask.feather !== undefined ? { feather: input.mask.feather } : {}),
+                ...(input.mask.inverted !== undefined ? { inverted: input.mask.inverted } : {}),
+              };
+      }
       return out;
     }
     case 'add_effect': {

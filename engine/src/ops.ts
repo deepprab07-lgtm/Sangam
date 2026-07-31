@@ -33,6 +33,7 @@ import {
   type BlendMode,
   type CropParams,
   type EaseKind,
+  type MaskParams,
   type TransitionKind,
   type RationalTime,
   type SangamDocument,
@@ -75,6 +76,8 @@ export type EditOp =
       volume?: number;
       /** Layer blend mode; 'normal' (or null) restores plain compositing. */
       blend?: BlendMode | null;
+      /** Shape mask; null removes it. */
+      mask?: MaskParams | null;
     }
   | {
       op: 'add_effect';
@@ -503,6 +506,15 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (op.speed !== undefined) {
         if (op.speed.num <= 0) fail('clip.bad_speed', `/clips/${clip.id}`, `speed must be positive`);
         clip.speed = op.speed;
+      }
+      if (op.mask !== undefined) {
+        if (op.mask === null) delete clip.mask;
+        else {
+          if (op.mask.width <= 0 || op.mask.height <= 0) {
+            fail('clip.bad_mask', `/clips/${clip.id}`, `mask width/height must be > 0`);
+          }
+          clip.mask = op.mask;
+        }
       }
       if (op.blend !== undefined) {
         if (op.blend === null || op.blend === 'normal') delete clip.blend;

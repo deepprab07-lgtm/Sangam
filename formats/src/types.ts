@@ -126,6 +126,25 @@ export const BLEND_MODES = [
 
 export type BlendMode = (typeof BLEND_MODES)[number];
 
+/**
+ * A shape mask on a clip (Doc 01 §4.10 masks/mattes). Geometry is expressed
+ * in FRACTIONS of the clip's rendered frame so a mask survives resolution
+ * changes; feather is in output pixels like the crop radius.
+ */
+export interface MaskParams {
+  shape: 'rect' | 'ellipse';
+  /** Centre of the shape, 0..1 across the frame. */
+  x: number;
+  y: number;
+  /** Size of the shape, 0..1 of the frame. */
+  width: number;
+  height: number;
+  /** Edge softness in output pixels. */
+  feather?: number;
+  /** Keep the OUTSIDE of the shape instead of the inside. */
+  inverted?: boolean;
+}
+
 export interface Clip {
   id: ClipId;
   track: TrackId;
@@ -140,6 +159,8 @@ export interface Clip {
   crop?: CropParams;
   /** Layer blend mode (Doc 01 §4.10); absent or 'normal' = plain overlay. */
   blend?: BlendMode;
+  /** Shape mask limiting where this clip is visible. */
+  mask?: MaskParams;
   /** Playback speed multiplier as a rational (1/1 = normal). */
   speed: RationalTime;
   /** Linear gain 0..2 applied to this clip's audio. */
