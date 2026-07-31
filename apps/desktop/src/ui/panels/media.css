@@ -1,0 +1,235 @@
+/* Media workspace (Doc 04 §3.1): browse + organize footage at full width.
+   Red stays reserved for selection and the primary action. */
+
+.media-shell {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.media-toolbar {
+  gap: 8px;
+  align-items: center;
+}
+
+.media-search {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.media-search input {
+  border: none;
+  background: transparent;
+  width: 160px;
+  padding: 4px 0;
+}
+
+.media-search input:focus {
+  outline: none;
+}
+
+.media-chips {
+  display: flex;
+  gap: 2px;
+}
+
+.media-chip {
+  padding: 3px 9px;
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.media-chip:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-raised);
+}
+
+.media-chip.active {
+  color: var(--text-bright);
+  background: var(--bg-raised);
+  border-color: var(--border);
+}
+
+.media-view-btn {
+  padding: 4px 6px;
+}
+
+.media-import {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.media-import input {
+  flex: 1;
+  min-width: 0;
+}
+
+.media-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+}
+
+.media-body.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+
+.media-body.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.media-body.drag-over {
+  outline: 2px dashed var(--red);
+  outline-offset: -4px;
+}
+
+.media-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--bg-raised);
+  cursor: pointer;
+  user-select: none;
+}
+
+.media-card:hover {
+  border-color: var(--border);
+}
+
+.media-card.selected {
+  border-color: var(--red);
+}
+
+.media-card:focus-visible {
+  outline: 1px solid var(--red);
+  outline-offset: 1px;
+}
+
+.media-body.list .media-card {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  background: transparent;
+}
+
+.media-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 4px;
+  background: #000;
+  display: block;
+}
+
+.media-thumb.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+}
+
+.media-body.list .media-thumb {
+  width: 72px;
+  flex: none;
+}
+
+.media-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.media-card-name {
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 11px;
+}
+
+.media-usage {
+  color: var(--text-primary);
+}
+
+.media-inspector {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.media-inspector-body {
+  padding: 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.media-inspector-name {
+  font-size: 13px;
+  color: var(--text-bright);
+  word-break: break-all;
+}
+
+.media-facts {
+  display: grid;
+  grid-template-columns: 74px 1fr;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.media-facts dt {
+  color: var(--text-muted);
+}
+
+.media-facts dd {
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.media-path {
+  word-break: break-all;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.media-inspector-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: auto;
+}

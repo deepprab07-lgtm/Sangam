@@ -332,6 +332,48 @@ export function createHandlers(state: HostState): CommandHandlers {
       return { pngBase64: bytes.toString('base64'), widthPx: width, heightPx: height };
     }),
 
+    get_media_thumbnail: guarded(async (args: Args<'get_media_thumbnail'>) => {
+      const s = requireSession(state);
+      const media = s.store.doc.media[args.mediaId];
+      if (!media) throw new HostError('not_found', `no media ${args.mediaId}`);
+      if (media.kind === 'audio') throw new HostError('no_video', `media ${args.mediaId} has no video stream`);
+      if (media.kind === 'adjustment' || media.kind === 'text') {
+        throw new HostError('virtual_media', `media ${args.mediaId} is a virtual layer with no source file`);
+      }
+      const width = Math.min(1920, Math.max(32, Math.round(args.width ?? 320)));
+      const dur = toSeconds(media.dur);
+      // Default to 1/6 in: far enough past a fade-from-black or slate to be
+      // representative, but still cheap to seek to.
+      const requested = args.atSeconds ?? (media.kind === 'image' ? 0 : dur / 6);
+      const at = round3(Math.min(Math.max(0, requested), Math.max(0, dur - 0.05)));
+      const cacheDir = resolve(s.directory, 'cache', 'thumbs');
+      const cachePath = resolve(cacheDir, `${args.mediaId}_${width}_${at.toFixed(3)}.png`);
+      let bytes: Buffer;
+      try {
+        bytes = await readFile(cachePath);
+      } catch {
+        const { mkdir } = await import('node:fs/promises');
+        await mkdir(cacheDir, { recursive: true });
+        // -ss before -i is the fast (keyframe) seek; a poster frame does not
+        // need frame-exactness, and this keeps a 60-item bin responsive.
+        await execFileAsync('ffmpeg', [
+          '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+          ...(media.kind === 'image' ? [] : ['-ss', String(at)]),
+          '-i', media.path,
+          '-frames:v', '1',
+          '-vf', `scale=${width}:-2:flags=bicubic`,
+          cachePath,
+        ]).catch((err: Error) => {
+          throw new HostError('thumbnail_failed', `could not render thumbnail: ${err.message}`);
+        });
+        bytes = await readFile(cachePath);
+      }
+      // The height follows the source aspect (scale=-2), so report what the
+      // PNG actually says rather than guessing from the media's stored size.
+      const heightPx = bytes.readUInt32BE(20);
+      return { pngBase64: bytes.toString('base64'), widthPx: bytes.readUInt32BE(16), heightPx, atSeconds: at };
+    }),
+
     get_contact_sheet: guarded(async (args: Args<'get_contact_sheet'>) => {
       const s = requireSession(state);
       const req: ContactSheetRequest = { count: args.count ?? 9 };

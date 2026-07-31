@@ -1,0 +1,480 @@
+/**
+ * Media workspace (Doc 04 §3.1): import and organize, at full width.
+ *
+ * The Edit workspace's bin is a narrow strip for the shot you are cutting
+ * right now. This is the room you walk into with an unsorted card dump:
+ * poster frames, search, kind filters, sort, a metadata inspector, how many
+ * times each file is actually used on the timeline, and bulk proxy
+ * generation for everything that would otherwise scrub badly.
+ *
+ * It drives the same command API as everything else — import_media,
+ * apply_edits, make_proxy — plus get_media_thumbnail for the posters.
+ */
+
+import { useEffect, useMemo, useState, type DragEvent } from 'react';
+import {
+  AudioLines,
+  Check,
+  Film,
+  Image as ImageIcon,
+  Import,
+  LayoutGrid,
+  List,
+  ListPlus,
+  Loader2,
+  Search,
+  Zap,
+} from 'lucide-react';
+import { invoke } from '../api.ts';
+import { useProject } from '../store.tsx';
+import { baseName, useMediaList, type MediaListItem } from '../hooks/useMediaList.ts';
+import { useMediaThumbnail } from '../hooks/useMediaThumbnail.ts';
+import { useAiJob } from '../hooks/useAiJob.ts';
+import { describeError, describeIssues } from '../hooks/errors.ts';
+import { formatTimecode, parseFps } from '../components/Timecode.tsx';
+import './media.css';
+
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+type KindFilter = 'all' | 'video' | 'audio' | 'image';
+type SortKey = 'name' | 'duration' | 'kind' | 'usage';
+
+const KIND_FILTERS: Array<{ id: KindFilter; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'video', label: 'Video' },
+  { id: 'audio', label: 'Audio' },
+  { id: 'image', label: 'Stills' },
+];
+
+function KindIcon({ kind, size = 14 }: { kind: string; size?: number }) {
+  if (kind === 'audio') return <AudioLines size={size} />;
+  if (kind === 'image') return <ImageIcon size={size} />;
+  return <Film size={size} />;
+}
+
+function Thumb({ item }: { item: MediaListItem }) {
+  const src = useMediaThumbnail(item.id, item.kind);
+  if (src === null) {
+    return (
+      <div className="media-thumb placeholder" aria-hidden="true">
+        <KindIcon kind={item.kind} size={22} />
+      </div>
+    );
+  }
+  return <img className="media-thumb" src={src} alt="" draggable={false} />;
+}
+
+function dragPayload(item: MediaListItem): {
+  mediaId: string;
+  kind: string;
+  name: string;
+  durationSeconds: number;
+} {
+  return { mediaId: item.id, kind: item.kind, name: item.name, durationSeconds: item.durationSeconds };
+}
+
+export function MediaWorkspace() {
+  const { summary, playhead, mutate, refresh } = useProject();
+  const { items, error: listError } = useMediaList();
+  const fps = parseFps(summary?.settings.fps);
+
+  const [query, setQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [sortKey, setSortKey] = useState<SortKey>('name');
+  const [view, setView] = useState<'grid' | 'list'>('grid');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [importPath, setImportPath] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+
+  const [proxyQueue, setProxyQueue] = useState<string[]>([]);
+  const [proxyingMediaId, setProxyingMediaId] = useState<string | null>(null);
+  const { status: proxyStatus, busy: proxyBusy, start: startProxyJob } = useAiJob();
+
+  // Virtual media (adjustment layers, title layers) are engine plumbing, not
+  // footage — they have no source file and nothing to browse.
+  const pool = useMemo(
+    () => items.filter((item) => item.kind !== 'adjustment' && item.kind !== 'text'),
+    [items],
+  );
+
+  /** How many timeline clips reference each media item. */
+  const usage = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const track of summary?.tracks ?? []) {
+      for (const clip of track.clips) counts.set(clip.media, (counts.get(clip.media) ?? 0) + 1);
+    }
+    return counts;
+  }, [summary]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = pool.filter(
+      (item) =>
+        (kindFilter === 'all' || item.kind === kindFilter) &&
+        (q === '' || item.name.toLowerCase().includes(q) || item.path.toLowerCase().includes(q)),
+    );
+    const sorted = [...filtered];
+    sorted.sort((a, b) => {
+      if (sortKey === 'duration') return b.durationSeconds - a.durationSeconds;
+      if (sortKey === 'usage') return (usage.get(b.id) ?? 0) - (usage.get(a.id) ?? 0);
+      if (sortKey === 'kind' && a.kind !== b.kind) return a.kind.localeCompare(b.kind);
+      return a.name.localeCompare(b.name);
+    });
+    return sorted;
+  }, [pool, query, kindFilter, sortKey, usage]);
+
+  const selected = pool.find((item) => item.id === selectedId) ?? null;
+  const needProxy = pool.filter((item) => item.kind === 'video' && !item.hasProxy);
+
+  /**
+   * Bulk proxies run one at a time: the job queue would serialize them anyway
+   * and ffmpeg transcodes are already CPU-saturating. When one settles this
+   * effect starts the next, so the queue drains without a driver loop.
+   */
+  useEffect(() => {
+    if (proxyingMediaId === null || proxyBusy || proxyStatus === null) return;
+    if (proxyStatus.state === 'error') {
+      setStatus(proxyStatus.error ?? 'proxy job failed');
+      setProxyQueue([]);
+    } else {
+      void refresh();
+    }
+    setProxyingMediaId(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proxyStatus, proxyBusy, proxyingMediaId, refresh]);
+
+  useEffect(() => {
+    if (proxyingMediaId !== null || proxyBusy || proxyQueue.length === 0) return;
+    const [next, ...rest] = proxyQueue;
+    if (next === undefined) return;
+    setProxyQueue(rest);
+    setProxyingMediaId(next);
+    setStatus(`Building proxy for ${pool.find((m) => m.id === next)?.name ?? next}…`);
+    invoke('make_proxy', { mediaId: next })
+      .then((res) => startProxyJob(res.jobId))
+      .catch((err: unknown) => {
+        setStatus(describeError(err));
+        setProxyingMediaId(null);
+        setProxyQueue([]);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [proxyQueue, proxyingMediaId, proxyBusy]);
+
+  const importDroppedFile = async (file: File): Promise<void> => {
+    const electronPath = (file as File & { path?: string }).path;
+    if (typeof electronPath === 'string' && electronPath.length > 0) {
+      const res = await mutate(() => invoke('import_media', { path: electronPath }));
+      setStatus(`Imported ${file.name} (${res.kind}, ${res.durationSeconds.toFixed(1)}s)`);
+      return;
+    }
+    const res = await fetch(`/api/upload-media?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      body: file,
+    });
+    const payload = (await res.json()) as
+      | { mediaId: string; kind: string; durationSeconds: number }
+      | { error: { message: string } };
+    if ('error' in payload) throw new Error(payload.error.message);
+    await refresh();
+    setStatus(`Imported ${file.name} (${payload.kind}, ${payload.durationSeconds.toFixed(1)}s)`);
+  };
+
+  const onDrop = async (e: DragEvent): Promise<void> => {
+    e.preventDefault();
+    setDragOver(false);
+    if (summary === null || busy) return;
+    const files = Array.from(e.dataTransfer.files);
+    if (files.length === 0) return;
+    setBusy(true);
+    try {
+      for (const file of files) {
+        setStatus(`Importing ${file.name}…`);
+        await importDroppedFile(file);
+      }
+    } catch (err) {
+      setStatus(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const doImport = async (): Promise<void> => {
+    const path = importPath.trim();
+    if (path === '' || busy || summary === null) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res = await mutate(() => invoke('import_media', { path }));
+      setImportPath('');
+      setStatus(`Imported ${baseName(path)} (${res.kind}, ${res.durationSeconds.toFixed(1)}s)`);
+    } catch (err) {
+      setStatus(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addAtPlayhead = async (item: MediaListItem): Promise<void> => {
+    if (busy || summary === null) return;
+    setBusy(true);
+    setStatus(null);
+    const wantKind = item.kind === 'audio' ? 'audio' : 'video';
+    try {
+      let trackId = summary.tracks.find((t) => t.kind === wantKind)?.id;
+      if (trackId === undefined) {
+        const created = await invoke('apply_edits', {
+          ops: [{ op: 'add_track', kind: wantKind }],
+          description: `add ${wantKind} track`,
+        });
+        if (!created.ok) throw new Error(describeIssues(created.issues));
+        trackId = created.results?.[0]?.created[0];
+        if (trackId === undefined) throw new Error('add_track reported no new track id');
+      }
+      const res = await invoke('apply_edits', {
+        ops: [{ op: 'add_clip', track: trackId, media: item.id, start: round3(playhead) }],
+        description: `add ${item.name} at playhead`,
+      });
+      if (!res.ok) throw new Error(describeIssues(res.issues));
+      setStatus(`Added ${item.name} at ${formatTimecode(playhead, fps)}`);
+    } catch (err) {
+      setStatus(describeError(err));
+    } finally {
+      await refresh();
+      setBusy(false);
+    }
+  };
+
+  const disabled = summary === null;
+
+  return (
+    <div className="workspace-grid" style={{ gridTemplateColumns: '1fr 300px' }}>
+      <div className="panel media-shell">
+        <div className="panel-header media-toolbar">
+          <span>Media</span>
+          <div className="media-search">
+            <Search size={13} aria-hidden="true" />
+            <input
+              value={query}
+              placeholder="Search footage"
+              aria-label="Search media"
+              disabled={disabled}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="media-chips" role="group" aria-label="Filter by kind">
+            {KIND_FILTERS.map((f) => (
+              <button
+                key={f.id}
+                className={`media-chip ${kindFilter === f.id ? 'active' : ''}`}
+                aria-pressed={kindFilter === f.id}
+                disabled={disabled}
+                onClick={() => setKindFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <select
+            aria-label="Sort media"
+            value={sortKey}
+            disabled={disabled}
+            onChange={(e) => setSortKey(e.target.value as SortKey)}
+          >
+            <option value="name">Name</option>
+            <option value="duration">Longest first</option>
+            <option value="kind">Kind</option>
+            <option value="usage">Most used</option>
+          </select>
+          <button
+            className="ghost media-view-btn"
+            aria-label={view === 'grid' ? 'Switch to list view' : 'Switch to grid view'}
+            disabled={disabled}
+            onClick={() => setView(view === 'grid' ? 'list' : 'grid')}
+          >
+            {view === 'grid' ? <List size={14} /> : <LayoutGrid size={14} />}
+          </button>
+        </div>
+
+        <div className="media-import">
+          <input
+            value={importPath}
+            placeholder="/path/to/footage.mp4"
+            aria-label="Media file path to import"
+            disabled={disabled}
+            onChange={(e) => setImportPath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void doImport();
+            }}
+          />
+          <button disabled={disabled || busy || importPath.trim() === ''} onClick={() => void doImport()}>
+            <Import size={14} />
+            Import
+          </button>
+          <button
+            className="ghost"
+            title="Generate 720p scrubbing proxies for every video that does not have one yet"
+            disabled={disabled || needProxy.length === 0 || proxyQueue.length > 0 || proxyingMediaId !== null}
+            onClick={() => setProxyQueue(needProxy.map((m) => m.id))}
+          >
+            {proxyQueue.length > 0 || proxyingMediaId !== null ? (
+              <Loader2 size={13} className="spin" />
+            ) : (
+              <Zap size={13} />
+            )}
+            Proxy all ({needProxy.length})
+          </button>
+        </div>
+
+        <div
+          className={`media-body ${view} ${dragOver ? 'drag-over' : ''}`}
+          aria-label="Media browser (drop files here to import)"
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'copy';
+              setDragOver(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
+              setDragOver(false);
+            }
+          }}
+          onDrop={(e) => void onDrop(e)}
+        >
+          {disabled ? (
+            <div className="empty-state">
+              <span>No project open.</span>
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="empty-state">
+              <span>
+                {pool.length === 0
+                  ? 'Drop footage anywhere in this panel to import it — or type a path above, or ask Claude to pull it in.'
+                  : 'Nothing matches that search.'}
+              </span>
+            </div>
+          ) : (
+            visible.map((item) => (
+              <div
+                key={item.id}
+                className={`media-card ${item.id === selectedId ? 'selected' : ''}`}
+                data-testid={`media-card-${item.id}`}
+                role="button"
+                tabIndex={0}
+                aria-pressed={item.id === selectedId}
+                draggable
+                onDragStart={(e) => {
+                  const payload = dragPayload(item);
+                  e.dataTransfer.setData('application/x-sangam-media', JSON.stringify(payload));
+                  e.dataTransfer.effectAllowed = 'copy';
+                  setSelectedId(item.id);
+                  window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: payload }));
+                }}
+                onDragEnd={() => window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: null }))}
+                onClick={() => setSelectedId(item.id)}
+                onDoubleClick={() => void addAtPlayhead(item)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') setSelectedId(item.id);
+                }}
+              >
+                <Thumb item={item} />
+                <div className="media-card-text">
+                  <span className="media-card-name" title={item.path}>
+                    {item.name}
+                  </span>
+                  <span className="media-card-meta muted">
+                    <KindIcon kind={item.kind} size={11} />
+                    <span className="timecode">{formatTimecode(item.durationSeconds, fps)}</span>
+                    {item.width !== undefined && item.height !== undefined && (
+                      <span>
+                        {item.width}×{item.height}
+                      </span>
+                    )}
+                    {(usage.get(item.id) ?? 0) > 0 && (
+                      <span className="media-usage" title="Clips on the timeline using this file">
+                        ×{usage.get(item.id)}
+                      </span>
+                    )}
+                    {item.hasProxy && (
+                      <span className="bin-proxy-badge" title="Scrubbing proxy generated">
+                        PROXY
+                      </span>
+                    )}
+                  </span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        {(status !== null || listError !== null) && (
+          <div className="bin-status muted">
+            <span>{status ?? listError}</span>
+          </div>
+        )}
+      </div>
+
+      <div className="panel media-inspector">
+        <div className="panel-header">
+          Inspector
+          <span className="muted" style={{ marginLeft: 'auto', fontWeight: 400, textTransform: 'none' }}>
+            {visible.length} of {pool.length}
+          </span>
+        </div>
+        {selected === null ? (
+          <div className="empty-state">
+            <span>Select a file to see its details. Double-click any card to drop it at the playhead.</span>
+          </div>
+        ) : (
+          <div className="media-inspector-body">
+            <Thumb item={selected} />
+            <div className="media-inspector-name">{selected.name}</div>
+            <dl className="media-facts">
+              <dt>Kind</dt>
+              <dd>{selected.kind}</dd>
+              <dt>Duration</dt>
+              <dd className="timecode">{formatTimecode(selected.durationSeconds, fps)}</dd>
+              {selected.width !== undefined && selected.height !== undefined && (
+                <>
+                  <dt>Resolution</dt>
+                  <dd>
+                    {selected.width}×{selected.height}
+                  </dd>
+                </>
+              )}
+              <dt>Audio</dt>
+              <dd>{selected.hasAudio ? 'yes' : 'none'}</dd>
+              <dt>Proxy</dt>
+              <dd>{selected.hasProxy ? 'ready' : 'not built'}</dd>
+              <dt>Used by</dt>
+              <dd>
+                {usage.get(selected.id) ?? 0} clip{(usage.get(selected.id) ?? 0) === 1 ? '' : 's'}
+              </dd>
+              <dt>Path</dt>
+              <dd className="media-path">{selected.path}</dd>
+            </dl>
+            <div className="media-inspector-actions">
+              <button disabled={busy} onClick={() => void addAtPlayhead(selected)}>
+                <ListPlus size={14} />
+                Add at playhead
+              </button>
+              {selected.kind === 'video' && (
+                <button
+                  className="ghost"
+                  disabled={selected.hasProxy || proxyingMediaId !== null}
+                  onClick={() => setProxyQueue([selected.id])}
+                >
+                  {selected.hasProxy ? <Check size={13} /> : <Zap size={13} />}
+                  {selected.hasProxy ? 'Proxy ready' : 'Make proxy'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

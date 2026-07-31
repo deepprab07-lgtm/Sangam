@@ -136,6 +136,15 @@ export interface CommandMap {
     args: { mediaId: string; width?: number; height?: number };
     result: { pngBase64: string; widthPx: number; heightPx: number };
   };
+  /**
+   * Poster frame for a media item, straight from the source file (cached per
+   * media+time+size). This is deliberately NOT a sequence render: the Media
+   * workspace browses footage that may not be on the timeline at all.
+   */
+  get_media_thumbnail: {
+    args: { mediaId: string; atSeconds?: number; width?: number };
+    result: { pngBase64: string; widthPx: number; heightPx: number; atSeconds: number };
+  };
   transcribe: {
     args: { mediaId: string; backend?: string; langMode?: string };
     result: {

@@ -197,6 +197,30 @@ describe('engine host handlers', () => {
     }
   });
 
+  it('renders and caches a media poster frame', async () => {
+    const thumb = await call('get_media_thumbnail', { mediaId, width: 160 });
+    const png = Buffer.from(thumb.pngBase64, 'base64');
+    expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(thumb.widthPx).toBe(160);
+    // scale=-2 keeps the 16:9 source aspect rather than the sequence's.
+    expect(thumb.heightPx).toBe(90);
+    // Default poster time is a sixth of the way in, not frame zero.
+    expect(thumb.atSeconds).toBeGreaterThan(0);
+
+    const cached = await readdir(join(projectDir, 'cache', 'thumbs'));
+    expect(cached.some((f) => f.startsWith(mediaId) && f.endsWith('.png'))).toBe(true);
+
+    // Second call hits the cache and must return byte-identical output.
+    const again = await call('get_media_thumbnail', { mediaId, width: 160 });
+    expect(again.pngBase64).toBe(thumb.pngBase64);
+  }, 30_000);
+
+  it('refuses a poster frame for media with no video stream', async () => {
+    const res = await dispatchCommand(handlers, 'get_media_thumbnail', { mediaId: 'm_nope' });
+    expect(isCommandError(res)).toBe(true);
+    if (isCommandError(res)) expect(res.error.code).toBe('not_found');
+  });
+
   it('reports health', async () => {
     const health = await call('check_health', {});
     expect(health.ffmpeg).toContain('ffmpeg');
