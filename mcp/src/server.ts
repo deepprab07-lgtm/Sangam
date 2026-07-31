@@ -896,13 +896,19 @@ export function createServer(): McpServer {
         mode: z.enum(['remove', 'blur', 'color']).optional().describe('Default blur.'),
         bgColor: z.string().optional().describe('0xRRGGBB for mode "color" (and "remove" to mp4).'),
         blur: z.number().positive().optional().describe('Blur sigma for mode "blur" (default 25).'),
+        model: z.enum(['best', 'fast']).optional().describe('best = BiRefNet quality; fast = u2netp, several times faster.'),
+        stride: z.number().int().min(1).max(10).optional().describe('Matte every Nth frame, reuse between (2-3 near-invisible on stable shots).'),
+        autoBudget: z.number().positive().optional().describe('Seconds: auto-pick model+stride so the ETA fits this budget.'),
       },
     },
-    guarded(async (args: { mediaId: string; mode?: string | undefined; bgColor?: string | undefined; blur?: number | undefined }) => {
+    guarded(async (args: { mediaId: string; mode?: string | undefined; bgColor?: string | undefined; blur?: number | undefined; model?: string | undefined; stride?: number | undefined; autoBudget?: number | undefined }) => {
       const s = requireSession();
       const params: AiJobParams = { mode: args.mode ?? 'blur' };
       if (args.bgColor !== undefined) params['bgColor'] = args.bgColor;
       if (args.blur !== undefined) params['blur'] = args.blur;
+      if (args.model !== undefined) params['model'] = args.model;
+      if (args.stride !== undefined) params['stride'] = args.stride;
+      if (args.autoBudget !== undefined) params['autoBudget'] = args.autoBudget;
       return aiJobResult(runAiJob(s, 'background', args.mediaId, params));
     }),
   );

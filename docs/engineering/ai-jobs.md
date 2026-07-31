@@ -51,6 +51,15 @@ report — interpreter, onnxruntime distribution(s), providers, rembg state —
 with targeted pip advice (e.g. the CPU `onnxruntime` package shadowing
 `onnxruntime-gpu`, the top real-world cause of silent CPU inference).
 
+Speed levers (per-frame matting is expensive — ~12x realtime on CUDA for
+BiRefNet): `--model best|fast` (BiRefNet quality vs u2netp speed, both
+permissive licenses), `--stride N` (matte every Nth frame, reuse between —
+2-3 is near-invisible on stable shots), and `--auto-budget SECONDS` (walk the
+quality ladder best/1 → best/2 → best/3 → fast/2 → fast/3 and take the first
+combo whose ETA fits; the result reports the resolved `model` and `stride`).
+Decode is prefetched on a thread so ffmpeg overlaps inference. Long jobs
+stream `{"progress": 0..1}` lines on stderr for the job queue.
+
 **Honest mock caveat:** the always-available backend is a deterministic
 centered soft-rectangle matte (central 60% opaque, feathered edge). It is a
 non-ML stand-in that exists only to exercise the pipeline in tests/CI and on

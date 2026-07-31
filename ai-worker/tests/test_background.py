@@ -242,3 +242,44 @@ def test_color_mode_streams_progress_lines_on_stderr(
     assert len(progress) >= 2
     assert all(0 < p <= 1 for p in progress)
     assert progress == sorted(progress)
+
+
+def test_speed_lever_eta_model() -> None:
+    from sangam_ai.background import AUTO_LADDER, model_eta_seconds
+
+    # Stride divides the matte cost; the fast model undercuts the best model.
+    assert model_eta_seconds(60, "best", 2, "cuda") < model_eta_seconds(60, "best", 1, "cuda")
+    assert model_eta_seconds(60, "fast", 1, "cuda") < model_eta_seconds(60, "best", 1, "cuda")
+    # The ladder is ordered fastest-last so the auto fallback is the cheapest combo.
+    etas = [model_eta_seconds(60, m, s, "cuda") for m, s in AUTO_LADDER]
+    assert etas[-1] == min(etas)
+
+
+def test_stride_runs_end_to_end_with_mock(
+    small_video: Path, mock_env: dict[str, str], tmp_path: Path
+) -> None:
+    out = tmp_path / "stride.mp4"
+    result = _run(
+        ["--input", str(small_video), "--output", str(out), "--mode", "color", "--stride", "3"],
+        mock_env,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["stride"] == 3
+    assert out.exists()
+
+
+def test_bad_stride_and_model_are_structured_errors(
+    small_video: Path, mock_env: dict[str, str], tmp_path: Path
+) -> None:
+    out = tmp_path / "x.mp4"
+    bad_stride = _run(
+        ["--input", str(small_video), "--output", str(out), "--mode", "blur", "--stride", "0"], mock_env
+    )
+    assert bad_stride.returncode == 1
+    assert json.loads(bad_stride.stderr)["error"]["code"] == "background.bad_stride"
+    bad_model = _run(
+        ["--input", str(small_video), "--output", str(out), "--mode", "blur", "--model", "huge"], mock_env
+    )
+    assert bad_model.returncode == 1
+    assert json.loads(bad_model.stderr)["error"]["code"] == "background.unknown_model"

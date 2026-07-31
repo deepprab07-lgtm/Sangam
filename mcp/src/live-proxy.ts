@@ -397,6 +397,9 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         mode: z.enum(['remove', 'blur', 'color']).optional().describe('Default blur.'),
         bgColor: z.string().optional().describe('0xRRGGBB for mode "color".'),
         blur: z.number().positive().optional().describe('Blur sigma for mode "blur" (default 25).'),
+        model: z.enum(['best', 'fast']).optional().describe('best = BiRefNet quality; fast = u2netp, faster.'),
+        stride: z.number().int().min(1).max(10).optional().describe('Matte every Nth frame, reuse between.'),
+        autoBudget: z.number().positive().optional().describe('Seconds: auto-pick model+stride to fit this budget.'),
       },
     },
     (args) =>
@@ -407,6 +410,9 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
           mode: args.mode ?? 'blur',
           ...(args.bgColor !== undefined ? { bgColor: args.bgColor } : {}),
           ...(args.blur !== undefined ? { blur: args.blur } : {}),
+          ...(args.model !== undefined ? { model: args.model } : {}),
+          ...(args.stride !== undefined ? { stride: args.stride } : {}),
+          ...(args.autoBudget !== undefined ? { autoBudget: args.autoBudget } : {}),
         },
       }),
   );

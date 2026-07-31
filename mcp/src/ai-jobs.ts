@@ -151,6 +151,15 @@ export function buildAiJobArgv(kind: AiJobKind, opts: BuildArgvOptions): string[
         argv.push('--bg-color', params['bgColor']);
       }
       if (params['blur'] !== undefined) argv.push('--blur', String(num(params['blur'], 25)));
+      // Speed levers: model best|fast, matte stride, or an auto time budget
+      // that picks both from the clip duration + device.
+      if (typeof params['model'] === 'string' && params['model'].length > 0) {
+        argv.push('--model', params['model']);
+      }
+      if (params['stride'] !== undefined) argv.push('--stride', String(Math.round(num(params['stride'], 1))));
+      if (params['autoBudget'] !== undefined) {
+        argv.push('--auto-budget', String(num(params['autoBudget'], 300)));
+      }
       if (estimateOnly) argv.push('--estimate-only');
       return argv;
     }
@@ -361,6 +370,10 @@ export interface EstimateAiJobResult {
   device?: string;
   /** Human explanation of the backend choice (e.g. why the mock is running). */
   backendDetail?: string;
+  /** background: resolved matting model ('best' | 'fast'). */
+  model?: string;
+  /** background: resolved matte stride. */
+  stride?: number;
 }
 
 /** estimate_ai_job: only "enhance" supports --estimate-only. */
@@ -391,6 +404,8 @@ export async function estimateAiJob(
     mode: typeof raw['mode'] === 'string' ? raw['mode'] : str(params['mode'], 'smooth60'),
     ...(typeof raw['device'] === 'string' ? { device: raw['device'] } : {}),
     ...(typeof raw['backendDetail'] === 'string' ? { backendDetail: raw['backendDetail'] } : {}),
+    ...(typeof raw['model'] === 'string' ? { model: raw['model'] } : {}),
+    ...(typeof raw['stride'] === 'number' ? { stride: raw['stride'] } : {}),
   };
 }
 

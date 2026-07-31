@@ -26,9 +26,11 @@ INSTALL_HINT = (
     "SANGAM_BG_BACKEND=mock to exercise the pipeline without a model."
 )
 
-# rembg model name for the BiRefNet general-purpose session (BiRefNet is MIT;
-# weights are downloaded on demand per Doc 02's model policy).
-MODEL_NAME = "birefnet-general"
+# rembg model names (weights download on demand per Doc 02's model policy):
+# "best" = BiRefNet general (MIT, ~900 MB, highest edge quality, slow);
+# "fast" = u2netp (Apache-2.0, ~4 MB, several times faster, softer edges).
+MODEL_BY_QUALITY = {"best": "birefnet-general", "fast": "u2netp"}
+MODEL_NAME = MODEL_BY_QUALITY["best"]
 
 MatteFn = Callable[[bytes, int, int], bytes]
 
@@ -113,9 +115,10 @@ CUDA_HINT = (
 )
 
 
-def create_matte_fn() -> MatteFn:
+def create_matte_fn(model: str = "best") -> MatteFn:
     """Return a (rgb24_frame_bytes, width, height) -> alpha_bytes callable
-    backed by a shared BiRefNet session, or raise BackendUnavailable."""
+    backed by a shared matting session, or raise BackendUnavailable.
+    model: "best" (BiRefNet) or "fast" (u2netp)."""
     import contextlib
     import sys
 
@@ -123,15 +126,17 @@ def create_matte_fn() -> MatteFn:
     if not available:
         raise BackendUnavailable(f"{INSTALL_HINT} ({detail})")
 
-    # Session creation may download the model (~1 GB, pooch/tqdm) — keep any
-    # of its output off stdout, which is reserved for the JSON result.
+    model_name = MODEL_BY_QUALITY.get(model, MODEL_BY_QUALITY["best"])
+
+    # Session creation may download the model (pooch/tqdm) — keep any of its
+    # output off stdout, which is reserved for the JSON result.
     with contextlib.redirect_stdout(sys.stderr):
         from PIL import Image
         from rembg import new_session, remove
 
         # CUDA-first: onnxruntime silently falls back to CPU when the CUDA
         # provider is missing, so device() is what reports the truth upstream.
-        session = new_session(MODEL_NAME, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+        session = new_session(model_name, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
 
     def matte(frame: bytes, width: int, height: int) -> bytes:
         img = Image.frombytes("RGB", (width, height), frame)

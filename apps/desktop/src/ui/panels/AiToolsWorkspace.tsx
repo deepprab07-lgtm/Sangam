@@ -396,12 +396,13 @@ function ReframeModule({ mediaId }: { mediaId: string }) {
 function BackgroundModule({ mediaId }: { mediaId: string }) {
   const { refresh } = useProject();
   const [mode, setMode] = useState<'blur' | 'color' | 'remove'>('blur');
+  const [quality, setQuality] = useState<'best' | 'balanced' | 'fast' | 'auto'>('auto');
   const [bgColor, setBgColor] = useState('0x00FF00');
   const [blur, setBlur] = useState(25);
   const [error, setError] = useState<string | null>(null);
   const [probe, setProbe] = useState<
     | { state: 'checking' }
-    | { state: 'ready'; backend: string; etaSeconds: number; device?: string; backendDetail?: string }
+    | { state: 'ready'; backend: string; etaSeconds: number; device?: string; backendDetail?: string; model?: string; stride?: number }
     | { state: 'failed'; message: string }
     | null
   >(null);
@@ -419,6 +420,15 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaId]);
 
+  const qualityParams = (): Record<string, unknown> =>
+    quality === 'best'
+      ? { model: 'best', stride: 1 }
+      : quality === 'balanced'
+        ? { model: 'best', stride: 2 }
+        : quality === 'fast'
+          ? { model: 'fast', stride: 2 }
+          : { autoBudget: 300 };
+
   // Probe which backend WILL run before the user commits to a job — the #1
   // support question is "why did the mock run / why is my GPU idle". Every
   // state is visible: checking (rembg import can take many seconds on
@@ -430,13 +440,15 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
     }
     let cancelled = false;
     setProbe({ state: 'checking' });
-    invoke('estimate_ai_job', { kind: 'background', mediaId, params: { mode } })
+    invoke('estimate_ai_job', { kind: 'background', mediaId, params: { mode, ...qualityParams() } })
       .then((res) => {
         if (!cancelled) {
           setProbe({
             state: 'ready',
             backend: res.backend,
             etaSeconds: res.etaSeconds,
+            ...(res.model !== undefined ? { model: res.model } : {}),
+            ...(res.stride !== undefined ? { stride: res.stride } : {}),
             ...(res.device !== undefined ? { device: res.device } : {}),
             ...(res.backendDetail !== undefined ? { backendDetail: res.backendDetail } : {}),
           });
@@ -448,7 +460,8 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [mediaId, mode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaId, mode, quality]);
 
   const runDoctor = async (): Promise<void> => {
     setDoctor({ state: 'running' });
@@ -468,7 +481,7 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
     if (mediaId === '') return;
     setError(null);
     try {
-      const params: Record<string, unknown> = { mode };
+      const params: Record<string, unknown> = { mode, ...qualityParams() };
       if (mode === 'color') params['bgColor'] = bgColor;
       if (mode === 'blur') params['blur'] = blur;
       const res = await invoke('run_ai_job', { kind: 'background', mediaId, params });
@@ -501,7 +514,8 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
       {probe?.state === 'ready' && probe.backend !== 'mock' && (
         <p className={probe.device === 'cuda' ? 'muted' : ''}>
           {probe.device === 'cuda'
-            ? `Model ready: ${probe.backend} on GPU (CUDA). Estimated ~${formatEta(probe.etaSeconds)} for this clip.`
+            ? `Model ready: ${probe.backend} on GPU (CUDA). Estimated ~${formatEta(probe.etaSeconds)} for this clip` +
+              (probe.model !== undefined ? ` (${probe.model} model, every ${probe.stride ?? 1} frame${(probe.stride ?? 1) > 1 ? 's' : ''}).` : '.')
             : `Model found but will run on CPU (slow) — estimated ~${formatEta(probe.etaSeconds)}. ${probe.backendDetail ?? ''}`}
         </p>
       )}
@@ -536,6 +550,15 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
             <option value="blur">Blur background</option>
             <option value="color">Solid color background</option>
             <option value="remove">Remove (transparent WebM)</option>
+          </select>
+        </label>
+        <label>
+          Quality / speed
+          <select value={quality} onChange={(e) => setQuality(e.target.value as typeof quality)} disabled={busy}>
+            <option value="auto">Auto (fit ~5 min)</option>
+            <option value="best">Best (every frame)</option>
+            <option value="balanced">Balanced (every 2nd frame)</option>
+            <option value="fast">Fast (small model)</option>
           </select>
         </label>
         {mode === 'color' && (

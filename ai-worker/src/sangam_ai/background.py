@@ -39,8 +39,10 @@ import argparse
 import json
 import os
 import re
+import queue
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 from typing import IO, Callable, Sequence
@@ -63,12 +65,28 @@ MatteFn = Callable[[bytes, int, int], bytes]
 # GPU integration is benchmarked for real.
 REALTIME_FACTORS: dict[str, dict[str, float]] = {
     "mock": {"remove": 6.0, "blur": 4.0, "color": 3.0},
-    # Per-frame neural matting: CPU is brutal; CUDA still far from realtime
-    # (per-frame PIL + preprocess + BiRefNet inference). Rough planning
-    # numbers until calibrated on real hardware.
-    "rembg": {"remove": 60.0, "blur": 60.0, "color": 60.0},
-    "rembg-cuda": {"remove": 12.0, "blur": 12.0, "color": 12.0},
 }
+
+# Per-frame matting cost in seconds-of-work per second-of-source, by
+# (model, device). Rough planning numbers until calibrated on real hardware.
+MATTE_FACTORS: dict[tuple[str, str], float] = {
+    ("best", "cuda"): 12.0,
+    ("best", "cpu"): 60.0,
+    ("fast", "cuda"): 2.5,
+    ("fast", "cpu"): 8.0,
+}
+# Decode + composite + encode overhead, roughly realtime-and-a-half.
+PIPELINE_OVERHEAD = 1.5
+
+# The auto ladder: quality-first combos, stepping down until the budget fits.
+AUTO_LADDER: list[tuple[str, int]] = [("best", 1), ("best", 2), ("best", 3), ("fast", 2), ("fast", 3)]
+
+MATTE_FACTORS_MODELS = frozenset(model for model, _dev in MATTE_FACTORS)
+
+
+def model_eta_seconds(duration: float, model: str, stride: int, dev: str) -> float:
+    matte = MATTE_FACTORS.get((model, dev), MATTE_FACTORS[("best", "cpu")])
+    return duration * (PIPELINE_OVERHEAD + matte / max(1, stride))
 
 # Mock matte geometry: central MOCK_COVERAGE of each axis fully opaque,
 # alpha feathered linearly to 0 over MOCK_FEATHER_FRAC of the short side.
@@ -90,6 +108,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mode", required=True, help="remove | blur | color")
     parser.add_argument("--bg-color", default="0x00FF00", help="background color as 0xRRGGBB (remove-to-mp4 and color modes)")
     parser.add_argument("--blur", type=float, default=25.0, help="gaussian sigma for blur mode")
+    parser.add_argument(
+        "--model",
+        default="best",
+        help="matting model: best (BiRefNet, highest quality) | fast (u2netp, several times faster)",
+    )
+    parser.add_argument(
+        "--stride",
+        type=int,
+        default=1,
+        help="compute the matte every Nth frame and reuse it in between (2-3 is near-invisible on stable shots)",
+    )
+    parser.add_argument(
+        "--auto-budget",
+        type=float,
+        default=None,
+        help="pick the fastest model/stride whose ETA fits this many seconds (overrides --model/--stride)",
+    )
     parser.add_argument(
         "--estimate-only",
         action="store_true",
@@ -239,11 +274,27 @@ def _run_pipeline(input_path: str, writer_cmd: list[str], matte_fn: MatteFn,
             writer = subprocess.Popen(writer_cmd, stdin=subprocess.PIPE, stderr=writer_errs)
             frames = 0
             assert reader.stdout is not None and writer.stdin is not None
+
+            # Prefetch: a small decode-ahead queue overlaps ffmpeg decode with
+            # matte inference instead of strictly alternating them.
+            frame_queue: "queue.Queue[bytes | None]" = queue.Queue(maxsize=4)
+
+            def _pump() -> None:
+                assert reader.stdout is not None
+                while True:
+                    chunk = _read_exact(reader.stdout, frame_size)
+                    if len(chunk) < frame_size:
+                        frame_queue.put(None)  # EOF (truncated tail frame — drop it)
+                        return
+                    frame_queue.put(chunk)
+
+            pump = threading.Thread(target=_pump, daemon=True)
+            pump.start()
             try:
                 while True:
-                    frame = _read_exact(reader.stdout, frame_size)
-                    if len(frame) < frame_size:
-                        break  # EOF (or truncated tail frame — drop it)
+                    frame = frame_queue.get()
+                    if frame is None:
+                        break
                     writer.stdin.write(matte_fn(frame, width, height))
                     frames += 1
                     if progress_cb is not None:
@@ -304,6 +355,11 @@ def run(argv: Sequence[str] | None = None) -> int:
     if chosen == "model" and device == "cpu":
         backend_detail += f"; {model_backend.cuda_hint()}"
 
+    if args.model not in MATTE_FACTORS_MODELS:
+        return _fail("background.unknown_model", f"unknown --model {args.model!r}: expected best | fast")
+    if args.stride < 1 or args.stride > 10:
+        return _fail("background.bad_stride", f"--stride must be 1..10, got {args.stride}")
+
     try:
         info = probe_media(args.input)
     except ProbeError as err:
@@ -314,14 +370,34 @@ def run(argv: Sequence[str] | None = None) -> int:
     width, height = video_streams[0].width, video_streams[0].height
     assert width is not None and height is not None
 
+    # Resolve model + stride: an auto budget walks the quality ladder and
+    # takes the first combo whose ETA fits (or the fastest one, honestly).
+    model_choice, stride = args.model, args.stride
+    if args.auto_budget is not None and backend_label == "rembg":
+        dev = device or "cpu"
+        for candidate_model, candidate_stride in AUTO_LADDER:
+            if model_eta_seconds(info.duration_seconds, candidate_model, candidate_stride, dev) <= args.auto_budget:
+                model_choice, stride = candidate_model, candidate_stride
+                break
+        else:
+            model_choice, stride = AUTO_LADDER[-1]
+        print(
+            f"sangam-ai: auto budget {args.auto_budget:.0f}s -> model={model_choice} stride={stride}",
+            file=sys.stderr,
+        )
+
     if args.estimate_only:
-        factor_key = "rembg-cuda" if backend_label == "rembg" and device == "cuda" else backend_label
-        eta = info.duration_seconds * REALTIME_FACTORS[factor_key][args.mode]
+        if backend_label == "rembg":
+            eta = model_eta_seconds(info.duration_seconds, model_choice, stride, device or "cpu")
+        else:
+            eta = info.duration_seconds * REALTIME_FACTORS["mock"][args.mode]
         estimate: dict[str, object] = {
             "etaSeconds": eta,
             "backend": backend_label,
             "mode": args.mode,
             "backendDetail": backend_detail,
+            "model": model_choice,
+            "stride": stride,
         }
         if device is not None:
             estimate["device"] = device
@@ -333,12 +409,26 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     if chosen == "model":
         try:
-            matte_fn = model_backend.create_matte_fn()
+            matte_fn = model_backend.create_matte_fn(model_choice)
         except BackendUnavailable as err:
             return _fail("backend.unavailable", str(err))
     else:
         static_plane = mock_matte(width, height)
         matte_fn = lambda _frame, _w, _h: static_plane  # noqa: E731 — static by design
+
+    # Stride: matte every Nth frame, reuse the previous alpha in between —
+    # backgrounds move little frame-to-frame, so 2-3 is near-invisible on
+    # stable shots at a 2-3x speedup.
+    if stride > 1:
+        base_matte_fn = matte_fn
+        stride_state: dict[str, object] = {"count": 0, "plane": b""}
+
+        def matte_fn(frame: bytes, w: int, h: int) -> bytes:  # type: ignore[no-redef]
+            idx = int(stride_state["count"])
+            stride_state["count"] = idx + 1
+            if idx % stride == 0 or not stride_state["plane"]:
+                stride_state["plane"] = base_matte_fn(frame, w, h)
+            return stride_state["plane"]  # type: ignore[return-value]
 
     transparent = args.mode == "remove" and args.output.lower().endswith(".webm")
     fps = _probe_fps(args.input)
@@ -372,6 +462,8 @@ def run(argv: Sequence[str] | None = None) -> int:
         "backend": backend_label,
         "mode": args.mode,
         "backendDetail": backend_detail,
+        "model": model_choice,
+        "stride": stride,
         "wallSeconds": wall,
         "width": width,
         "height": height,

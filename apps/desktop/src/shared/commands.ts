@@ -237,8 +237,8 @@ export interface CommandMap {
   };
   /** "enhance" and "background" support estimates (docs/engineering/ai-jobs.md). */
   estimate_ai_job: {
-    args: { kind: 'enhance' | 'background'; mediaId: string; params: Pick<AiJobParams, 'mode'> };
-    result: { etaSeconds: number; backend: string; mode: string; device?: string; backendDetail?: string };
+    args: { kind: 'enhance' | 'background'; mediaId: string; params: AiJobParams };
+    result: { etaSeconds: number; backend: string; mode: string; device?: string; backendDetail?: string; model?: string; stride?: number };
   };
   run_ai_job: {
     args: { kind: AiJobKind; mediaId: string; params: AiJobParams };
