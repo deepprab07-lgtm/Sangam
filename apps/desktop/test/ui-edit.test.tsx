@@ -1,0 +1,264 @@
+// @vitest-environment jsdom
+/**
+ * Edit-workspace UI tests: the Timeline against a scripted in-memory command
+ * API (the real ./api.ts is mocked), plus direct unit tests of the pure
+ * snapping math. Assertions run against the ops the panel actually sends —
+ * the same wire shapes the engine host validates.
+ */
+
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TimelineSummary } from '@sangam/engine';
+import { ProjectProvider } from '../src/ui/store.tsx';
+import { Timeline } from '../src/ui/panels/Timeline.tsx';
+import { snapClipStart, snapPoint } from '../src/ui/hooks/snapping.ts';
+
+/** Default store zoom is 80 px/sec; the header column is 132px wide. */
+const ZOOM = 80;
+const HEADER_W = 132;
+
+const harness = vi.hoisted(() => {
+  const sent: Array<{ cmd: string; args: Record<string, unknown> }> = [];
+  const state: { summary: unknown } = { summary: null };
+  return { sent, state };
+});
+
+vi.mock('../src/ui/api.ts', () => {
+  class ApiError extends Error {
+    code: string;
+    issues: unknown;
+    constructor(code: string, message: string, issues?: unknown) {
+      super(message);
+      this.code = code;
+      this.issues = issues;
+    }
+  }
+  const invoke = async (cmd: string, args: Record<string, unknown>): Promise<unknown> => {
+    harness.sent.push({ cmd, args });
+    switch (cmd) {
+      case 'get_summary':
+        if (harness.state.summary === null) throw new ApiError('no_project', 'no active project');
+        return harness.state.summary;
+      case 'list_media':
+        return {
+          media: [
+            { id: 'm1', path: '/footage/intro.mp4', kind: 'video', durationSeconds: 8, hasAudio: true },
+            { id: 'm2', path: '/footage/beach.mp4', kind: 'video', durationSeconds: 6, hasAudio: true },
+          ],
+        };
+      case 'apply_edits': {
+        const ops = (args as { ops: Array<{ op: string }> }).ops;
+        return {
+          ok: true,
+          results: ops.map((op) => ({ op: op.op, created: [], warnings: [] })),
+          autoSnapshotId: 'snap_test',
+        };
+      }
+      case 'undo':
+        return { ok: true };
+      case 'get_frame':
+        return { pngBase64: '', widthPx: 2, heightPx: 2, atSeconds: 0 };
+      default:
+        return {};
+    }
+  };
+  return { ApiError, invoke };
+});
+
+function makeSummary(): TimelineSummary {
+  return {
+    projectId: 'proj_test',
+    name: 'UI Test',
+    settings: { width: 1080, height: 1920, fps: '30/1', sampleRate: 48000 },
+    durationSeconds: 6,
+    mediaCount: 2,
+    tracks: [
+      {
+        id: 'trk_v1',
+        kind: 'video',
+        name: 'V1',
+        clipCount: 2,
+        clips: [
+          {
+            id: 'c1',
+            media: 'm1',
+            startSeconds: 0,
+            durationSeconds: 4,
+            inSeconds: 0,
+            speed: '1/1',
+            hasCrop: false,
+            fxCount: 0,
+          },
+          {
+            id: 'c2',
+            media: 'm2',
+            startSeconds: 4,
+            durationSeconds: 2,
+            inSeconds: 0,
+            speed: '1/1',
+            hasCrop: false,
+            fxCount: 0,
+          },
+        ],
+      },
+      { id: 'trk_a1', kind: 'audio', name: 'A1', clipCount: 0, clips: [] },
+    ],
+    captionTracks: [
+      { id: 'cap_1', style: 'karaoke_fill', lang: 'hi-Latn', wordCount: 12, firstWords: 'namaste doston aaj' },
+    ],
+  };
+}
+
+const appliedOps = (): Array<Record<string, unknown>> =>
+  harness.sent
+    .filter((entry) => entry.cmd === 'apply_edits')
+    .flatMap((entry) => (entry.args as { ops: Array<Record<string, unknown>> }).ops);
+
+async function renderTimeline(): Promise<void> {
+  render(
+    <ProjectProvider>
+      <Timeline />
+    </ProjectProvider>,
+  );
+  await screen.findByText('V1');
+}
+
+beforeEach(() => {
+  harness.sent.length = 0;
+  harness.state.summary = makeSummary();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('snapping math', () => {
+  const base = { edges: [4], playhead: null, pxPerSec: 80 };
+
+  it('returns the input unchanged when nothing is within the threshold', () => {
+    const res = snapPoint(2.5, base);
+    expect(res.snapped).toBe(false);
+    expect(res.time).toBe(2.5);
+    expect(res.kind).toBeNull();
+  });
+
+  it('snaps to a clip edge within the pixel threshold', () => {
+    const res = snapPoint(4.05, base); // 0.05s * 80px = 4px < 8px
+    expect(res.snapped).toBe(true);
+    expect(res.time).toBe(4);
+    expect(res.kind).toBe('clip-edge');
+  });
+
+  it('scales the threshold with zoom: same offset misses when zoomed in, hits zoomed out', () => {
+    expect(snapPoint(4.5, { ...base, pxPerSec: 80 }).snapped).toBe(false); // 40px away
+    const zoomedOut = snapPoint(4.5, { ...base, pxPerSec: 10 }); // 5px away
+    expect(zoomedOut.snapped).toBe(true);
+    expect(zoomedOut.time).toBe(4);
+  });
+
+  it('snaps to the playhead', () => {
+    const res = snapPoint(2.06, { edges: [], playhead: 2, pxPerSec: 80 });
+    expect(res.snapped).toBe(true);
+    expect(res.time).toBe(2);
+    expect(res.kind).toBe('playhead');
+  });
+
+  it('snaps to whole seconds', () => {
+    const res = snapPoint(2.94, { edges: [], playhead: null, pxPerSec: 80 });
+    expect(res.snapped).toBe(true);
+    expect(res.time).toBe(3);
+    expect(res.kind).toBe('second');
+  });
+
+  it('prefers a clip edge over a whole second on an exact tie', () => {
+    // 3.05 is 4px from both the edge at 3.1 and the second at 3.0.
+    const res = snapPoint(3.05, { edges: [3.1], playhead: null, pxPerSec: 80 });
+    expect(res.kind).toBe('clip-edge');
+    expect(res.time).toBe(3.1);
+  });
+
+  it('snapClipStart lets the END edge win when it is closer to a candidate', () => {
+    // start 5.10 (8px from second 5.0) vs end 6.53 (2.4px from edge 6.5).
+    const res = snapClipStart(5.1, 1.43, { edges: [6.5], playhead: null, pxPerSec: 80 });
+    expect(res.snapped).toBe(true);
+    expect(res.time).toBeCloseTo(6.5 - 1.43, 9);
+  });
+
+  it('snapClipStart returns the input when neither edge finds a candidate', () => {
+    const res = snapClipStart(2.4, 1, { edges: [], playhead: null, pxPerSec: 80, thresholdPx: 4 });
+    expect(res.snapped).toBe(false);
+    expect(res.time).toBe(2.4);
+  });
+});
+
+describe('Timeline panel', () => {
+  it('renders tracks, clips and the caption chip from the summary', async () => {
+    await renderTimeline();
+    expect(screen.getByText('A1')).toBeTruthy();
+    await screen.findByText('intro.mp4'); // labels arrive with list_media
+    expect(screen.getByText('beach.mp4')).toBeTruthy();
+    const captionChip = screen.getByTestId('clip-cap_1');
+    expect(captionChip.className).toContain('caption');
+    expect(screen.getByText('karaoke_fill · 12 words')).toBeTruthy();
+  });
+
+  it('click selects a clip', async () => {
+    await renderTimeline();
+    const chip = await screen.findByTestId('clip-c1');
+    expect(chip.getAttribute('data-selected')).toBe('false');
+    fireEvent.click(chip);
+    expect(chip.getAttribute('data-selected')).toBe('true');
+    // Selecting another clip moves the selection.
+    fireEvent.click(screen.getByTestId('clip-c2'));
+    expect(screen.getByTestId('clip-c2').getAttribute('data-selected')).toBe('true');
+    expect(screen.getByTestId('clip-c1').getAttribute('data-selected')).toBe('false');
+  });
+
+  it('razor click sends split_clip at the clicked time', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Razor tool (C)'));
+    const chip = await screen.findByTestId('clip-c1');
+    // jsdom rects are all at 0, so time = (clientX - HEADER_W) / zoom.
+    fireEvent.click(chip, { clientX: HEADER_W + 1.5 * ZOOM });
+    await waitFor(() => {
+      const splits = appliedOps().filter((op) => op['op'] === 'split_clip');
+      expect(splits).toHaveLength(1);
+      expect(splits[0]).toMatchObject({ op: 'split_clip', clip: 'c1', at: 1.5 });
+    });
+  });
+
+  it('razor click outside the clip bounds sends nothing', async () => {
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Razor tool (C)'));
+    const chip = await screen.findByTestId('clip-c2'); // spans 4..6s
+    fireEvent.click(chip, { clientX: HEADER_W + 1.0 * ZOOM }); // 1.0s — not inside c2
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(appliedOps().filter((op) => op['op'] === 'split_clip')).toHaveLength(0);
+  });
+
+  it('Delete sends delete_clip; Shift+Delete ripples', async () => {
+    await renderTimeline();
+    fireEvent.click(await screen.findByTestId('clip-c2'));
+    fireEvent.keyDown(window, { key: 'Delete' });
+    await waitFor(() => {
+      const dels = appliedOps().filter((op) => op['op'] === 'delete_clip');
+      expect(dels).toHaveLength(1);
+      expect(dels[0]).toMatchObject({ op: 'delete_clip', clip: 'c2', ripple: false });
+    });
+    // Deleting clears the selection; re-select for the ripple variant.
+    fireEvent.click(await screen.findByTestId('clip-c2'));
+    fireEvent.keyDown(window, { key: 'Delete', shiftKey: true });
+    await waitFor(() => {
+      const dels = appliedOps().filter((op) => op['op'] === 'delete_clip');
+      expect(dels).toHaveLength(2);
+      expect(dels[1]).toMatchObject({ op: 'delete_clip', clip: 'c2', ripple: true });
+    });
+  });
+
+  it('Delete without a selection sends nothing', async () => {
+    await renderTimeline();
+    fireEvent.keyDown(window, { key: 'Delete' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(appliedOps().filter((op) => op['op'] === 'delete_clip')).toHaveLength(0);
+  });
+});

@@ -1,12 +1,589 @@
-/** Placeholder — replaced by the Edit-workspace build. */
+/**
+ * The Premiere-grammar timeline (Doc 04 §3.1 + §5): ruler with fps-derived
+ * ticks, sticky track headers, clip chips, red playhead. Every interaction
+ * commits a REAL apply_edits op and re-fetches the summary — the UI drives
+ * the engine through the same command API Claude uses. Zero animation on the
+ * timeline; positions update instantly.
+ */
+
+import {
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  AlertTriangle,
+  LocateFixed,
+  Magnet,
+  MousePointer2,
+  MoveHorizontal,
+  Scissors,
+  Trash2,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { TimelineSummary } from '@sangam/engine';
+import { invoke } from '../api.ts';
+import type { WireEditOp } from '../../shared/commands.ts';
+import { useProject } from '../store.tsx';
+import { useMediaList } from '../hooks/useMediaList.ts';
+import { useEditorKeys } from '../hooks/useEditorKeys.ts';
+import { snapClipStart, type SnapContext } from '../hooks/snapping.ts';
+import { describeError, describeIssues } from '../hooks/errors.ts';
+import { formatTimecode, parseFps } from '../components/Timecode.tsx';
+import { ClipChip } from '../components/ClipChip.tsx';
+import { TrackHeader } from '../components/TrackHeader.tsx';
+import './panels.css';
+
+type SummaryTrack = TimelineSummary['tracks'][number];
+type SummaryClip = SummaryTrack['clips'][number];
+
+const HEADER_W = 132;
+const RULER_H = 26;
+const MIN_ZOOM = 4;
+const MAX_ZOOM = 800;
+const SNAP_PX = 8;
+const DRAG_START_PX = 3;
+
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+type DragMode = 'move' | 'trim-in' | 'trim-out';
+
+interface DragState {
+  mode: DragMode;
+  clipId: string;
+  trackId: string;
+  startSec: number;
+  durSec: number;
+  originX: number;
+  ghostStart: number;
+  ghostDur: number;
+  moved: boolean;
+}
+
+interface RulerTick {
+  t: number;
+  major: boolean;
+  label?: string;
+}
+
+function formatRulerLabel(t: number): string {
+  const total = Math.round(t);
+  const s = total % 60;
+  const m = Math.floor(total / 60) % 60;
+  const h = Math.floor(total / 3600);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${p(m)}:${p(s)}` : `${m}:${p(s)}`;
+}
+
+/** Major ticks labelled every >=64px; minor ticks (frames when zoomed in) every >=6px. */
+function buildTicks(contentSec: number, pxPerSec: number, fps: number): RulerTick[] {
+  const majorSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+  const major = majorSteps.find((s) => s * pxPerSec >= 64) ?? 600;
+  const minorCandidates = [1 / fps, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60];
+  const minor = minorCandidates.find((s) => s * pxPerSec >= 6 && s < major);
+
+  const ticks: RulerTick[] = [];
+  for (let i = 0; i * major <= contentSec + 1e-9 && ticks.length < 2000; i++) {
+    const t = i * major;
+    ticks.push({ t, major: true, label: formatRulerLabel(t) });
+  }
+  if (minor !== undefined) {
+    for (let i = 0; i * minor <= contentSec && ticks.length < 6000; i++) {
+      const t = i * minor;
+      const nearestMajor = Math.round(t / major) * major;
+      if (Math.abs(t - nearestMajor) < 1e-6) continue;
+      ticks.push({ t, major: false });
+    }
+  }
+  return ticks;
+}
+
 export function Timeline() {
+  const {
+    summary,
+    playhead,
+    setPlayhead,
+    selectedClipId,
+    setSelectedClipId,
+    tool,
+    setTool,
+    snap,
+    setSnap,
+    zoom,
+    setZoom,
+    markIn,
+    markOut,
+    setMarkIn,
+    setMarkOut,
+    mutate,
+  } = useProject();
+  const { byId: mediaById } = useMediaList();
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+  const suppressClickRef = useRef(false);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [issue, setIssue] = useState<string | null>(null);
+  const [trackUi, setTrackUi] = useState<Record<string, { locked: boolean; muted: boolean }>>({});
+
+  const fps = parseFps(summary?.settings.fps);
+  const frameSec = 1 / fps;
+  const duration = summary?.durationSeconds ?? 0;
+  const contentSec = Math.max(duration + 4, 12);
+  const lanesWidth = Math.ceil(contentSec * zoom);
+  const contentWidth = HEADER_W + lanesWidth;
+
+  const displayTracks = useMemo<SummaryTrack[]>(() => {
+    if (summary === null) return [];
+    const video = summary.tracks.filter((t) => t.kind === 'video');
+    const audio = summary.tracks.filter((t) => t.kind === 'audio');
+    // Premiere stacking: topmost video track first, then audio going down.
+    return [...video].reverse().concat(audio);
+  }, [summary]);
+
+  const ticks = useMemo(() => buildTicks(contentSec, zoom, fps), [contentSec, zoom, fps]);
+
+  /* ---------- command plumbing ---------- */
+
+  const applyOps = useCallback(
+    async (ops: WireEditOp[], description: string): Promise<boolean> => {
+      setIssue(null);
+      try {
+        const res = await mutate(() => invoke('apply_edits', { ops, description }));
+        if (!res.ok) {
+          setIssue(describeIssues(res.issues));
+          return false;
+        }
+        return true;
+      } catch (err) {
+        setIssue(describeError(err));
+        return false;
+      }
+    },
+    [mutate],
+  );
+
+  const undoLast = useCallback(async (): Promise<void> => {
+    setIssue(null);
+    try {
+      await mutate(() => invoke('undo', {}));
+    } catch (err) {
+      setIssue(describeError(err));
+    }
+  }, [mutate]);
+
+  const deleteSelected = useCallback(
+    async (ripple: boolean): Promise<void> => {
+      if (selectedClipId === null) return;
+      const ok = await applyOps(
+        [{ op: 'delete_clip', clip: selectedClipId, ripple }],
+        ripple ? 'ripple delete clip' : 'delete clip',
+      );
+      if (ok) setSelectedClipId(null);
+    },
+    [selectedClipId, applyOps, setSelectedClipId],
+  );
+
+  const razorAtPlayhead = useCallback((): void => {
+    if (summary === null || selectedClipId === null) return;
+    for (const track of summary.tracks) {
+      const clip = track.clips.find((c) => c.id === selectedClipId);
+      if (!clip) continue;
+      const end = clip.startSeconds + clip.durationSeconds;
+      if (playhead > clip.startSeconds && playhead < end) {
+        void applyOps([{ op: 'split_clip', clip: clip.id, at: round3(playhead) }], 'razor at playhead');
+      } else {
+        setIssue('Playhead is not inside the selected clip.');
+      }
+      return;
+    }
+  }, [summary, selectedClipId, playhead, applyOps]);
+
+  /* ---------- view helpers ---------- */
+
+  const zoomBy = useCallback(
+    (factor: number): void => {
+      setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor)));
+    },
+    [zoom, setZoom],
+  );
+
+  const zoomFit = useCallback((): void => {
+    const el = scrollRef.current;
+    const viewport = el ? el.clientWidth : 0;
+    if (duration <= 0 || viewport <= HEADER_W + 60) {
+      setZoom(80);
+      return;
+    }
+    setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, (viewport - HEADER_W - 48) / duration)));
+    if (el) el.scrollLeft = 0;
+  }, [duration, setZoom]);
+
+  const scrollToPlayhead = useCallback((): void => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const x = HEADER_W + playhead * zoom;
+    el.scrollLeft = Math.max(0, x - el.clientWidth / 2);
+  }, [playhead, zoom]);
+
+  const timeAtClientX = useCallback(
+    (clientX: number): number => {
+      const canvas = canvasRef.current;
+      if (!canvas) return 0;
+      const rect = canvas.getBoundingClientRect();
+      return Math.max(0, (clientX - rect.left - HEADER_W) / zoom);
+    },
+    [zoom],
+  );
+
+  const snapCtxFor = useCallback(
+    (excludeClipId: string): SnapContext => {
+      const edges: number[] = [];
+      if (summary !== null) {
+        for (const track of summary.tracks) {
+          for (const clip of track.clips) {
+            if (clip.id === excludeClipId) continue;
+            edges.push(round3(clip.startSeconds), round3(clip.startSeconds + clip.durationSeconds));
+          }
+        }
+      }
+      return { edges, playhead, pxPerSec: zoom, thresholdPx: SNAP_PX };
+    },
+    [summary, playhead, zoom],
+  );
+
+  /* ---------- interactions ---------- */
+
+  const beginSeek = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const seekTo = (clientX: number): void => setPlayhead(round3(timeAtClientX(clientX)));
+    seekTo(e.clientX);
+    const onMove = (ev: PointerEvent): void => seekTo(ev.clientX);
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const beginClipDrag = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    clip: SummaryClip,
+    trackId: string,
+    mode: DragMode,
+  ): void => {
+    if (e.button !== 0 || tool !== 'select') return;
+    if (trackUi[trackId]?.locked === true) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedClipId(clip.id);
+
+    const initial: DragState = {
+      mode,
+      clipId: clip.id,
+      trackId,
+      startSec: clip.startSeconds,
+      durSec: clip.durationSeconds,
+      originX: e.clientX,
+      ghostStart: clip.startSeconds,
+      ghostDur: clip.durationSeconds,
+      moved: false,
+    };
+    dragRef.current = initial;
+    setDrag(initial);
+    const ctx = snapCtxFor(clip.id);
+    const minDur = Math.max(frameSec, 0.001);
+
+    const onMove = (ev: PointerEvent): void => {
+      const d = dragRef.current;
+      if (!d) return;
+      const dx = ev.clientX - d.originX;
+      if (!d.moved && Math.abs(dx) < DRAG_START_PX) return;
+      const deltaSec = dx / zoom;
+      let ghostStart = d.startSec;
+      let ghostDur = d.durSec;
+      if (d.mode === 'move') {
+        let next = Math.max(0, d.startSec + deltaSec);
+        if (snap) next = Math.max(0, snapClipStart(next, d.durSec, ctx).time);
+        ghostStart = next;
+      } else if (d.mode === 'trim-in') {
+        const to = Math.min(Math.max(0, d.startSec + deltaSec), d.startSec + d.durSec - minDur);
+        ghostStart = to;
+        ghostDur = d.startSec + d.durSec - to;
+      } else {
+        const to = Math.max(d.startSec + minDur, d.startSec + d.durSec + deltaSec);
+        ghostDur = to - d.startSec;
+      }
+      const next: DragState = { ...d, moved: true, ghostStart, ghostDur };
+      dragRef.current = next;
+      setDrag(next);
+    };
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDrag(null);
+      if (!d || !d.moved) return;
+      // Swallow the click that follows this pointerup so it can't re-select/razor.
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+      if (d.mode === 'move') {
+        if (Math.abs(d.ghostStart - d.startSec) > 1e-6) {
+          void applyOps([{ op: 'move_clip', clip: d.clipId, start: round3(d.ghostStart) }], 'move clip');
+        }
+      } else if (d.mode === 'trim-in') {
+        void applyOps(
+          [{ op: 'trim_clip', clip: d.clipId, edge: 'in', to: round3(d.ghostStart), ripple: false }],
+          'trim clip head',
+        );
+      } else {
+        void applyOps(
+          [{ op: 'trim_clip', clip: d.clipId, edge: 'out', to: round3(d.ghostStart + d.ghostDur), ripple: false }],
+          'trim clip tail',
+        );
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const onChipClick = (e: ReactMouseEvent<HTMLDivElement>, clip: SummaryClip, trackId: string): void => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (tool === 'razor') {
+      if (trackUi[trackId]?.locked === true) {
+        setIssue('Track is locked.');
+        return;
+      }
+      const at = round3(timeAtClientX(e.clientX));
+      if (at > clip.startSeconds && at < clip.startSeconds + clip.durationSeconds) {
+        void applyOps([{ op: 'split_clip', clip: clip.id, at }], 'razor split');
+      }
+      return;
+    }
+    setSelectedClipId(clip.id);
+  };
+
+  const toggleTrackUi = (id: string, key: 'locked' | 'muted'): void => {
+    setTrackUi((prev) => {
+      const cur = prev[id] ?? { locked: false, muted: false };
+      return { ...prev, [id]: { ...cur, [key]: !cur[key] } };
+    });
+  };
+
+  /* ---------- keyboard map (Doc 04 §5) ---------- */
+
+  useEditorKeys({
+    onTogglePlay: () => window.dispatchEvent(new Event('sangam:toggle-preview')),
+    onSetIn: () => setMarkIn(round3(playhead)),
+    onSetOut: () => setMarkOut(round3(playhead)),
+    onRazorTool: () => setTool('razor'),
+    onSelectTool: () => setTool('select'),
+    onToggleSnap: () => setSnap(!snap),
+    onUndo: () => {
+      void undoLast();
+    },
+    onRazorAtPlayhead: razorAtPlayhead,
+    onDelete: (ripple) => {
+      void deleteSelected(ripple);
+    },
+    onZoomIn: () => zoomBy(1.5),
+    onZoomOut: () => zoomBy(1 / 1.5),
+    onZoomFit: zoomFit,
+    onHome: () => setPlayhead(0),
+    onEnd: () => setPlayhead(round3(duration)),
+  });
+
+  /* ---------- render ---------- */
+
+  const renderClip = (track: SummaryTrack, clip: SummaryClip) => (
+    <ClipChip
+      key={clip.id}
+      id={clip.id}
+      label={mediaById.get(clip.media)?.name ?? clip.media}
+      durationLabel={formatTimecode(clip.durationSeconds, fps)}
+      left={clip.startSeconds * zoom}
+      width={Math.max(6, clip.durationSeconds * zoom)}
+      selected={clip.id === selectedClipId}
+      onClick={(e) => onChipClick(e, clip, track.id)}
+      onPointerDown={(e) => beginClipDrag(e, clip, track.id, 'move')}
+      onTrimStart={(e, edge) => beginClipDrag(e, clip, track.id, edge === 'in' ? 'trim-in' : 'trim-out')}
+    />
+  );
+
+  const hasRows = summary !== null && (displayTracks.length > 0 || summary.captionTracks.length > 0);
+
   return (
     <>
-      <div className="panel-header">Timeline</div>
-      <div className="panel-body">
-        <div className="empty-state">
-          <span>Drag a clip here — or ask Claude to build a rough cut.</span>
-        </div>
+      <div className="panel-header">
+        Timeline
+        <span className="timecode" style={{ marginLeft: 'auto', textTransform: 'none' }}>
+          {formatTimecode(playhead, fps)}
+        </span>
+      </div>
+      <div className="tl-toolbar">
+        <button
+          className={`ghost ${tool === 'select' ? 'toggled' : ''}`}
+          aria-label="Selection tool (V)"
+          aria-pressed={tool === 'select'}
+          title="Selection tool (V)"
+          onClick={() => setTool('select')}
+        >
+          <MousePointer2 size={14} />
+        </button>
+        <button
+          className={`ghost ${tool === 'razor' ? 'toggled' : ''}`}
+          aria-label="Razor tool (C)"
+          aria-pressed={tool === 'razor'}
+          title="Razor tool (C)"
+          onClick={() => setTool('razor')}
+        >
+          <Scissors size={14} />
+        </button>
+        <button
+          className={`ghost ${snap ? 'toggled' : ''}`}
+          aria-label="Toggle snapping (S)"
+          aria-pressed={snap}
+          title="Snapping (S)"
+          onClick={() => setSnap(!snap)}
+        >
+          <Magnet size={14} />
+        </button>
+        <span className="tl-sep" />
+        <button className="ghost" aria-label="Undo (Ctrl+Z)" title="Undo (Cmd/Ctrl+Z)" onClick={() => void undoLast()}>
+          <Undo2 size={14} />
+        </button>
+        <button
+          className="ghost"
+          aria-label="Delete selected clip (Delete)"
+          title="Delete (Shift+Delete ripples)"
+          disabled={selectedClipId === null}
+          onClick={() => void deleteSelected(false)}
+        >
+          <Trash2 size={14} />
+        </button>
+        <span className="tl-sep" />
+        <button className="ghost" aria-label="Zoom out (-)" title="Zoom out (-)" onClick={() => zoomBy(1 / 1.5)}>
+          <ZoomOut size={14} />
+        </button>
+        <button className="ghost" aria-label="Zoom in (=)" title="Zoom in (=)" onClick={() => zoomBy(1.5)}>
+          <ZoomIn size={14} />
+        </button>
+        <button className="ghost" aria-label="Zoom to fit (\)" title="Zoom to fit (\)" onClick={zoomFit}>
+          <MoveHorizontal size={14} />
+        </button>
+        <button className="ghost" aria-label="Scroll to playhead" title="Scroll to playhead" onClick={scrollToPlayhead}>
+          <LocateFixed size={14} />
+        </button>
+        {issue !== null && (
+          <span className="tl-issue muted">
+            <AlertTriangle size={12} style={{ flex: 'none' }} />
+            {issue}
+          </span>
+        )}
+      </div>
+      <div className="tl-scroll" ref={scrollRef}>
+        {summary === null ? (
+          <div className="empty-state">
+            <span>No project open.</span>
+          </div>
+        ) : !hasRows ? (
+          <div className="empty-state">
+            <span>Drag a clip here — or ask Claude to build a rough cut.</span>
+            <span className="muted">Select media in the bin and press “Add to timeline at playhead”.</span>
+          </div>
+        ) : (
+          <div className="tl-canvas" ref={canvasRef} style={{ width: contentWidth }}>
+            <div className="tl-row tl-ruler-row">
+              <div className="tl-head tl-corner" />
+              <div className="tl-ruler" style={{ width: lanesWidth }} onPointerDown={beginSeek}>
+                {markIn !== null && markOut !== null && markOut > markIn && (
+                  <div
+                    className="tl-mark-range"
+                    style={{ left: markIn * zoom, width: (markOut - markIn) * zoom }}
+                  />
+                )}
+                {ticks.map((tick) => (
+                  <span
+                    key={`${tick.major ? 'M' : 'm'}${tick.t.toFixed(4)}`}
+                    className={`tl-tick ${tick.major ? 'major' : ''}`}
+                    style={{ left: tick.t * zoom }}
+                  >
+                    {tick.label !== undefined && <span className="tl-tick-label timecode">{tick.label}</span>}
+                  </span>
+                ))}
+                {markIn !== null && (
+                  <span className="tl-mark" style={{ left: markIn * zoom }} title="Mark in (I)">
+                    <span className="tl-mark-flag" style={{ left: 3 }}>
+                      I
+                    </span>
+                  </span>
+                )}
+                {markOut !== null && (
+                  <span className="tl-mark" style={{ left: markOut * zoom }} title="Mark out (O)">
+                    <span className="tl-mark-flag" style={{ right: 3 }}>
+                      O
+                    </span>
+                  </span>
+                )}
+                <span className="tl-ruler-playhead" style={{ left: playhead * zoom - 1 }}>
+                  <span className="tl-playhead-cap" />
+                </span>
+              </div>
+            </div>
+            {summary.captionTracks.map((cap) => (
+              <div className="tl-row caption" key={cap.id}>
+                <TrackHeader name={cap.lang} kindLabel="CC" />
+                <div className="tl-lane">
+                  <ClipChip
+                    id={cap.id}
+                    caption
+                    label={`${cap.style} · ${cap.wordCount} words`}
+                    durationLabel=""
+                    left={0}
+                    width={Math.max(24, duration * zoom)}
+                    selected={false}
+                  />
+                </div>
+              </div>
+            ))}
+            {displayTracks.map((track) => (
+              <div className={`tl-row ${track.kind}`} key={track.id}>
+                <TrackHeader
+                  name={track.name}
+                  kindLabel={track.kind === 'video' ? 'V' : 'A'}
+                  locked={trackUi[track.id]?.locked === true}
+                  muted={trackUi[track.id]?.muted === true}
+                  onToggleLock={() => toggleTrackUi(track.id, 'locked')}
+                  onToggleMute={() => toggleTrackUi(track.id, 'muted')}
+                />
+                <div className="tl-lane">
+                  {track.clips.map((clip) => renderClip(track, clip))}
+                  {drag !== null && drag.trackId === track.id && drag.moved && (
+                    <div
+                      className="tl-ghost"
+                      style={{ left: drag.ghostStart * zoom, width: Math.max(4, drag.ghostDur * zoom) }}
+                    />
+                  )}
+                </div>
+              </div>
+            ))}
+            <div className="tl-playhead" style={{ left: HEADER_W + playhead * zoom - 1, top: RULER_H }} />
+          </div>
+        )}
       </div>
     </>
   );

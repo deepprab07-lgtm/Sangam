@@ -26,6 +26,11 @@ export interface ProjectState {
   selectedClipId: string | null;
   tool: 'select' | 'razor';
   snap: boolean;
+  /** Timeline zoom, in pixels per second. */
+  zoom: number;
+  /** In/out marks on the timeline ruler, seconds (null = unset). */
+  markIn: number | null;
+  markOut: number | null;
   /** Monotonic counter bumped after every mutation; viewers re-render frames off it. */
   revision: number;
 }
@@ -37,6 +42,9 @@ interface ProjectApi extends ProjectState {
   setSelectedClipId: (id: string | null) => void;
   setTool: (tool: 'select' | 'razor') => void;
   setSnap: (snap: boolean) => void;
+  setZoom: (pxPerSec: number) => void;
+  setMarkIn: (seconds: number | null) => void;
+  setMarkOut: (seconds: number | null) => void;
 }
 
 const ProjectContext = createContext<ProjectApi | null>(null);
@@ -47,6 +55,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [tool, setTool] = useState<'select' | 'razor'>('select');
   const [snap, setSnap] = useState(true);
+  const [zoom, setZoom] = useState(80);
+  const [markIn, setMarkIn] = useState<number | null>(null);
+  const [markOut, setMarkOut] = useState<number | null>(null);
   const [revision, setRevision] = useState(0);
   const refreshing = useRef(false);
 
@@ -85,6 +96,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       selectedClipId,
       tool,
       snap,
+      zoom,
+      markIn,
+      markOut,
       revision,
       refresh,
       mutate,
@@ -92,8 +106,11 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setSelectedClipId,
       setTool,
       setSnap,
+      setZoom,
+      setMarkIn,
+      setMarkOut,
     }),
-    [summary, playhead, selectedClipId, tool, snap, revision, refresh, mutate],
+    [summary, playhead, selectedClipId, tool, snap, zoom, markIn, markOut, revision, refresh, mutate],
   );
 
   return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>;

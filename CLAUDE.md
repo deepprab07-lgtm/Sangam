@@ -280,5 +280,24 @@ BYO API keys always allowed at zero markup.
 - Known Phase 0 gaps: rounded-crop radius not rendered yet (needs alpha mask path);
   media paths stored absolute (project-relative pending a renderer baseDir);
   faster-whisper needs CTranslate2-converted Oriserve weights (SANGAM_ASR_MODEL).
-- Next: record the Phase 0 demo on real footage, then Phase 1 (Electron shell,
-  timeline UI, Claude panel).
+- **2026-07-31 (later still): Phase 1 v0 desktop app is BUILT and visually verified.**
+  `apps/desktop/`: Vite+React shell with the Doc 04 black/white/red tokens; engine
+  host serving the typed command API over HTTP dev server AND Electron IPC (same
+  handler map; `pnpm -C apps/desktop dev:host` + `pnpm -C apps/desktop dev`); Edit
+  workspace (media bin, frame-server program monitor with safe zones + preview
+  playback, Premiere-grammar timeline v1: scrub/select/move with dashed-red ghost +
+  snapping, edge trims, razor, ripple delete, zoom, full Doc 04 §5 keymap); Captions
+  workspace (word-chip transcript, style gallery, live styled frame); built-in Claude
+  panel (BYO Anthropic key or zero-key demo mode via MockProvider, ask-first/auto
+  approval modes, activity feed, frame-check cards, "Claude is viewing this frame"
+  chip, auto-snapshot before mutations). 116 tests total (84 TS + 32 Python).
+  Playwright/Chromium screenshot verification confirmed the full trust loop
+  (plan → approve → execute → frame-verify → attribution) on screen.
+- Phase 1 v0 gaps: track lock/mute are visual-only (no engine op yet); no per-word
+  caption chips on the timeline (summary lacks caption extents); no export UI (jobs
+  run via Claude panel / MCP); Electron untested in-container (main.cjs is defensive;
+  run `pnpm -C apps/desktop add -D electron` on a real machine); Read-only approval
+  mode not yet implemented; get_job_status error-shape wart documented in
+  apps/desktop/src/host contract notes.
+- Next: Phase 1 polish (export presets UI, silence-removal UI, auto-reframe UI,
+  proxies/waveforms) then Phase 2 (AI suite + Rust engine hot paths).
