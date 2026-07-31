@@ -1,15 +1,18 @@
 /**
- * Export workspace (Doc 01 §4.4 export presets): preset cards, quality +
- * caption toggles, a red primary Export button that drives start_export and
- * polls get_job_status (via the shared useAiJob pattern — the job queue is
- * generic across kinds, "export" included) until it settles, a result card
- * with download/preview actions, and a session-local export history.
+ * Export workspace (Doc 01 §4.4 export presets): Premiere-style options panel.
+ * Preset cards, then an options grid — format/encoder (constrained to what the
+ * engine accepts: webm ⇔ vp9; NVENC only when the local ffmpeg lists it, per
+ * get_export_capabilities), rate control (CRF quality tiers or VBR bitrate),
+ * frame rate with honest optical-flow interpolation warning, an informational
+ * SDR/HDR row (HDR is not shipped — never sent to the engine), and audio
+ * settings. A live estimated file size (pure exportEstimate helper — rough
+ * planning number) sits next to the red primary Export button, which drives
+ * start_export and polls get_job_status (shared useAiJob pattern) until it
+ * settles, then shows a result card with save/preview and session history.
  *
- * Presets are honest: start_export has no resolution override (exportSequence
- * always renders at the sequence's own width/height), so only "Match
- * sequence" reflects what will actually happen. The other presets are shown
- * for orientation and note plainly that the sequence's own size is what gets
- * exported — never a faked resolution switch.
+ * Presets stay honest: start_export has no resolution override
+ * (exportSequence always renders at the sequence's own width/height), so only
+ * "Match sequence" reflects what will actually happen — the note says so.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -19,6 +22,7 @@ import { useProject } from '../store.tsx';
 import { useAiJob } from '../hooks/useAiJob.ts';
 import { describeError } from '../hooks/errors.ts';
 import { baseName } from '../hooks/useMediaList.ts';
+import { estimateExportBytes, formatBytes } from '../hooks/exportEstimate.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import './export.css';
 
@@ -35,12 +39,42 @@ interface HistoryEntry extends ExportResult {
 
 type PresetId = 'reels' | 'square' | 'landscape' | 'match';
 type QualityId = 'high' | 'balanced' | 'small';
+type FormatId = 'mp4' | 'mov' | 'mkv' | 'webm';
+type EncoderId = 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9';
+type RateMode = 'crf' | 'bitrate';
+type EncoderCaps = { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean };
 
 const QUALITY_OPTIONS: Array<{ id: QualityId; label: string; crf: number }> = [
   { id: 'high', label: 'High (crf 18)', crf: 18 },
   { id: 'balanced', label: 'Balanced (crf 20)', crf: 20 },
   { id: 'small', label: 'Small (crf 24)', crf: 24 },
 ];
+
+const FORMATS: Array<{ id: FormatId; label: string }> = [
+  { id: 'mp4', label: 'MP4' },
+  { id: 'mov', label: 'MOV' },
+  { id: 'mkv', label: 'MKV' },
+  { id: 'webm', label: 'WebM' },
+];
+
+/** Container ⇔ encoder rules the engine enforces (webm is vp9-only; vp9 also fits mkv). */
+const FORMAT_ENCODERS: Record<FormatId, EncoderId[]> = {
+  mp4: ['x264', 'h264_nvenc', 'hevc_nvenc'],
+  mov: ['x264', 'h264_nvenc', 'hevc_nvenc'],
+  mkv: ['x264', 'h264_nvenc', 'hevc_nvenc', 'vp9'],
+  webm: ['vp9'],
+};
+
+const ENCODER_LABELS: Record<EncoderId, string> = {
+  x264: 'H.264 (CPU x264)',
+  h264_nvenc: 'H.264 (GPU NVENC)',
+  hevc_nvenc: 'HEVC (GPU NVENC)',
+  vp9: 'VP9 (CPU)',
+};
+
+const FPS_CHOICES = [24, 30, 60, 90, 120] as const;
+const BITRATE_PRESETS_MBPS = [5, 10, 20, 40] as const;
+const AUDIO_BITRATES = [128, 192, 256, 320] as const;
 
 function isExportResult(v: unknown): v is ExportResult {
   return (
@@ -51,10 +85,16 @@ function isExportResult(v: unknown): v is ExportResult {
   );
 }
 
-function sanitizeFileName(input: string): string {
+function sanitizeFileName(input: string, format: FormatId): string {
   const base = input.split(/[\\/]/).pop() ?? '';
   const trimmed = base.trim();
-  return trimmed.length > 0 ? trimmed : 'export.mp4';
+  return trimmed.length > 0 ? trimmed : `export.${format}`;
+}
+
+/** Swap (or append) the file extension so it matches the chosen container. */
+function withExtension(name: string, format: FormatId): string {
+  const stem = name.replace(/\.[A-Za-z0-9]+$/, '');
+  return `${stem.length > 0 ? stem : 'export'}.${format}`;
 }
 
 function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
@@ -120,7 +160,17 @@ export function ExportWorkspace() {
   const { status, busy, start } = useAiJob();
   const [preset, setPreset] = useState<PresetId>('match');
   const [fileName, setFileName] = useState('export.mp4');
+  const [format, setFormat] = useState<FormatId>('mp4');
+  const [encoder, setEncoder] = useState<EncoderId>('x264');
+  const [caps, setCaps] = useState<EncoderCaps | null>(null);
+  const [rateMode, setRateMode] = useState<RateMode>('crf');
   const [quality, setQuality] = useState<QualityId>('balanced');
+  const [bitrateKbps, setBitrateKbps] = useState(10000);
+  const [fpsChoice, setFpsChoice] = useState<'match' | number>('match');
+  const [interpolate, setInterpolate] = useState(false);
+  const [audioBitrateKbps, setAudioBitrateKbps] = useState(192);
+  const [audioSampleRate, setAudioSampleRate] = useState(48000);
+  const [audioChannels, setAudioChannels] = useState<1 | 2>(2);
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [writeSrt, setWriteSrt] = useState(true);
   const [overwrite, setOverwrite] = useState(false);
@@ -139,6 +189,12 @@ export function ExportWorkspace() {
   const seqW = summary?.settings.width ?? 0;
   const seqH = summary?.settings.height ?? 0;
 
+  const allowedEncoders = FORMAT_ENCODERS[format];
+  const effectiveFps = fpsChoice === 'match' ? fps : fpsChoice;
+  const wantsHigherFps = fpsChoice !== 'match' && fpsChoice > fps;
+  const activeCrf = (QUALITY_OPTIONS.find((opt) => opt.id === quality) ?? QUALITY_OPTIONS[1]!).crf;
+  const effectiveSampleRate = format === 'webm' ? 48000 : audioSampleRate;
+
   const presets: Array<{ id: PresetId; label: string; w: number; h: number }> = [
     { id: 'reels', label: 'Reels / Shorts 9:16', w: 1080, h: 1920 },
     { id: 'square', label: 'Square 1:1', w: 1080, h: 1080 },
@@ -148,6 +204,31 @@ export function ExportWorkspace() {
   const activePreset = presets.find((p) => p.id === preset) ?? presets[3]!;
   const presetDiffersFromSequence =
     activePreset.id !== 'match' && (activePreset.w !== seqW || activePreset.h !== seqH);
+
+  // Probe once which encoders this ffmpeg build actually has. NVENC listed
+  // here can still fail at run time without an NVIDIA driver — the engine
+  // reports that honestly on the job.
+  useEffect(() => {
+    let cancelled = false;
+    invoke('get_export_capabilities', {})
+      .then((res) => {
+        if (!cancelled) setCaps(res.encoders);
+      })
+      .catch(() => {
+        if (!cancelled) setCaps({ x264: true, h264_nvenc: false, hevc_nvenc: false, vp9: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // If the probe says the selected encoder does not exist, fall back to the
+  // first available one for the current container.
+  useEffect(() => {
+    if (caps === null || caps[encoder]) return;
+    const fallback = FORMAT_ENCODERS[format].find((e) => caps[e]);
+    if (fallback) setEncoder(fallback);
+  }, [caps, encoder, format]);
 
   useEffect(() => {
     if (status?.state !== 'done') return;
@@ -166,14 +247,46 @@ export function ExportWorkspace() {
     };
   }, []);
 
+  const chooseFormat = (next: FormatId): void => {
+    setFormat(next);
+    setFileName((name) => withExtension(sanitizeFileName(name, next), next));
+    if (!FORMAT_ENCODERS[next].includes(encoder)) {
+      const candidates = FORMAT_ENCODERS[next];
+      const available = caps === null ? candidates : candidates.filter((e) => caps[e]);
+      setEncoder(available[0] ?? candidates[0]!);
+    }
+  };
+
+  const estimatedBytes = estimateExportBytes({
+    mode: rateMode,
+    crf: activeCrf,
+    videoBitrateKbps: bitrateKbps,
+    width: seqW,
+    height: seqH,
+    fps: effectiveFps,
+    durationSeconds: duration,
+    audioBitrateKbps,
+    encoder,
+  });
+
   const runExport = async (): Promise<void> => {
     if (emptyTimeline || busy) return;
     setError(null);
-    const q = QUALITY_OPTIONS.find((opt) => opt.id === quality) ?? QUALITY_OPTIONS[1]!;
     try {
       const res = await invoke('start_export', {
-        fileName: sanitizeFileName(fileName),
-        crf: q.crf,
+        fileName: withExtension(sanitizeFileName(fileName, format), format),
+        format,
+        encoder,
+        ...(rateMode === 'crf' ? { crf: activeCrf } : { videoBitrateKbps: bitrateKbps }),
+        ...(fpsChoice !== 'match'
+          ? {
+              fps: fpsChoice,
+              ...(wantsHigherFps && interpolate ? { fpsMode: 'interpolate' as const } : {}),
+            }
+          : {}),
+        audioBitrateKbps,
+        audioSampleRate: effectiveSampleRate,
+        audioChannels,
         writeSrt,
         burnCaptions,
         overwrite,
@@ -222,6 +335,7 @@ export function ExportWorkspace() {
 
   const latestResult = isExportResult(status?.result) ? (status.result as ExportResult) : null;
   const jobError = status?.state === 'error' ? (status.error ?? 'export failed') : null;
+  const anyEncoderMissing = caps !== null && allowedEncoders.some((e) => !caps[e]);
 
   return (
     <div className="workspace-grid" style={{ gridTemplateColumns: '1fr' }}>
@@ -264,28 +378,252 @@ export function ExportWorkspace() {
               </p>
             )}
 
-            <div className="export-options">
-              <label>
-                File name
-                <input
-                  type="text"
-                  value={fileName}
-                  disabled={busy}
-                  onChange={(e) => setFileName(e.target.value)}
-                  onBlur={() => setFileName((v) => sanitizeFileName(v))}
-                />
-              </label>
-              <label>
-                Quality
-                <select value={quality} disabled={busy} onChange={(e) => setQuality(e.target.value as QualityId)}>
-                  {QUALITY_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            <div className="export-options-grid">
+              <section className="export-option-group export-option-wide">
+                <h3>File</h3>
+                <div className="export-fields">
+                  <label>
+                    File name
+                    <input
+                      type="text"
+                      value={fileName}
+                      disabled={busy}
+                      onChange={(e) => setFileName(e.target.value)}
+                      onBlur={() => setFileName((v) => withExtension(sanitizeFileName(v, format), format))}
+                    />
+                  </label>
+                  <label>
+                    Format
+                    <select
+                      value={format}
+                      disabled={busy}
+                      onChange={(e) => chooseFormat(e.target.value as FormatId)}
+                    >
+                      {FORMATS.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </section>
+
+              <section className="export-option-group export-option-wide">
+                <h3>Encoder</h3>
+                <div className="export-segmented" role="radiogroup" aria-label="Encoder">
+                  {allowedEncoders.map((id) => {
+                    const unavailable = caps !== null && !caps[id];
+                    return (
+                      <button
+                        key={id}
+                        role="radio"
+                        aria-checked={encoder === id}
+                        className={`export-segment ${encoder === id ? 'active' : ''}`}
+                        disabled={busy || unavailable}
+                        title={unavailable ? 'not available in this ffmpeg build' : undefined}
+                        onClick={() => setEncoder(id)}
+                      >
+                        {ENCODER_LABELS[id]}
+                      </button>
+                    );
+                  })}
+                </div>
+                {format === 'webm' && (
+                  <p className="muted export-hint">WebM requires VP9 — other encoders do not fit this container.</p>
+                )}
+                {anyEncoderMissing && (
+                  <p className="muted export-hint">Grayed encoders are not available in this ffmpeg build.</p>
+                )}
+                {(encoder === 'h264_nvenc' || encoder === 'hevc_nvenc') && (
+                  <p className="muted export-hint">
+                    NVENC needs an NVIDIA GPU with a working driver — the export reports an honest error if
+                    encoding fails.
+                  </p>
+                )}
+              </section>
+
+              <section className="export-option-group">
+                <h3>Rate control</h3>
+                <div className="export-radio-row">
+                  <label className="export-toggle">
+                    <input
+                      type="radio"
+                      name="rate-mode"
+                      checked={rateMode === 'crf'}
+                      disabled={busy}
+                      onChange={() => setRateMode('crf')}
+                    />
+                    Quality (CRF)
+                  </label>
+                  <label className="export-toggle">
+                    <input
+                      type="radio"
+                      name="rate-mode"
+                      checked={rateMode === 'bitrate'}
+                      disabled={busy}
+                      onChange={() => setRateMode('bitrate')}
+                    />
+                    Bitrate
+                  </label>
+                </div>
+                {rateMode === 'crf' ? (
+                  <label>
+                    Quality tier
+                    <select
+                      value={quality}
+                      disabled={busy}
+                      onChange={(e) => setQuality(e.target.value as QualityId)}
+                    >
+                      {QUALITY_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <>
+                    <label>
+                      Video bitrate (kbps)
+                      <input
+                        type="number"
+                        min={100}
+                        step={100}
+                        value={bitrateKbps}
+                        disabled={busy}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          if (Number.isFinite(v) && v > 0) setBitrateKbps(Math.round(v));
+                        }}
+                      />
+                    </label>
+                    <div className="export-quick-row">
+                      {BITRATE_PRESETS_MBPS.map((mbps) => (
+                        <button
+                          key={mbps}
+                          className={`export-chip ${bitrateKbps === mbps * 1000 ? 'active' : ''}`}
+                          disabled={busy}
+                          onClick={() => setBitrateKbps(mbps * 1000)}
+                        >
+                          {mbps} Mbps
+                        </button>
+                      ))}
+                    </div>
+                    <p className="muted export-hint">VBR — the encoder may peak up to 1.5× this rate.</p>
+                  </>
+                )}
+              </section>
+
+              <section className="export-option-group">
+                <h3>Frame rate</h3>
+                <label>
+                  Frame rate
+                  <select
+                    value={fpsChoice === 'match' ? 'match' : String(fpsChoice)}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFpsChoice(v === 'match' ? 'match' : Number(v));
+                    }}
+                  >
+                    <option value="match">Match sequence ({fps} fps)</option>
+                    {FPS_CHOICES.map((f) => (
+                      <option key={f} value={String(f)}>
+                        {f} fps
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {wantsHigherFps && (
+                  <>
+                    <label className="export-toggle">
+                      <input
+                        type="checkbox"
+                        checked={interpolate}
+                        disabled={busy}
+                        onChange={(e) => setInterpolate(e.target.checked)}
+                      />
+                      Time interpolation
+                    </label>
+                    <p className="muted export-hint">
+                      {interpolate
+                        ? 'Optical-flow interpolation synthesizes in-between frames — MUCH slower to export.'
+                        : 'Off: frames are duplicated to reach the target rate (fast).'}
+                    </p>
+                  </>
+                )}
+              </section>
+
+              <section className="export-option-group">
+                <h3>Dynamic range</h3>
+                <div className="export-segmented" role="radiogroup" aria-label="Dynamic range">
+                  <button role="radio" aria-checked="true" className="export-segment active" disabled={busy}>
+                    SDR
+                  </button>
+                  <button role="radio" aria-checked="false" className="export-segment" disabled>
+                    HDR
+                  </button>
+                </div>
+                <p className="muted export-hint">
+                  HDR delivery needs an HDR grading pipeline — planned with the GPU compositor. Exports are SDR.
+                </p>
+              </section>
+
+              <section className="export-option-group">
+                <h3>Audio</h3>
+                <div className="export-fields">
+                  <label>
+                    Audio bitrate
+                    <select
+                      value={String(audioBitrateKbps)}
+                      disabled={busy}
+                      onChange={(e) => setAudioBitrateKbps(Number(e.target.value))}
+                    >
+                      {AUDIO_BITRATES.map((kbps) => (
+                        <option key={kbps} value={String(kbps)}>
+                          {kbps} kbps
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Sample rate
+                    {format === 'webm' ? (
+                      <select value="48000" disabled>
+                        <option value="48000">48000 Hz</option>
+                      </select>
+                    ) : (
+                      <select
+                        value={String(audioSampleRate)}
+                        disabled={busy}
+                        onChange={(e) => setAudioSampleRate(Number(e.target.value))}
+                      >
+                        <option value="48000">48000 Hz</option>
+                        <option value="44100">44100 Hz</option>
+                      </select>
+                    )}
+                  </label>
+                  <label>
+                    Channels
+                    <select
+                      value={String(audioChannels)}
+                      disabled={busy}
+                      onChange={(e) => setAudioChannels(Number(e.target.value) === 1 ? 1 : 2)}
+                    >
+                      <option value="2">Stereo</option>
+                      <option value="1">Mono</option>
+                    </select>
+                  </label>
+                </div>
+                <p className="muted export-hint">
+                  {format === 'webm'
+                    ? 'WebM uses Opus audio — Opus requires 48 kHz.'
+                    : 'AAC audio; 192 kbps is the engine default.'}
+                </p>
+              </section>
             </div>
+
             <div className="export-toggles">
               <label className="export-toggle">
                 <input
@@ -320,10 +658,17 @@ export function ExportWorkspace() {
               {formatTimecode(duration, fps)} · {captionTrackCount} caption track{captionTrackCount === 1 ? '' : 's'}
             </p>
 
-            <button className="primary export-run" disabled={emptyTimeline || busy} onClick={() => void runExport()}>
-              <Play size={14} />
-              Export
-            </button>
+            <div className="export-run-row">
+              <button className="primary export-run" disabled={emptyTimeline || busy} onClick={() => void runExport()}>
+                <Play size={14} />
+                Export
+              </button>
+              {!emptyTimeline && (
+                <span className="export-estimate" data-testid="export-estimate">
+                  ≈ {formatBytes(estimatedBytes)} <span className="muted">estimated</span>
+                </span>
+              )}
+            </div>
 
             {status && busy && (
               <div className="aitools-progress export-progress">

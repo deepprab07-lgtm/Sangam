@@ -5,7 +5,7 @@
  * module-level caching. No engine, no network.
  */
 
-import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineSummary } from '@sangam/engine';
 import { ProjectProvider } from '../src/ui/store.tsx';
@@ -19,7 +19,14 @@ const harness = vi.hoisted(() => {
     startExportError: string | null;
     jobResponses: Array<Record<string, unknown>>;
     waveformError: string | null;
-  } = { summary: null, startExportError: null, jobResponses: [], waveformError: null };
+    encoderCaps: { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean };
+  } = {
+    summary: null,
+    startExportError: null,
+    jobResponses: [],
+    waveformError: null,
+    encoderCaps: { x264: true, h264_nvenc: true, hevc_nvenc: true, vp9: true },
+  };
   return { sent, state };
 });
 
@@ -41,6 +48,8 @@ vi.mock('../src/ui/api.ts', () => {
         return harness.state.summary;
       case 'poll_state':
         return { seq: 0, visionSeq: 0, project: 'test' };
+      case 'get_export_capabilities':
+        return { encoders: { ...harness.state.encoderCaps } };
       case 'start_export':
         if (harness.state.startExportError !== null) {
           throw new ApiError('engine_error', harness.state.startExportError);
@@ -107,6 +116,7 @@ beforeEach(() => {
   harness.state.startExportError = null;
   harness.state.jobResponses = [];
   harness.state.waveformError = null;
+  harness.state.encoderCaps = { x264: true, h264_nvenc: true, hevc_nvenc: true, vp9: true };
 });
 
 afterEach(() => {
@@ -159,11 +169,11 @@ describe('ExportWorkspace', () => {
   it('sends start_export with the chosen quality crf and toggles', async () => {
     await renderWorkspace();
 
-    const qualitySelect = screen.getByLabelText(/quality/i);
+    const qualitySelect = screen.getByLabelText('Quality tier');
     fireEvent.change(qualitySelect, { target: { value: 'high' } });
     fireEvent.click(screen.getByText('Burn captions'));
 
-    const button = screen.getByRole('button', { name: /export/i });
+    const button = screen.getByRole('button', { name: /^export$/i });
     fireEvent.click(button);
 
     await vi.waitFor(() => {
@@ -172,11 +182,142 @@ describe('ExportWorkspace', () => {
     const call = harness.sent.find((e) => e.cmd === 'start_export');
     expect(call?.args).toMatchObject({
       fileName: 'export.mp4',
+      format: 'mp4',
+      encoder: 'x264',
       crf: 18,
+      audioBitrateKbps: 192,
+      audioSampleRate: 48000,
+      audioChannels: 2,
       writeSrt: true,
       burnCaptions: false,
       overwrite: false,
     });
+    // Quality mode never sends a bitrate; matching sequence fps sends no fps override.
+    expect(call?.args).not.toHaveProperty('videoBitrateKbps');
+    expect(call?.args).not.toHaveProperty('fps');
+    expect(call?.args).not.toHaveProperty('fpsMode');
+  });
+
+  it('renders the options grid: format, encoders, rate control, frame rate, dynamic range, audio', async () => {
+    await renderWorkspace();
+
+    expect(screen.getByLabelText('Format')).toBeTruthy();
+    const encoderGroup = within(screen.getByRole('radiogroup', { name: 'Encoder' }));
+    for (const label of ['H.264 (CPU x264)', 'H.264 (GPU NVENC)', 'HEVC (GPU NVENC)']) {
+      expect(encoderGroup.getByRole('radio', { name: label })).toBeTruthy();
+    }
+    expect(screen.getByLabelText('Quality (CRF)')).toBeTruthy();
+    expect(screen.getByLabelText('Bitrate')).toBeTruthy();
+    expect(screen.getByLabelText('Frame rate')).toBeTruthy();
+    expect(screen.getByText(/Match sequence \(30 fps\)/)).toBeTruthy();
+    const rangeGroup = within(screen.getByRole('radiogroup', { name: 'Dynamic range' }));
+    expect(rangeGroup.getByRole('radio', { name: 'SDR' }).getAttribute('aria-checked')).toBe('true');
+    const hdr = rangeGroup.getByRole('radio', { name: 'HDR' });
+    expect(hdr.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText(/HDR delivery needs an HDR grading pipeline/)).toBeTruthy();
+    expect(screen.getByLabelText('Audio bitrate')).toBeTruthy();
+    expect(screen.getByLabelText('Sample rate')).toBeTruthy();
+    expect(screen.getByLabelText('Channels')).toBeTruthy();
+    expect(screen.getByTestId('export-estimate').textContent).toMatch(/≈ .+estimated/);
+  });
+
+  it('marks encoders missing from the ffmpeg build as disabled', async () => {
+    harness.state.encoderCaps = { x264: true, h264_nvenc: false, hevc_nvenc: false, vp9: true };
+    await renderWorkspace();
+    const encoderGroup = within(screen.getByRole('radiogroup', { name: 'Encoder' }));
+    await vi.waitFor(() => {
+      expect(
+        encoderGroup.getByRole('radio', { name: 'H.264 (GPU NVENC)' }).hasAttribute('disabled'),
+      ).toBe(true);
+    });
+    expect(encoderGroup.getByRole('radio', { name: 'HEVC (GPU NVENC)' }).hasAttribute('disabled')).toBe(true);
+    expect(encoderGroup.getByRole('radio', { name: 'H.264 (CPU x264)' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByText(/not available in this ffmpeg build/)).toBeTruthy();
+  });
+
+  it('selecting WebM restricts the encoder to VP9 and fixes the file extension', async () => {
+    await renderWorkspace();
+
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'webm' } });
+
+    expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('export.webm');
+    const encoderGroup = within(screen.getByRole('radiogroup', { name: 'Encoder' }));
+    const radios = encoderGroup.getAllByRole('radio');
+    expect(radios.length).toBe(1);
+    expect(radios[0]!.textContent).toBe('VP9 (CPU)');
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(/WebM requires VP9/)).toBeTruthy();
+    expect(screen.getByText(/Opus requires 48 kHz/)).toBeTruthy();
+
+    // Back to MKV: all four encoders allowed, extension follows again.
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'mkv' } });
+    expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('export.mkv');
+    expect(within(screen.getByRole('radiogroup', { name: 'Encoder' })).getAllByRole('radio').length).toBe(4);
+  });
+
+  it('passes every chosen option to start_export (bitrate mode, fps 60 interpolate, audio)', async () => {
+    await renderWorkspace();
+
+    fireEvent.click(screen.getByLabelText('Bitrate'));
+    fireEvent.click(screen.getByRole('button', { name: '20 Mbps' }));
+    fireEvent.change(screen.getByLabelText('Frame rate'), { target: { value: '60' } });
+    fireEvent.click(screen.getByLabelText('Time interpolation'));
+    fireEvent.change(screen.getByLabelText('Audio bitrate'), { target: { value: '256' } });
+    fireEvent.change(screen.getByLabelText('Channels'), { target: { value: '1' } });
+    fireEvent.click(
+      within(screen.getByRole('radiogroup', { name: 'Encoder' })).getByRole('radio', {
+        name: 'HEVC (GPU NVENC)',
+      }),
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^export$/i }));
+    await vi.waitFor(() => {
+      expect(harness.sent.some((e) => e.cmd === 'start_export')).toBe(true);
+    });
+    const call = harness.sent.find((e) => e.cmd === 'start_export');
+    expect(call?.args).toMatchObject({
+      fileName: 'export.mp4',
+      format: 'mp4',
+      encoder: 'hevc_nvenc',
+      videoBitrateKbps: 20000,
+      fps: 60,
+      fpsMode: 'interpolate',
+      audioBitrateKbps: 256,
+      audioSampleRate: 48000,
+      audioChannels: 1,
+    });
+    expect(call?.args).not.toHaveProperty('crf');
+  });
+
+  it('does not send fpsMode when the chosen fps is not above the sequence fps', async () => {
+    await renderWorkspace();
+    fireEvent.change(screen.getByLabelText('Frame rate'), { target: { value: '24' } });
+    expect(screen.queryByLabelText('Time interpolation')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^export$/i }));
+    await vi.waitFor(() => {
+      expect(harness.sent.some((e) => e.cmd === 'start_export')).toBe(true);
+    });
+    const call = harness.sent.find((e) => e.cmd === 'start_export');
+    expect(call?.args).toMatchObject({ fps: 24 });
+    expect(call?.args).not.toHaveProperty('fpsMode');
+  });
+
+  it('updates the estimated size when switching from quality to bitrate mode', async () => {
+    await renderWorkspace();
+
+    const before = screen.getByTestId('export-estimate').textContent ?? '';
+    expect(before).toMatch(/^≈ /);
+
+    fireEvent.click(screen.getByLabelText('Bitrate'));
+    // Default 10000 kbps + 192 kbps audio over 12 s ≈ 15.3 MB.
+    const after = screen.getByTestId('export-estimate').textContent ?? '';
+    expect(after).not.toBe(before);
+    expect(after).toContain('15 MB');
+
+    fireEvent.click(screen.getByRole('button', { name: '40 Mbps' }));
+    const highRate = screen.getByTestId('export-estimate').textContent ?? '';
+    expect(highRate).toContain('60 MB');
   });
 
   it('shows the output path once the export job progresses to done', async () => {
