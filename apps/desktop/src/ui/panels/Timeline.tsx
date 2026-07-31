@@ -418,6 +418,7 @@ export function Timeline() {
       left={clip.startSeconds * zoom}
       width={Math.max(6, clip.durationSeconds * zoom)}
       selected={clip.id === selectedClipId}
+      {...(mediaById.get(clip.media)?.hasAudio === true ? { waveformMediaId: clip.media } : {})}
       onClick={(e) => onChipClick(e, clip, track.id)}
       onPointerDown={(e) => beginClipDrag(e, clip, track.id, 'move')}
       onTrimStart={(e, edge) => beginClipDrag(e, clip, track.id, edge === 'in' ? 'trim-in' : 'trim-out')}

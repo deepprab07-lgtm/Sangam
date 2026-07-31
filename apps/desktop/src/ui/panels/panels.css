@@ -414,6 +414,21 @@
   bottom: 3px;
 }
 
+/* Decorative waveform strip: bottom 40% of the chip, low opacity, never
+   affects chip geometry or intercepts drag/trim pointer events. */
+.tl-clip-waveform {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 40%;
+  width: 100%;
+  object-fit: fill;
+  opacity: 0.5;
+  pointer-events: none;
+  user-select: none;
+}
+
 .tl-clip-name {
   font-size: 11px;
   white-space: nowrap;

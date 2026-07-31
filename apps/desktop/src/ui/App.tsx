@@ -6,6 +6,8 @@ import { Timeline } from './panels/Timeline.tsx';
 import { ClaudePanel } from './panels/ClaudePanel.tsx';
 import { CaptionsWorkspace } from './panels/CaptionsWorkspace.tsx';
 import { AiToolsWorkspace } from './panels/AiToolsWorkspace.tsx';
+import { ExportWorkspace } from './panels/ExportWorkspace.tsx';
+import { ColorWorkspace } from './panels/ColorWorkspace.tsx';
 
 /**
  * Seven workspaces per Doc 04 §3 — Phase 1 v0 ships Edit, Captions and AI
@@ -79,6 +81,10 @@ export function App() {
           <CaptionsWorkspace />
         ) : workspace === 'AI Tools' ? (
           <AiToolsWorkspace />
+        ) : workspace === 'Export' ? (
+          <ExportWorkspace />
+        ) : workspace === 'Color' ? (
+          <ColorWorkspace />
         ) : (
           <PlaceholderWorkspace name={workspace} />
         )}
