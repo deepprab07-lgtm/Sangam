@@ -23,6 +23,10 @@ realesrgan = ["realesrgan"]
 # BiRefNet (MIT) session — RVM (GPL) and Ultralytics (AGPL) are banned by
 # the Doc 02 section 7 license screen. GPU-first per the RTX 4060 baseline.
 background = ["rembg[gpu]>=2.0.57"]
+# Local voiceover (SANGAM_TTS_BACKEND=kokoro): Kokoro is Apache-2.0 and small
+# enough for the RTX 4060 baseline — and for CPU at roughly real time. Bark
+# and XTTS are excluded by the Doc 02 section 7 licence screen.
+tts = ["kokoro>=0.9.0", "soundfile>=0.12"]
 dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
