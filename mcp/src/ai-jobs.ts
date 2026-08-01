@@ -27,7 +27,7 @@ import { promisify } from 'node:util';
 import { fromSeconds } from '@sangam/formats';
 import type { Job } from './jobs.js';
 import type { ProjectSession } from './project-session.js';
-import { AI_WORKER_SRC, PYTHON, runTranscribe } from './transcribe.js';
+import { aiWorkerSrc, pythonBin, runTranscribe } from './transcribe.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -294,8 +294,8 @@ export function buildAiJobArgv(kind: AiJobKind, opts: BuildArgvOptions): string[
 
 async function aiWorkerModulePresent(): Promise<boolean> {
   try {
-    await execFileAsync(PYTHON, ['-c', 'import sangam_ai'], {
-      env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+    await execFileAsync(pythonBin(), ['-c', 'import sangam_ai'], {
+      env: { ...process.env, PYTHONPATH: aiWorkerSrc() },
       maxBuffer: 1024 * 1024,
     });
     return true;
@@ -319,14 +319,14 @@ export async function runAiJobProcess(
   if (!(await aiWorkerModulePresent())) {
     throw new AiJobError(
       'ai_worker.unavailable',
-      `the Python ai-worker is not installed or importable (PYTHONPATH=${AI_WORKER_SRC}) — ` +
+      `the Python ai-worker is not installed or importable (PYTHONPATH=${aiWorkerSrc()}) — ` +
         `install it so "python -m ${moduleName}" runs`,
     );
   }
   const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number }>(
     (resolveRun, rejectRun) => {
-      const child = spawn(PYTHON, ['-m', moduleName, ...argv], {
-        env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+      const child = spawn(pythonBin(), ['-m', moduleName, ...argv], {
+        env: { ...process.env, PYTHONPATH: aiWorkerSrc() },
       });
       let out = '';
       let errBuf = '';
@@ -446,11 +446,11 @@ export async function runAiDoctor(): Promise<AiDoctorReport> {
   if (!(await aiWorkerModulePresent())) {
     throw new AiJobError(
       'ai_worker.unavailable',
-      `the Python ai-worker is not importable (PYTHONPATH=${AI_WORKER_SRC}, python=${PYTHON})`,
+      `the Python ai-worker is not importable (PYTHONPATH=${aiWorkerSrc()}, python=${pythonBin()})`,
     );
   }
-  const { stdout } = await execFileAsync(PYTHON, ['-m', 'sangam_ai.doctor', '--json'], {
-    env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+  const { stdout } = await execFileAsync(pythonBin(), ['-m', 'sangam_ai.doctor', '--json'], {
+    env: { ...process.env, PYTHONPATH: aiWorkerSrc() },
     maxBuffer: 4 * 1024 * 1024,
   });
   return parseJsonFromStdout(stdout, 'sangam_ai.doctor') as unknown as AiDoctorReport;

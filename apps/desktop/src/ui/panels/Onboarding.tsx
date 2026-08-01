@@ -52,7 +52,12 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         });
         found.push({
           label: 'AI worker',
-          detail: tNow(health.aiWorker ? 'setup.cap.worker.ok' : 'setup.cap.worker.missing'),
+          // The PATH is in the failure line on purpose: "not installed" alone
+          // sent someone hunting a pip command when the real answer was that
+          // the app was looking inside its own asar.
+          detail: health.aiWorker
+            ? tNow('setup.cap.worker.ok')
+            : tNow('setup.cap.worker.missing', { path: health.aiWorkerPath }),
           ok: health.aiWorker,
         });
       } catch {

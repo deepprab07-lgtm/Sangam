@@ -57,7 +57,16 @@ const WORKSPACE_KEY: Record<Workspace, StringKey> = {
  * window that is about to reopen the last project does not flash a "no
  * project" dialog on the way.
  */
-function ProjectGate({ setupOpen }: { setupOpen: boolean }) {
+function ProjectGate({
+  setupOpen,
+  switching,
+  onCloseSwitching,
+}: {
+  setupOpen: boolean;
+  /** Settings → "Open another project…" asked for the panel over a live project. */
+  switching: boolean;
+  onCloseSwitching: () => void;
+}) {
   const { summary, hostDown, refresh } = useProject();
   const { shell } = useShellInfo();
   const startup = useStartup(refresh);
@@ -75,7 +84,13 @@ function ProjectGate({ setupOpen }: { setupOpen: boolean }) {
       </div>
     );
   }
-  if (summary !== null) return null;
+  if (summary !== null) {
+    // Same panel, asked for on purpose over a working editor: it gets a way
+    // out, and skips the "what a project is" preamble.
+    return switching ? (
+      <FirstRun shell={shell} onOpened={refresh} onClose={onCloseSwitching} />
+    ) : null;
+  }
   // The Doc 04 §6 setup dialog is the welcome and comes first; opening a
   // project is the next thing you do, not a competing modal.
   if (setupOpen || !startup.settled) return null;
@@ -95,6 +110,7 @@ export function App() {
   const [setupOpen, setSetupOpen] = useState(() => !hasOnboarded());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [keymapOpen, setKeymapOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const shortcutsEnabled = useShortcutsEnabled();
   const t = useT();
 
@@ -111,7 +127,11 @@ export function App() {
       <div className="app">
         {setupOpen && <Onboarding onClose={() => setSetupOpen(false)} />}
         {keymapOpen && <KeymapCard enabled={shortcutsEnabled} onClose={() => setKeymapOpen(false)} />}
-        <ProjectGate setupOpen={setupOpen} />
+        <ProjectGate
+          setupOpen={setupOpen}
+          switching={projectsOpen}
+          onCloseSwitching={() => setProjectsOpen(false)}
+        />
         <div className="topbar">
           <div className="brand">
             <span className="brand-mark" />
@@ -142,6 +162,7 @@ export function App() {
                 onClose={() => setSettingsOpen(false)}
                 onShowSetup={() => setSetupOpen(true)}
                 onShowKeymap={() => setKeymapOpen(true)}
+                onShowProjects={() => setProjectsOpen(true)}
               />
             )}
           </div>

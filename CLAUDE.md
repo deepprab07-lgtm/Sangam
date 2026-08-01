@@ -302,6 +302,7 @@ What remains, and what each waits on:
 | | waits on |
 |---|---|
 | Signing, Windows and macOS artifacts | a certificate, an Apple account, their own runners |
+| A Python runtime on the user's machine | shipping source, not a frozen binary — `check_health.aiWorkerPath` says where it looked |
 | A real LGPL ffmpeg bundle | producing and verifying the build per platform |
 | Licence enforcement, cloud metering | the indie-vs-venture decision (Doc 05 §7) |
 | The bundled sample project, the Hinglish WER benchmark, Phase 0's kill check | **real creator footage** |
@@ -327,7 +328,17 @@ Hard-won, and not obvious from the code:
   found came from running the thing and looking: a packaged app that rendered
   a blank window, Devanagari drawn as tofu, Cmd-click that never multi-selected,
   a "vertical Short" that came back 16:9, live mode rejecting the URL its own
-  manifest told you to paste.
+  manifest told you to paste, an installed app hunting the Python worker
+  inside its own asar.
+- **A path computed at MODULE LOAD from `import.meta.url` is a packaging bug
+  waiting to happen.** It is right in a checkout and inside the asar once
+  packed. ffmpeg, the fonts and the ai-worker each shipped this bug; the
+  pattern that fixes it is a resolver read at CALL time plus a boot-time
+  `apply*Runtime()` that existence-checks `$resourcesPath` and publishes an
+  env var (`engine/src/render/bin.ts`, `src/host/{fonts,ai-worker}-runtime.ts`).
+- **`process.resourcesPath` is set in a DEV Electron run too**, pointing into
+  `node_modules/electron/dist/resources`. Trusting it without checking that the
+  thing is really there fixes the installed app by breaking every developer's.
 - **jsdom lies about pointers and files.** `fireEvent.click` sends no
   pointerdown, and jsdom 25's `File` has no `.text()`. Drag, modifier-click and
   file-picker tests must dispatch real events or polyfill.
@@ -354,7 +365,11 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 - `renderPreview` renders the whole sequence per chunk (O(seq)); the Rust
   frame service is the fix.
 - The app has only ever run headless, under xvfb with no GPU. Menus, native
-  dialogs, window chrome and HiDPI are unexercised.
+  dialogs, window chrome and HiDPI are unexercised — including the
+  second-instance dialog, whose text is unit-tested but has never been shown.
+- The ai-worker ships as Python SOURCE in `resources/ai-worker/src`, so an
+  installed copy carries readable `.py` files. Freezing it would cost a second
+  interpreter per platform and break the `pip install` upgrade path.
 
 ## Where the detail lives
 

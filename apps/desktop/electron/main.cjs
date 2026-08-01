@@ -63,6 +63,7 @@ if (!electron || typeof electron !== 'object' || !electron.app) {
 const { app, BrowserWindow, dialog, ipcMain } = electron;
 
 const { pickHostFlavour, hostModuleUrl } = require('./host-flavour.cjs');
+const { secondInstanceNotice } = require('./single-instance.cjs');
 
 const HOST_DIRS = {
   builtDir: path.join(__dirname, '..', 'dist', 'host'),
@@ -86,6 +87,13 @@ async function registerTsLoader() {
   }
 }
 
+/**
+ * The window, hoisted so the `second-instance` handler can reach it. It is
+ * registered before the window exists — a second launch during a slow startup
+ * is exactly when this is most likely — so every use of it is guarded.
+ */
+let mainWindow = null;
+
 async function main() {
   // The smoke check drives FIRST-RUN behaviour, and first run is a
   // localStorage fact (has the setup dialog been seen, which projects are in
@@ -95,9 +103,82 @@ async function main() {
   // real preferences. Fixed path rather than a unique one: the smoke clears
   // its own storage on entry, and a timestamped profile per run would leave a
   // pile of directories behind.
-  if (process.env.SANGAM_SMOKE) {
-    app.setPath('userData', path.join(require('node:os').tmpdir(), 'sangam-smoke-profile'));
+  //
+  // SANGAM_USER_DATA overrides it outright, which is how a check can run
+  // against its own profile without pretending to be the smoke. The
+  // single-instance lock below is keyed on this directory, so it is also the
+  // switch that lets two isolated shells coexist.
+  const userData =
+    process.env.SANGAM_USER_DATA ||
+    (process.env.SANGAM_SMOKE
+      ? path.join(require('node:os').tmpdir(), 'sangam-smoke-profile')
+      : null);
+  if (userData) app.setPath('userData', userData);
+
+  // ONE Sangam per profile (electron/single-instance.cjs explains why this is
+  // a correctness matter and not a nicety: a second launch starts a second
+  // ENGINE over the same project files and races it for 127.0.0.1:5175).
+  //
+  // Before whenReady deliberately — the loser must quit before it loads a
+  // host, opens a project or binds a port.
+  //
+  // SANGAM_ALLOW_MULTIPLE=1 opts out, for the one case that is legitimate:
+  // running a dev build beside an installed one. It is an environment
+  // variable rather than a setting because no command in the API can write
+  // the environment, so nothing running inside the app can grant itself a
+  // second engine.
+  const requestedDir = process.env.SANGAM_PROJECT_DIR || null;
+  const gotLock =
+    process.env.SANGAM_ALLOW_MULTIPLE === '1' ||
+    app.requestSingleInstanceLock({ projectDir: requestedDir });
+
+  // A probe launch reports the verdict and exits without opening anything.
+  // scripts/smoke-single-instance.mjs uses it to prove the lock against a
+  // REAL running shell, which is the only place the mechanism exists.
+  if (process.env.SANGAM_SECOND_INSTANCE_PROBE === '1') {
+    if (gotLock) {
+      console.error('sangam-second-instance: FAIL — got the lock; no other Sangam was holding it');
+      app.exit(1);
+    } else {
+      console.error('sangam-second-instance: PASS — refused, another Sangam holds the lock');
+      app.exit(0);
+    }
+    return;
   }
+
+  if (!gotLock) {
+    console.error('sangam: another Sangam is already running — bringing it forward and exiting');
+    app.quit();
+    return;
+  }
+
+  // `state` is created here rather than further down so the handler below can
+  // close over it: a second launch can arrive while this function is still
+  // loading the host, and a temporal-dead-zone throw inside an event handler
+  // is a silent failure.
+  const state = { session: null };
+
+  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    const notice = secondInstanceNotice({
+      requested:
+        additionalData && typeof additionalData === 'object' ? additionalData.projectDir : null,
+      open: state.session ? state.session.directory : null,
+    });
+    if (notice === null) return;
+    console.error(`sangam: ${notice.message} ${notice.detail.replace(/\n+/g, ' ')}`);
+    // Not awaited: the running window must not stall behind a dialog, and
+    // there is nothing to do with the answer.
+    const box = { type: 'info', buttons: ['OK'], noLink: true, ...notice };
+    void (mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showMessageBox(mainWindow, box)
+      : dialog.showMessageBox(box)
+    ).catch(() => {});
+  });
 
   await app.whenReady();
 
@@ -129,7 +210,13 @@ async function main() {
   const fonts = await applyFontRuntime();
   console.error(`sangam: ${fonts.summary}`);
 
-  const state = { session: null };
+  // The Python worker is a child process reading .py files off disk, so it
+  // ships in extraResources like the fonts. Resolved here because
+  // `process.resourcesPath` only means anything inside Electron.
+  const { applyAiWorkerRuntime } = await load('ai-worker-runtime');
+  const aiWorker = await applyAiWorkerRuntime();
+  console.error(`sangam: ${aiWorker.summary}`);
+
   const handlers = createHandlers(state);
 
   // SANGAM_PROJECT_DIR: open it, or CREATE it when the folder holds no project
@@ -142,7 +229,7 @@ async function main() {
   // and the same promise. Defaults match the dev host's (1080x1920 @ 30, the
   // vertical Short the wedge starts from) and the folder name becomes the
   // project name.
-  const projectDir = process.env.SANGAM_PROJECT_DIR;
+  const projectDir = requestedDir;
   let projectError = null;
   if (projectDir) {
     const opened = await dispatchCommand(handlers, 'open_project', { directory: projectDir });
@@ -313,6 +400,8 @@ async function main() {
     },
   });
   win.once('ready-to-show', () => win.show());
+  // The 'second-instance' handler above raises THIS window.
+  mainWindow = win;
 
   const devUrl = process.env.SANGAM_DEV_URL;
   if (devUrl) {

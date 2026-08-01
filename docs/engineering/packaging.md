@@ -190,6 +190,95 @@ Verified in the packaged app, which printed
 tests in `apps/desktop/test/fonts-runtime.test.ts` cover the order, the
 idempotence and the missing case.
 
+## 2c. The Python ai-worker ships, and now resolves — DONE
+
+Found on a real Windows install, in the app's own words:
+
+```
+the Python ai-worker is not installed
+(no E:\001\Sangam\resources\app.asar\node_modules\@sangam\ai-worker\src)
+```
+
+**Two bugs in one line.** The path was computed at MODULE LOAD by walking up
+from `import.meta.url` (`mcp/src/transcribe.ts`, and a second copy in
+`apps/desktop/src/host/handlers.ts`) — correct in a checkout, and inside the
+asar once packed. And the worker was **not being shipped at all**, so even a
+correct path would have found nothing. Transcription is the wedge; it was
+unreachable on every installed copy, whether or not the user had run `pip`.
+
+Fixed the same way as the fonts, one layer at a time:
+
+- `aiWorkerSrc()` / `pythonBin()` replace the two module-scope constants and
+  are read at CALL time — the `engine/src/render/bin.ts` lesson. A constant
+  also froze the answer before the shell had a chance to publish anything.
+- `apps/desktop/src/host/ai-worker-runtime.ts` resolves once at boot:
+  `SANGAM_AI_WORKER` if set → `$resourcesPath/ai-worker/src` → the repo. The
+  **existence check is the point**: `process.resourcesPath` is also set under
+  a dev Electron run, where it points into `node_modules/electron/dist/
+  resources` and holds no worker, so guessing from it would have fixed the
+  installed app by breaking every developer's. It probes for
+  `sangam_ai/__init__.py`, not the directory, so a partial copy fails at boot
+  (one printed line) instead of at the first transcription (a job error).
+- `electron-builder.yml` ships `ai-worker/src` in `extraResources`, outside
+  the asar because Python reads `.py` files off the filesystem.
+- `mcp/scripts/build-mcpb.mjs` packs the same tree into the `.mcpb`, and
+  `mcp/bin/sangam-mcp.js` publishes `SANGAM_AI_WORKER` when it finds it —
+  otherwise a STANDALONE Claude Desktop install has no transcription either.
+
+**Source, not a frozen binary.** PyInstaller would mean a second ~100 MB
+interpreter per platform to run modules that are stdlib-only until a model
+backend is installed, and would break `pip install "sangam-ai-worker[asr]"` —
+the documented upgrade from mock to real. The trade is that these `.py` files
+are readable in an installed copy.
+
+**Absent stays a supported state.** Every AI command already returns a
+structured "not installed" error, and the launcher checks before pointing
+PYTHONPATH anywhere. What changed is that `check_health` now returns
+`aiWorkerPath` beside the boolean, and the setup screen names it: "could not
+run the Python worker at &lt;path&gt; — install Python 3 and reopen Sangam". The
+old line read "run: python -m pip install -e ai-worker", which names a repo
+an installed copy does not have. **A boolean cannot be diagnosed** — the only
+reason anyone saw the asar path at all was an MCP error message.
+
+Verified: `smoke:packaged` prints `ai-worker from resources
+(…/release/linux-unpacked/resources/ai-worker/src)`, the packed `.mcpb`
+extracts and `import sangam_ai.transcribe` succeeds from the extracted tree,
+and four cases in `apps/desktop/test/packaging.test.ts` cover the order, the
+empty-directory refusal and the repo fallback.
+
+## 3d. One Sangam per profile — DONE
+
+Also found on the real install: Settings reported `mcp.port_in_use` and the
+MCP server ended up on 5176, which is not the port the `.mcpb` manifest tells
+Claude Desktop to use. The cause was a second launch — and a second launch was
+not a second window, it was a second ENGINE, with its own `ProjectSession` over
+the same files on disk, racing the first for 127.0.0.1:5175. The port clash was
+the visible half; two engines writing one `project.sangam` is the other one.
+
+`app.requestSingleInstanceLock()` in `electron/main.cjs`, before `whenReady` so
+the loser quits before it loads a host, opens a project or binds a port. The
+lock is keyed on the userData directory, which is why `SANGAM_USER_DATA` exists
+— it is what lets an isolated check have its own. `SANGAM_ALLOW_MULTIPLE=1`
+opts out for the one legitimate case, a dev build beside an installed one; an
+environment variable rather than a setting because no command in the API can
+write the environment.
+
+What the running instance does is a pure function
+(`electron/single-instance.cjs`): raise the window always, and say something
+only when the second launch named a DIFFERENT project than the one open.
+Silent for a double-clicked shortcut; explicit — both paths, and "nothing was
+changed" — when the launch wanted something else. It deliberately does not
+switch projects: that would be a mutation nobody asked for, on top of whatever
+is being edited.
+
+**Proven between two real processes**, which is the only place the mechanism
+exists: `pnpm -C apps/desktop smoke:single-instance` starts a shell, launches a
+second one with `SANGAM_SECOND_INSTANCE_PROBE=1`, and checks that the probe was
+refused and exited 0, that the FIRST shell logged the notice naming both
+projects, and that the first shell is **still running** (getting that wrong
+means the winner quits itself). Run with `SANGAM_ALLOW_MULTIPLE=1` it fails, so
+the check is not vacuous.
+
 ## 3. Model storage: where, what, how big, and delete — DONE (no UI)
 
 **What exists.** `apps/desktop/src/host/models.ts`, plus `list_models` and
@@ -399,7 +488,8 @@ not exist yet, because there is nothing to sign or publish.
 - **The app has only run headless**, under `xvfb` with the GPU process
   failing to start. Menus, native dialogs, window chrome, HiDPI and
   hardware-accelerated video decode are all unexercised. First run on a real
-  desktop is still the check for those.
+  desktop is still the check for those — including the second-instance
+  DIALOG, whose text is unit-tested but which has never been on a screen.
 - **No real LGPL ffmpeg has been resolved.** The bundle path was proven with a
   stand-in: two shell scripts reporting a chosen `configuration:` line and
   delegating to the system binary. That exercises resolution, classification,

@@ -21,6 +21,7 @@
     "smoke:host": "node scripts/smoke-built-host.mjs",
     "smoke:electron": "node scripts/smoke-electron.mjs",
     "smoke:packaged": "node scripts/smoke-electron.mjs --packaged",
+    "smoke:single-instance": "node scripts/smoke-single-instance.mjs",
     "check:ffmpeg": "node scripts/check-ffmpeg-bundle.mjs",
     "check:models": "node scripts/models-cli.mjs list",
     "electron": "electron electron/main.cjs",

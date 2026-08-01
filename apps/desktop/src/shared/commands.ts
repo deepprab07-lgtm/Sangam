@@ -796,7 +796,19 @@ export interface CommandMap {
   };
   check_health: {
     args: Record<string, never>;
-    result: { ffmpeg: string; node: string; project: string | null; aiWorker: boolean };
+    result: {
+      ffmpeg: string;
+      node: string;
+      project: string | null;
+      aiWorker: boolean;
+      /**
+       * WHERE the worker was looked for. Additive, and the reason it exists:
+       * an installed app reported "the Python ai-worker is not installed" and
+       * the only way to see that it had been searching for inside its own
+       * asar was an MCP error message. A boolean cannot be diagnosed.
+       */
+      aiWorkerPath: string;
+    };
   };
   /**
    * Cheap liveness poll for the UI: `seq` bumps on every document mutation

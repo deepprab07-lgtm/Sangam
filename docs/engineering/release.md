@@ -93,7 +93,14 @@ pnpm -C apps/desktop smoke:packaged       # start the PACKED app and check it
 `window.sangam.invoke` through the real preload bridge, and checks separately
 that the UI *mounted* and that the window *painted* — the two failure modes
 that look identical from the outside. The first time it ran it caught a
-packaged app that started perfectly and rendered a blank window.
+packaged app that started perfectly and rendered a blank window. It also
+reports which ffmpeg, fonts and Python worker the packed app resolved; those
+three lines are the ones to read, because each has been wrong once.
+
+`smoke:single-instance` is the only check that spans two processes. It starts a
+shell and then launches a second one, and proves the second is refused, the
+first is raised, and the first survives. It exists because a second launch used
+to start a second ENGINE over the same project files — see packaging.md §3d.
 
 **Cross-platform builds go through `.github/workflows/release.yml`** — Actions
 → "Release builds" → Run workflow, or push a `v*` tag. Each platform builds on
@@ -217,6 +224,7 @@ pnpm -C apps/desktop check:ffmpeg         # bundled ffmpeg is LGPL, with texts
 pnpm -C apps/desktop smoke:host           # built host runs with no TS loader
 pnpm -C apps/desktop smoke:electron       # the shell boots and paints
 pnpm -C apps/desktop smoke:packaged       # the PACKED app boots and paints
+pnpm -C apps/desktop smoke:single-instance # a second launch is refused
 pnpm -C mcp bundle                        # the packed MCP server starts
 ```
 

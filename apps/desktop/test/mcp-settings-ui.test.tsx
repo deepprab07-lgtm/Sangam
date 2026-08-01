@@ -123,7 +123,7 @@ const CONFIG = {
 const noop = (): void => {};
 
 function open(): void {
-  render(<Settings onClose={noop} onShowSetup={noop} onShowKeymap={noop} />);
+  render(<Settings onClose={noop} onShowSetup={noop} onShowKeymap={noop} onShowProjects={noop} />);
 }
 
 beforeEach(() => {

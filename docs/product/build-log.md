@@ -921,6 +921,58 @@ changelog written from commit subjects would lose.
     app in Chromium in all three languages: toolbar tooltips, a live trim
     readout (`ट्रिम -1.46s`), a refusal (`यहाँ पहले से एक मार्कर है।`), and the
     history staying English (`trim clip tail`) while the UI was Hindi.
+- **2026-08-01 (installed-app wave): three bugs found by Prabhdeep RUNNING
+  the Windows build, not by any test here.** Records in
+  `docs/engineering/packaging.md` §2c and §3d.
+  - **The packaged app looked for the Python ai-worker inside its own asar.**
+    Its words: `the Python ai-worker is not installed (no
+    E:\001\Sangam\resources\app.asar\node_modules\@sangam\ai-worker\src)`.
+    Two bugs in one line — the path was computed at MODULE LOAD by walking up
+    from `import.meta.url` (right in a checkout, inside the archive once
+    packed), and the worker **was not shipped at all**. Transcription is the
+    wedge; it was unreachable on every installed copy. Now: `aiWorkerSrc()` /
+    `pythonBin()` read at CALL time (the `bin.ts` lesson), one resolver shared
+    by the host and the MCP server through a new `@sangam/mcp/transcribe`
+    subpath instead of two copies; `src/host/ai-worker-runtime.ts` resolves
+    once at boot (env → `$resourcesPath/ai-worker/src` → repo, probing for
+    `sangam_ai/__init__.py` because `resourcesPath` is set in a DEV run too
+    and points somewhere with no worker); `extraResources` ships the tree
+    outside the asar; the `.mcpb` packs it and `bin/sangam-mcp.js` publishes
+    the variable, so a STANDALONE Claude Desktop install has it too.
+    `check_health` gained `aiWorkerPath` and the setup screen names it —
+    **a boolean cannot be diagnosed**, and the old line told an installed copy
+    to run `pip install -e ai-worker` in a repo it does not have.
+  - **A second launch started a second ENGINE.** Visible as `mcp.port_in_use`
+    in Settings and an MCP server on 5176 — not the port the `.mcpb` manifest
+    names — but the port clash was the lesser half: two `ProjectSession`s over
+    one `project.sangam`. `app.requestSingleInstanceLock()` before
+    `whenReady`, so the loser quits before it loads a host or binds anything;
+    the winner raises its window and speaks up ONLY when the second launch
+    named a different project (both paths, plus "nothing was changed"). It
+    does not switch projects — that would be a mutation nobody asked for.
+    `SANGAM_ALLOW_MULTIPLE=1` opts out for a dev build beside an installed
+    one; an env var because no command in the API can write the environment.
+  - **`SANGAM_PROJECT_DIR` pointing at an empty folder started the app with no
+    project**, because this shell only opened and never created — while the
+    HTTP dev host had always done both. Now it creates on missing (1080x1920
+    @30, folder name as the project name) and reports BOTH reasons when both
+    fail, to the WINDOW as well as stderr: whoever set the variable in a
+    shortcut never sees stderr.
+  - New check `pnpm -C apps/desktop smoke:single-instance` — the only one that
+    spans two processes, because the lock does not exist inside one. It starts
+    a shell, launches a second with `SANGAM_SECOND_INSTANCE_PROBE=1`, and
+    asserts the probe was refused, the first shell logged the notice naming
+    both projects, and the first shell is STILL RUNNING. Run with
+    `SANGAM_ALLOW_MULTIPLE=1` it fails, so it is not vacuous. Writing it also
+    caught the check hanging after printing PASS: `xvfb-run` runs Electron as
+    a child, so killing it orphaned a process still holding our pipes — fixed
+    by spawning detached and killing the process GROUP.
+  - 1128 TS tests (88 formats + 461 engine + 125 mcp + 454 desktop, 1 skipped)
+    + 11 golden cases. New: `apps/desktop/test/single-instance.test.ts`, four
+    ai-worker cases in `test/packaging.test.ts`. Verified on the packed Linux
+    binary: `smoke:packaged` reports `ai-worker from resources
+    (…/release/linux-unpacked/resources/ai-worker/src)`, and
+    `import sangam_ai.transcribe` succeeds from the extracted `.mcpb`.
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

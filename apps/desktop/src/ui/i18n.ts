@@ -80,6 +80,8 @@ const en = {
 
   // Getting into a project (panels/FirstRun.tsx)
   'project.title': 'Open a project',
+  'project.switchTitle': 'Projects',
+  'project.close': 'Close',
   'project.new': 'New project…',
   'project.open': 'Open project…',
   'project.openByPath': 'Open by path…',
@@ -142,6 +144,7 @@ const en = {
   'settings.rerunSetup': 'Run the setup check again',
   'settings.mcp': 'Claude Desktop (MCP)',
   'settings.mcp.setup': 'Connect Claude Desktop…',
+  'settings.projects': 'Open another project…',
 
   // Claude Desktop / MCP setup. "MCP", "Claude Desktop", "loopback" and the
   // file name stay as they are in every catalogue — they are the names of the
@@ -216,7 +219,7 @@ const en = {
   'setup.step.claude.body':
     'The panel on the right of Edit can cut, caption and reframe, and it looks at the rendered frames to check its own work.',
   'setup.cap.worker.ok': 'Python modules found — captions and AI tools available',
-  'setup.cap.worker.missing': 'not installed — run: python -m pip install -e ai-worker',
+  'setup.cap.worker.missing': 'could not run the Python worker at {path} — install Python 3 and reopen Sangam',
   'setup.cap.ffmpeg.missing': 'not reachable — rendering and export will fail',
   'setup.cap.gpu.cuda': '{device} — model inference runs on the GPU',
   'setup.cap.gpu.cpu': '{device} — models will run on the CPU',
@@ -1121,6 +1124,8 @@ const hi: Catalogue = {
     'Sangam प्रोजेक्ट एक फ़ोल्डर होता है जिसमें मीडिया, कैप्शन, स्नैपशॉट और .sangam फ़ाइल रहती है। नीचे से बनाइए या खोलिए — या dev host को प्रोजेक्ट फ़ोल्डर देकर चलाइए (pnpm -C apps/desktop dev:all खुद एक बना देता है)।',
 
   'project.title': 'प्रोजेक्ट खोलिए',
+  'project.switchTitle': 'प्रोजेक्ट',
+  'project.close': 'बंद कीजिए',
   'project.new': 'नया प्रोजेक्ट…',
   'project.open': 'प्रोजेक्ट खोलिए…',
   'project.openByPath': 'पाथ से खोलिए…',
@@ -1182,6 +1187,7 @@ const hi: Catalogue = {
   'settings.rerunSetup': 'सेटअप जाँच दोबारा चलाइए',
   'settings.mcp': 'Claude Desktop (MCP)',
   'settings.mcp.setup': 'Claude Desktop जोड़िए…',
+  'settings.projects': 'दूसरा प्रोजेक्ट खोलिए…',
 
   'mcp.title': 'Claude Desktop जोड़िए',
   'mcp.intro':
@@ -1250,7 +1256,7 @@ const hi: Catalogue = {
   'setup.step.claude.body':
     'Edit के दाईं ओर का पैनल काट सकता है, कैप्शन लगा सकता है और रीफ़्रेम कर सकता है — और अपना काम जाँचने के लिए रेंडर किए फ़्रेम देखता है।',
   'setup.cap.worker.ok': 'Python मॉड्यूल मिल गए — कैप्शन और AI टूल्स उपलब्ध हैं',
-  'setup.cap.worker.missing': 'इंस्टॉल नहीं है — चलाइए: python -m pip install -e ai-worker',
+  'setup.cap.worker.missing': '{path} पर Python वर्कर नहीं चला — Python 3 इंस्टॉल कीजिए और Sangam फिर से खोलिए',
   'setup.cap.ffmpeg.missing': 'नहीं मिला — रेंडर और एक्सपोर्ट नाकाम रहेंगे',
   'setup.cap.gpu.cuda': '{device} — मॉडल GPU पर चलेंगे',
   'setup.cap.gpu.cpu': '{device} — मॉडल CPU पर चलेंगे',
@@ -2120,6 +2126,8 @@ const hiLatn: Catalogue = {
     'Sangam project ek folder hota hai jismein media, captions, snapshots aur .sangam file rehti hai. Neeche se banaiye ya kholiye — ya dev host ko project folder dekar chalaiye (pnpm -C apps/desktop dev:all khud ek bana deta hai).',
 
   'project.title': 'Project kholiye',
+  'project.switchTitle': 'Projects',
+  'project.close': 'Band kijiye',
   'project.new': 'Naya project…',
   'project.open': 'Project kholiye…',
   'project.openByPath': 'Path se kholiye…',
@@ -2181,6 +2189,7 @@ const hiLatn: Catalogue = {
   'settings.rerunSetup': 'Setup check dobara chalaiye',
   'settings.mcp': 'Claude Desktop (MCP)',
   'settings.mcp.setup': 'Claude Desktop jodiye…',
+  'settings.projects': 'Doosra project kholiye…',
 
   'mcp.title': 'Claude Desktop jodiye',
   'mcp.intro':
@@ -2249,7 +2258,7 @@ const hiLatn: Catalogue = {
   'setup.step.claude.body':
     'Edit ke daayin taraf ka panel kaat sakta hai, caption laga sakta hai aur reframe kar sakta hai — aur apna kaam jaanchne ke liye render kiye frame dekhta hai.',
   'setup.cap.worker.ok': 'Python modules mil gaye — captions aur AI tools available hain',
-  'setup.cap.worker.missing': 'install nahi hai — chalaiye: python -m pip install -e ai-worker',
+  'setup.cap.worker.missing': '{path} par Python worker nahi chala — Python 3 install kijiye aur Sangam dobara kholiye',
   'setup.cap.ffmpeg.missing': 'nahi mila — render aur export fail rahenge',
   'setup.cap.gpu.cuda': '{device} — models GPU par chalenge',
   'setup.cap.gpu.cpu': '{device} — models CPU par chalenge',

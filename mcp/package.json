@@ -46,6 +46,9 @@
     "./ai-jobs": {
       "default": "./dist/ai-jobs.js"
     },
+    "./transcribe": {
+      "default": "./dist/transcribe.js"
+    },
     "./run-script": {
       "default": "./dist/run-script.js"
     },

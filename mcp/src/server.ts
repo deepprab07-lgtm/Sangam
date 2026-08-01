@@ -63,7 +63,7 @@ import {
 } from './run-script.js';
 import { TemplateStoreError, resolveOps } from './templates.js';
 import { timeInput, toRational, type TimeInput } from './time-input.js';
-import { AI_WORKER_SRC, PYTHON, aiWorkerAvailable } from './transcribe.js';
+import { aiWorkerSrc, pythonBin, aiWorkerAvailable } from './transcribe.js';
 
 let session: ProjectSession | null = null;
 
@@ -1284,7 +1284,7 @@ export function createServer(): McpServer {
       const [ffmpeg, ffprobe, python, aiWorker] = await Promise.all([
         commandFirstLine(ffmpegBin(), ['-version']),
         commandFirstLine(ffprobeBin(), ['-version']),
-        commandFirstLine(PYTHON, ['--version']),
+        commandFirstLine(pythonBin(), ['--version']),
         aiWorkerAvailable(),
       ]);
       return jsonResult({
@@ -1292,7 +1292,7 @@ export function createServer(): McpServer {
         ffprobe,
         node: process.version,
         python,
-        aiWorker: { ...aiWorker, path: AI_WORKER_SRC },
+        aiWorker: { ...aiWorker, path: aiWorkerSrc() },
         activeProject: session
           ? { directory: session.directory, projectPath: session.projectPath, name: session.store.doc.name }
           : null,

@@ -92,6 +92,7 @@ export function FirstRun({
   reopenDirectory,
   reopenError,
   onOpened,
+  onClose,
 }: {
   /** The host's declaration; null while it is still being asked. */
   shell: ShellInfo | null;
@@ -99,6 +100,12 @@ export function FirstRun({
   reopenDirectory?: string | null;
   reopenError?: string | null;
   onOpened: () => void | Promise<void>;
+  /**
+   * Given when there IS a project behind the panel — Settings → "Open another
+   * project…". Without it the panel is the only thing on screen and has
+   * nothing to go back to, so it shows no way out.
+   */
+  onClose?: () => void;
 }) {
   const t = useT();
   // 'open' exists for the shell that has no native chooser: a browser page
@@ -154,6 +161,18 @@ export function FirstRun({
     void checkRecents(recents);
   }, [checkRecents, recents]);
 
+  // Escape closes it ONLY when there is something behind it. With no project
+  // open there is nothing to escape to, and a dialog that vanishes leaving a
+  // dead editor is worse than one that stays.
+  useEffect(() => {
+    if (onClose === undefined) return;
+    const onEsc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [onClose]);
+
   const rows = useMemo<RecentRow[]>(
     () => recents.map((r) => ({ ...r, probe: probes?.get(r.directory) ?? null })),
     [recents, probes],
@@ -179,23 +198,29 @@ export function FirstRun({
     setMode('open');
   };
 
-  const choose = async (mode2: 'new' | 'open'): Promise<void> => {
+  /**
+   * The native chooser (Electron only — `canPickDirectory` gates every caller).
+   * Opening goes straight through; choosing a folder for a NEW project only
+   * fills the field, because there is still a name and a format to settle.
+   */
+  const choose = async (intent: 'new' | 'open'): Promise<void> => {
     setError(null);
+    // Start where the field already points, else in the machine's projects
+    // folder, else wherever the OS would have opened anyway.
+    const start = directory !== '' ? directory : (shell?.projectsDir ?? '');
     const res = await pickDirectory({
-      mode: mode2,
-      title: t(mode2 === 'new' ? 'project.pick.newTitle' : 'project.pick.openTitle'),
-      buttonLabel: t(mode2 === 'new' ? 'project.pick.newButton' : 'project.pick.openButton'),
-      ...(directory !== '' ? { defaultPath: directory } : {}),
-      ...(directory === '' && shell?.projectsDir !== null && shell?.projectsDir !== undefined
-        ? { defaultPath: shell.projectsDir }
-        : {}),
+      mode: intent,
+      title: t(intent === 'new' ? 'project.pick.newTitle' : 'project.pick.openTitle'),
+      buttonLabel: t(intent === 'new' ? 'project.pick.newButton' : 'project.pick.openButton'),
+      ...(start !== '' ? { defaultPath: start } : {}),
     });
+    // A dialog that could not open is NOT a cancel, and must not read as one.
     if (res.error !== undefined) {
       setError(res.error);
       return;
     }
     if (res.canceled || res.directory === null) return;
-    if (mode2 === 'open') {
+    if (intent === 'open') {
       await open(res.directory);
       return;
     }
@@ -216,6 +241,7 @@ export function FirstRun({
       const probed = probes?.get(dir)?.name ?? null;
       rememberProject({ directory: opened.directory, name: probed ?? folderName(opened.directory) });
       await onOpened();
+      onClose?.();
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -244,6 +270,7 @@ export function FirstRun({
       const created = await invoke('create_project', createArgsFor(preset, dir, projectName));
       rememberProject({ directory: created.directory, name: projectName });
       await onOpened();
+      onClose?.();
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -268,13 +295,22 @@ export function FirstRun({
       aria-label={t('project.title')}
     >
       <div className="onboarding-card firstrun-card">
+        {onClose !== undefined && (
+          <button className="ghost onboarding-close" aria-label={t('project.close')} onClick={onClose}>
+            <X size={14} />
+          </button>
+        )}
         <div className="onboarding-head">
           <FolderOpen size={16} />
-          <h2>{t('project.title')}</h2>
+          <h2>{onClose !== undefined ? t('project.switchTitle') : t('project.title')}</h2>
         </div>
-        <p className="muted">
-          {shell?.kind === 'browser' ? t('host.noProject.body.devHost') : t('host.noProject.body')}
-        </p>
+        {/* The "what a project is" line belongs to the empty state. Someone
+            switching projects already knows. */}
+        {onClose === undefined && (
+          <p className="muted">
+            {shell?.kind === 'browser' ? t('host.noProject.body.devHost') : t('host.noProject.body')}
+          </p>
+        )}
 
         {/* The environment named a project and it did not open. Say so before
             anything else: the machine was told what to do and could not. */}

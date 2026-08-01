@@ -57,6 +57,22 @@ extraResources:
   - from: vendor/ffmpeg
     to: ffmpeg
     filter: ['**/*', '!README.md']
+  # The Python ai-worker, for the same reason: it is run as `python -m
+  # sangam_ai.<module>` with PYTHONPATH pointing here, and an interpreter
+  # cannot import out of an asar. Leaving it out is what made an installed app
+  # report a worker path inside the archive that could never exist.
+  #
+  # Source, not a frozen binary. Freezing it (PyInstaller) would mean shipping
+  # a second ~100 MB interpreter per platform to run modules that are stdlib
+  # only until a model is installed, and would make `pip install
+  # "sangam-ai-worker[asr]"` — the documented upgrade path from mock to real
+  # backends — impossible. The trade is that these .py files are readable in an
+  # installed copy; the licence-critical parts of the app are not here.
+  #
+  # __pycache__ is excluded: it is machine-specific and stale by definition.
+  - from: ../../ai-worker/src
+    to: ai-worker/src
+    filter: ['**/*.py', '!**/__pycache__/**']
 
 asar: true
 # The engine spawns ffmpeg and reads .cube/.ttf files by path; nothing it

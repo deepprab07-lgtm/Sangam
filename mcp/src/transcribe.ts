@@ -13,17 +13,46 @@ import { fromSeconds, rt, toSeconds, type RationalTime } from '@sangam/formats';
 const execFileAsync = promisify(execFile);
 
 /**
- * Resolves to <repo>/ai-worker/src both from src/ (tsx) and dist/ (built).
- * SANGAM_AI_WORKER overrides it for relocated installs and tests.
+ * Where `sangam_ai` lives, resolved AT CALL TIME.
+ *
+ * It used to be a module-scope constant, and that shipped a real bug: walking
+ * up from `import.meta.url` is right in a checkout but lands INSIDE the asar
+ * once packed, so an installed Windows app reported
+ *
+ *   the Python ai-worker is not installed
+ *   (no E:\…\resources\app.asar\node_modules\@sangam\ai-worker\src)
+ *
+ * — a directory that can never exist, since the archive holds JavaScript and a
+ * Python interpreter cannot read one anyway. A constant also froze the answer
+ * before the Electron shell had a chance to publish SANGAM_AI_WORKER, which is
+ * exactly the ordering trap `engine/src/render/bin.ts` was written to close.
+ * Read it late; the env wins.
+ *
+ * The packaged path is `<resources>/ai-worker/src` (electron-builder.yml puts
+ * it there, outside the asar, for the same reason as the fonts). Finding it is
+ * NOT done here: `process.resourcesPath` also exists under a DEV Electron run,
+ * where it points into `node_modules/electron/dist/resources` and holds no
+ * worker at all, so guessing from it would break the developer case to fix the
+ * packaged one. `apps/desktop/src/host/ai-worker-runtime.ts` does the
+ * existence-checked resolve at boot and publishes SANGAM_AI_WORKER; this
+ * function is what answers when nothing has.
  */
-export const AI_WORKER_SRC =
-  process.env['SANGAM_AI_WORKER'] ?? fileURLToPath(new URL('../../ai-worker/src', import.meta.url));
+export function aiWorkerSrc(): string {
+  const fromEnv = process.env['SANGAM_AI_WORKER'];
+  if (fromEnv !== undefined && fromEnv !== '') return fromEnv;
+  return fileURLToPath(new URL('../../ai-worker/src', import.meta.url));
+}
 
 /**
  * Python launcher: "python3" on POSIX, "python" on Windows (where python3 is
  * not a real executable). SANGAM_PYTHON overrides both (e.g. a venv path).
+ * Read at call time for the same reason as `aiWorkerSrc()`.
  */
-export const PYTHON = process.env['SANGAM_PYTHON'] ?? (process.platform === 'win32' ? 'python' : 'python3');
+export function pythonBin(): string {
+  const fromEnv = process.env['SANGAM_PYTHON'];
+  if (fromEnv !== undefined && fromEnv !== '') return fromEnv;
+  return process.platform === 'win32' ? 'python' : 'python3';
+}
 
 export interface TranscribedWord {
   text: string;
@@ -56,9 +85,9 @@ export interface TranscribeFailure {
 
 export type TranscribeOutcome = TranscribeSuccess | TranscribeFailure;
 
-const INSTALL_HINT =
-  `Install the Python ai-worker so that PYTHONPATH=${AI_WORKER_SRC} ` +
-  `${PYTHON} -m sangam_ai.transcribe --input FILE --backend auto --lang hinglish --format json ` +
+const installHint = (): string =>
+  `Install the Python ai-worker so that PYTHONPATH=${aiWorkerSrc()} ` +
+  `${pythonBin()} -m sangam_ai.transcribe --input FILE --backend auto --lang hinglish --format json ` +
   `emits word-timestamped JSON. Phase 0 plan: faster-whisper + the Oriserve ` +
   `Whisper-Hindi2Hinglish-Apex model (Apache-2.0) + Silero VAD.`;
 
@@ -126,22 +155,23 @@ export async function runTranscribe(
   backend: string,
   langMode: string,
 ): Promise<TranscribeOutcome> {
-  const workerPresent = await access(AI_WORKER_SRC)
+  const workerSrc = aiWorkerSrc();
+  const workerPresent = await access(workerSrc)
     .then(() => true)
     .catch(() => false);
   if (!workerPresent) {
     return {
       ok: false,
       code: 'ai_worker.unavailable',
-      message: `the Python ai-worker is not installed (no ${AI_WORKER_SRC})`,
-      hint: INSTALL_HINT,
+      message: `the Python ai-worker is not installed (no ${workerSrc})`,
+      hint: installHint(),
     };
   }
 
   let stdout: string;
   try {
     const result = await execFileAsync(
-      PYTHON,
+      pythonBin(),
       [
         '-m',
         'sangam_ai.transcribe',
@@ -155,7 +185,7 @@ export async function runTranscribe(
         'json',
       ],
       {
-        env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+        env: { ...process.env, PYTHONPATH: aiWorkerSrc() },
         maxBuffer: 256 * 1024 * 1024,
       },
     );
@@ -166,7 +196,7 @@ export async function runTranscribe(
       ok: false,
       code: 'ai_worker.failed',
       message: `sangam_ai.transcribe failed: ${stderr.slice(-2000) || (err as Error).message}`,
-      hint: INSTALL_HINT,
+      hint: installHint(),
     };
   }
 
@@ -178,7 +208,7 @@ export async function runTranscribe(
       ok: false,
       code: 'ai_worker.bad_output',
       message: 'sangam_ai.transcribe did not emit valid JSON on stdout',
-      hint: INSTALL_HINT,
+      hint: installHint(),
     };
   }
   const words = parseWords(payload);
@@ -189,7 +219,7 @@ export async function runTranscribe(
       message:
         'unexpected transcription JSON shape: want an array (or {words: [...]}) of ' +
         '{text|word, start, dur|end, line?} entries with seconds or {num,den} times',
-      hint: INSTALL_HINT,
+      hint: installHint(),
     };
   }
 
@@ -215,8 +245,8 @@ export async function runTranscribe(
 /** True when `import sangam_ai.transcribe` succeeds under the worker PYTHONPATH. */
 export async function aiWorkerAvailable(): Promise<{ available: boolean; detail?: string }> {
   try {
-    await execFileAsync(PYTHON, ['-c', 'import sangam_ai.transcribe'], {
-      env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+    await execFileAsync(pythonBin(), ['-c', 'import sangam_ai.transcribe'], {
+      env: { ...process.env, PYTHONPATH: aiWorkerSrc() },
       maxBuffer: 1024 * 1024,
     });
     return { available: true };

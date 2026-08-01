@@ -28,7 +28,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { chmod, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,8 @@ import { ZipFile } from 'yazl';
 import { open as openZip } from 'yauzl';
 
 const MCP_DIR = resolve(fileURLToPath(new URL('..', import.meta.url)));
+/** Repo root — the Python ai-worker is a sibling of mcp/, not a Node dependency. */
+const ROOT = resolve(MCP_DIR, '..');
 const OUT_DIR = join(MCP_DIR, 'dist-mcpb');
 const STAGE = join(OUT_DIR, 'stage');
 
@@ -228,7 +230,37 @@ for (const [target, dir] of placements) {
 const nested = [...placements.keys()].filter((t) => t.split('node_modules').length > 2);
 console.error(`bundle: ${placements.size} runtime packages` + (nested.length ? `, ${nested.length} nested for version conflicts: ${nested.join(', ')}` : ''));
 
-// 5. Zip it, in process.
+// 5. The Python ai-worker.
+//
+//    Not a Node dependency, so `planPlacements` cannot see it — and without it
+//    a standalone .mcpb has no transcription at all, which is the wedge. The
+//    launcher (mcp/bin/sangam-mcp.js) points PYTHONPATH here at startup.
+//
+//    Source rather than a frozen binary, for the same reasons as the desktop
+//    app: these modules are stdlib-only until a model backend is installed,
+//    and `pip install "sangam-ai-worker[asr]"` is the documented upgrade from
+//    mock to real. Absent is a supported state — the launcher checks before
+//    publishing the variable, and every AI command already reports "not
+//    installed" rather than crashing.
+const workerSrc = join(ROOT, 'ai-worker', 'src');
+let workerPacked = false;
+try {
+  await access(join(workerSrc, 'sangam_ai', '__init__.py'));
+  await cp(workerSrc, join(STAGE, 'ai-worker', 'src'), {
+    recursive: true,
+    filter: (src) => !src.split(/[/\\]/).includes('__pycache__'),
+  });
+  workerPacked = true;
+} catch {
+  workerPacked = false;
+}
+console.error(
+  workerPacked
+    ? `bundle: Python ai-worker included from ${workerSrc}`
+    : `bundle: NO Python ai-worker (${workerSrc} has no sangam_ai package) — transcription will report it is not installed`,
+);
+
+// 6. Zip it, in process.
 //
 //    This used to spawn the system `zip`, justified as "the least surprising
 //    thing to hand a host we do not control". That reasoning was sound and the

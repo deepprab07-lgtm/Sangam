@@ -1,12 +1,14 @@
 // @vitest-environment node
 /**
- * Packaging: the two pieces of machinery an installer depends on
+ * Packaging: the pieces of machinery an installer depends on
  * (docs/engineering/packaging.md).
  *
  *   - ffmpeg-runtime.ts — which ffmpeg the app will spawn, and whether that
  *     binary is one we are allowed to ship.
  *   - models.ts — where gigabytes of weights live, what is installed, and
  *     what deleting them actually deletes.
+ *   - ai-worker-runtime.ts — where the Python worker is, which an installed
+ *     app got WRONG (it looked inside the asar) until this was written.
  *
  * Both are tested against real directories and, where it matters, a real
  * executable: `classifyConfiguration` reading a string is not enough evidence
@@ -26,6 +28,7 @@ import {
   resetFfmpegRuntime,
   resolveFfmpegRuntime,
 } from '../src/host/ffmpeg-runtime.ts';
+import { aiWorkerCandidates, applyAiWorkerRuntime } from '../src/host/ai-worker-runtime.ts';
 import {
   MODEL_REGISTRY,
   deleteModel,
@@ -325,5 +328,81 @@ describe('model storage', () => {
     expect(formatBytes(0)).toBe('0 B');
     expect(formatBytes(900 * 1024 * 1024)).toBe('900 MB');
     expect(formatBytes(3 * 1024 * 1024 * 1024)).toBe('3.0 GB');
+  });
+});
+
+/**
+ * Where `python -m sangam_ai.<module>` is imported from.
+ *
+ * The bug these pin, from a real Windows install: the worker path was computed
+ * by walking up from the module's own URL, which lands inside
+ * `resources/app.asar/node_modules/@sangam/ai-worker/src` once packed — a
+ * directory that cannot exist and that Python could not read if it did.
+ */
+describe('ai-worker resolution', () => {
+  it('leaves a variable the user set alone', async () => {
+    const env: NodeJS.ProcessEnv = { SANGAM_AI_WORKER: '/home/p/venv/lib/site-packages' };
+    const applied = await applyAiWorkerRuntime(env);
+    expect(applied.source).toBe('env');
+    expect(applied.dir).toBe('/home/p/venv/lib/site-packages');
+  });
+
+  it('picks a directory that really holds the package', async () => {
+    const dir = join(work, 'resources', 'ai-worker', 'src');
+    await mkdir(join(dir, 'sangam_ai'), { recursive: true });
+    await writeFile(join(dir, 'sangam_ai', '__init__.py'), '');
+    const env: NodeJS.ProcessEnv = {};
+    // Stand in for what Electron sets; the resolver must look under it.
+    const proc = process as NodeJS.Process & { resourcesPath?: string };
+    const before = proc.resourcesPath;
+    proc.resourcesPath = join(work, 'resources');
+    try {
+      expect(aiWorkerCandidates()[0]).toBe(dir);
+      const applied = await applyAiWorkerRuntime(env);
+      expect(applied.source).toBe('resources');
+      expect(applied.dir).toBe(dir);
+      // Published, because the Python child process is another process and an
+      // environment variable is the only channel it shares with this one.
+      expect(env['SANGAM_AI_WORKER']).toBe(dir);
+    } finally {
+      if (before === undefined) delete proc.resourcesPath;
+      else proc.resourcesPath = before;
+    }
+  });
+
+  it('rejects an EMPTY worker directory rather than reporting success', async () => {
+    // A partial copy leaves the directory and none of the package. Accepting
+    // it would move the failure from boot, where it is one printed line, to
+    // the first transcription, where it is a job error.
+    const dir = join(work, 'empty', 'ai-worker', 'src');
+    await mkdir(dir, { recursive: true });
+    const proc = process as NodeJS.Process & { resourcesPath?: string };
+    const before = proc.resourcesPath;
+    proc.resourcesPath = join(work, 'empty');
+    try {
+      const env: NodeJS.ProcessEnv = {};
+      const applied = await applyAiWorkerRuntime(env);
+      expect(applied.dir).not.toBe(dir);
+      expect(env['SANGAM_AI_WORKER']).not.toBe(dir);
+    } finally {
+      if (before === undefined) delete proc.resourcesPath;
+      else proc.resourcesPath = before;
+    }
+  });
+
+  it('finds the repo checkout when there is no bundle, and says where it looked', async () => {
+    const proc = process as NodeJS.Process & { resourcesPath?: string };
+    const before = proc.resourcesPath;
+    delete proc.resourcesPath;
+    try {
+      const env: NodeJS.ProcessEnv = {};
+      const applied = await applyAiWorkerRuntime(env);
+      // This IS a checkout, so the repo candidate must answer.
+      expect(applied.source).toBe('repo');
+      expect(applied.dir?.endsWith(join('ai-worker', 'src'))).toBe(true);
+      expect(applied.summary).toContain('ai-worker');
+    } finally {
+      if (before !== undefined) proc.resourcesPath = before;
+    }
   });
 });

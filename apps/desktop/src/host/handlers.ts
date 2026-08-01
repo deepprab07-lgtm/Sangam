@@ -46,6 +46,7 @@ import {
 } from '@sangam/engine';
 import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
 import { AiJobError, runAiDoctor } from '@sangam/mcp/ai-jobs';
+import { aiWorkerSrc, pythonBin } from '@sangam/mcp/transcribe';
 import { MediaVisionError, ProjectSession, UrlImportError } from '@sangam/mcp/session';
 import { captionStyleInput, captionWordInput, editOpInput, type EditOpInput } from '@sangam/mcp/ops-schema';
 import {
@@ -174,12 +175,10 @@ type Args<C extends CommandName> = CommandMap[C]['args'];
 const execFileAsync = promisify(execFile);
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
-/** Resolves to <repo>/ai-worker/src; SANGAM_AI_WORKER overrides (tests, relocated installs). */
-const AI_WORKER_SRC =
-  process.env['SANGAM_AI_WORKER'] ?? fileURLToPath(new URL('../../../../ai-worker/src', import.meta.url));
-
-/** "python3" on POSIX, "python" on Windows; SANGAM_PYTHON overrides both. */
-const PYTHON = process.env['SANGAM_PYTHON'] ?? (process.platform === 'win32' ? 'python' : 'python3');
+// Where the Python worker and interpreter are: ONE resolver, shared with the
+// MCP server (mcp/src/transcribe.ts), read at CALL time. These were duplicated
+// here as module-scope constants and the copy walked up four directories from
+// import.meta.url — right in a checkout, and inside the asar once packed.
 
 /**
  * The port the loopback command API uses when nobody has started it — read at
@@ -291,8 +290,8 @@ function roundStats(stats: ColorStats): Record<string, number> {
 /** True when `import sangam_ai.transcribe` succeeds under the ai-worker PYTHONPATH. */
 async function aiWorkerAvailable(): Promise<boolean> {
   try {
-    await execFileAsync(PYTHON, ['-c', 'import sangam_ai.transcribe'], {
-      env: { ...process.env, PYTHONPATH: AI_WORKER_SRC },
+    await execFileAsync(pythonBin(), ['-c', 'import sangam_ai.transcribe'], {
+      env: { ...process.env, PYTHONPATH: aiWorkerSrc() },
       maxBuffer: 1024 * 1024,
     });
     return true;
@@ -1141,6 +1140,7 @@ export function createHandlers(state: HostState): CommandHandlers {
         node: process.version,
         project: state.session ? state.session.directory : null,
         aiWorker,
+        aiWorkerPath: aiWorkerSrc(),
       };
     }),
 

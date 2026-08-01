@@ -34,7 +34,13 @@ vi.mock('../src/ui/api.ts', () => {
     harness.sent.push({ cmd, args });
     switch (cmd) {
       case 'check_health':
-        return { ffmpeg: 'ffmpeg version 8.0\nbuilt with gcc', node: 'v22', project: '/p', aiWorker: harness.env.aiWorker };
+        return {
+          ffmpeg: 'ffmpeg version 8.0\nbuilt with gcc',
+          node: 'v22',
+          project: '/p',
+          aiWorker: harness.env.aiWorker,
+          aiWorkerPath: '/opt/Sangam/resources/ai-worker/src',
+        };
       case 'ai_doctor':
         return {
           pythonExecutable: '/usr/bin/python',
@@ -118,12 +124,18 @@ describe('first-run setup', () => {
     expect(screen.getByText(/pip install onnxruntime-gpu/)).toBeTruthy();
   });
 
-  it('tells a machine without the Python worker exactly what to install', async () => {
+  it('names the PATH it looked in when the Python worker did not run', async () => {
+    // The path is the whole point. An installed app said "not installed" while
+    // searching inside its own asar, and the only way anyone saw that was an
+    // MCP error message — the app's own capability line was a bare boolean.
     harness.env.aiWorker = false;
     harness.env.device = 'cpu';
     render(<Onboarding onClose={() => {}} />);
     await screen.findByText(/Install the Python worker/);
-    expect(screen.getByText(/pip install -e ai-worker/)).toBeTruthy();
+    expect(screen.getByText(/\/opt\/Sangam\/resources\/ai-worker\/src/)).toBeTruthy();
+    // And what to do, without naming a repo command an installed copy has no
+    // way to run.
+    expect(screen.getByText(/install Python 3/i)).toBeTruthy();
   });
 
   it('walks three screens, stores the language choice, and marks setup done', async () => {
@@ -219,7 +231,7 @@ describe('settings', () => {
     const { getReducedMotion, getShortcutsEnabled } = await import('../src/ui/prefs.ts');
     // Shortcuts default ON — editors live on JKL.
     expect(getShortcutsEnabled()).toBe(true);
-    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} />);
+    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} onShowProjects={() => {}} />);
 
     fireEvent.click(screen.getByLabelText('Editor keyboard shortcuts'));
     expect(getShortcutsEnabled()).toBe(false);
@@ -234,7 +246,7 @@ describe('settings', () => {
     const { hasOnboarded, markOnboarded } = await import('../src/ui/prefs.ts');
     markOnboarded();
     const onShowSetup = vi.fn();
-    render(<Settings onClose={() => {}} onShowSetup={onShowSetup} onShowKeymap={() => {}} />);
+    render(<Settings onClose={() => {}} onShowSetup={onShowSetup} onShowKeymap={() => {}} onShowProjects={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /Run the setup check again/ }));
     expect(onShowSetup).toHaveBeenCalled();
     expect(hasOnboarded()).toBe(false);
@@ -264,7 +276,7 @@ describe('UI scale', () => {
     vi.stubGlobal('sangam', { invoke: async () => ({}), setZoomFactor });
     const { Settings } = await import('../src/ui/panels/Settings.tsx');
     const { getUiScale } = await import('../src/ui/prefs.ts');
-    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} />);
+    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} onShowProjects={() => {}} />);
 
     const select = screen.getByLabelText('UI scale') as HTMLSelectElement;
     expect(select.disabled).toBe(false);
@@ -278,7 +290,7 @@ describe('UI scale', () => {
 
   it('says the browser has its own zoom rather than offering a dead control', async () => {
     const { Settings } = await import('../src/ui/panels/Settings.tsx');
-    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} />);
+    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} onShowProjects={() => {}} />);
     expect((screen.getByLabelText('UI scale') as HTMLSelectElement).disabled).toBe(true);
     expect(screen.getByText(/use its own zoom/)).toBeTruthy();
   });

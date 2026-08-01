@@ -271,6 +271,34 @@ describe('first-run panel', () => {
     await waitFor(() => expect(screen.getByText('no display available')).toBeTruthy());
   });
 
+  it('doubles as the project switcher, with a way out — and only then', async () => {
+    // Reopening the last project at boot means that WITHOUT a way back to this
+    // panel, the first project someone makes is the only one they can ever
+    // reach. So Settings can open it over a live project; with a project open
+    // it gets a close button, and with none it must not (there is nothing
+    // behind it, and a dialog that vanishes leaving a dead editor is worse).
+    const closed = vi.fn();
+    render(<FirstRun shell={BROWSER} onOpened={() => {}} onClose={closed} />);
+    expect(screen.getByLabelText('Close')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(closed).toHaveBeenCalled();
+
+    cleanup();
+    render(<FirstRun shell={BROWSER} onOpened={() => {}} />);
+    expect(screen.queryByLabelText('Close')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByText('New project…')).toBeTruthy();
+  });
+
+  it('closes itself once the switch has actually happened', async () => {
+    const closed = vi.fn();
+    render(<FirstRun shell={BROWSER} onOpened={() => {}} onClose={closed} />);
+    fireEvent.click(screen.getByText('Open by path…'));
+    fireEvent.change(screen.getByLabelText('Folder'), { target: { value: '/tmp/Other' } });
+    fireEvent.click(screen.getByText('Open', { selector: 'button' }));
+    await waitFor(() => expect(closed).toHaveBeenCalled());
+  });
+
   it('surfaces the environment directory that failed, verbatim', () => {
     render(
       <FirstRun

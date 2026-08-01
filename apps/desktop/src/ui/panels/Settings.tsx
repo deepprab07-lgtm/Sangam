@@ -19,6 +19,7 @@ import {
   Check,
   CircleAlert,
   Copy,
+  FolderOpen,
   Globe,
   Keyboard,
   Plug,
@@ -57,10 +58,20 @@ export function Settings({
   onClose,
   onShowSetup,
   onShowKeymap,
+  onShowProjects,
 }: {
   onClose: () => void;
   onShowSetup: () => void;
   onShowKeymap: () => void;
+  /**
+   * The way back to the project panel once a project IS open.
+   *
+   * Not a nicety: the app reopens the last project at boot, so without this
+   * the first project a person makes would be the only one they could ever
+   * reach. It sits here rather than in a File menu because Sangam has no menu
+   * bar yet, and a control nobody can find is the same as no control.
+   */
+  onShowProjects: () => void;
 }) {
   const [shortcuts, setShortcuts] = useState(() => getShortcutsEnabled());
   const [motion, setMotion] = useState(() => getReducedMotion());
@@ -200,6 +211,17 @@ export function Settings({
         </div>
 
         <McpSwitch onOpenSetup={() => setMcpOpen(true)} />
+
+        <button
+          className="ghost settings-setup"
+          onClick={() => {
+            onShowProjects();
+            onClose();
+          }}
+        >
+          <FolderOpen size={13} />
+          {t('settings.projects')}
+        </button>
 
         <button
           className="ghost settings-setup"
