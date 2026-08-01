@@ -209,6 +209,29 @@ describe('live-connect MCP proxy', () => {
     expect(wave.content[1]!.text).toContain('source 2s → 6s');
   });
 
+  it('forwards import_media_from_url — the app owns every network guard', async () => {
+    const res = (await client.callTool({
+      name: 'import_media_from_url',
+      arguments: {
+        url: 'https://cdn.example.test/generated/thumb.png',
+        fileName: 'teaser thumbnail',
+        maxBytes: 8_000_000,
+      },
+    })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    // Pure forwarding: the proxy never fetches anything itself, so https-only,
+    // the SSRF host check, the streaming cap and the probe all stay in ONE
+    // place (the app), exactly like run_script's gate.
+    expect(received.at(-1)).toMatchObject({
+      cmd: 'import_media_from_url',
+      args: {
+        url: 'https://cdn.example.test/generated/thumb.png',
+        fileName: 'teaser thumbnail',
+        maxBytes: 8_000_000,
+      },
+    });
+  });
+
   it('forwards run_script to the app, which owns the per-project gate', async () => {
     const res = (await client.callTool({
       name: 'run_script',

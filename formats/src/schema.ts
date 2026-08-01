@@ -89,6 +89,9 @@ export const SANGAM_SCHEMA_V1 = {
           },
           muted: { type: 'boolean' },
           locked: { type: 'boolean' },
+          // Additive in v1: absent means false everywhere.
+          solo: { type: 'boolean' },
+          targeted: { type: 'boolean' },
         },
         required: ['id', 'kind', 'name', 'clips', 'muted', 'locked'],
         additionalProperties: false,
@@ -149,6 +152,8 @@ export const SANGAM_SCHEMA_V1 = {
           },
           speed: positiveRationalTime,
           volume: { type: 'number', minimum: 0, maximum: 2 },
+          /** Linked A/V group: clips sharing this id edit as one unit. */
+          link: { type: 'string', pattern: '^lk_[A-Za-z0-9]+$' },
         },
         required: ['id', 'track', 'media', 'in', 'dur', 'start', 'fx', 'speed', 'volume'],
         additionalProperties: false,
@@ -282,7 +287,9 @@ export const SANGAM_SCHEMA_V1 = {
         type: 'object',
         properties: {
           id: { type: 'string', pattern: '^mk_[A-Za-z0-9]+$' },
+          /** Sequence time, or CLIP-RELATIVE time when `clip` is present. */
           time: nonNegativeRationalTime,
+          clip: { type: 'string', pattern: '^c_[A-Za-z0-9]+$' },
           name: { type: 'string' },
           color: { enum: ['white', 'cyan', 'green', 'yellow', 'orange', 'purple', 'blue'] },
           dur: positiveRationalTime,

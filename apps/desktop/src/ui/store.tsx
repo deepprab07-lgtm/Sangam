@@ -23,6 +23,19 @@ export interface ProjectState {
   summary: TimelineSummary | null;
   /** Playhead in seconds. */
   playhead: number;
+  /**
+   * Every selected clip, in click order. Real trimming, moving and deleting
+   * work on a SET, and `get_selection` has always reported an array for
+   * exactly this reason (HostSelection in host/handlers.ts).
+   */
+  selectedClipIds: string[];
+  /**
+   * The PRIMARY selection: the last clip clicked, or null. Kept alongside the
+   * array because the single-clip panels (Color, Motion, Templates) are asking
+   * a genuinely singular question — "which clip am I grading?" — and a
+   * `selectedClipIds[0]` in each of them would be the same answer written
+   * five times, with five chances to pick a different member of the set.
+   */
   selectedClipId: string | null;
   tool: 'select' | 'razor' | 'slip' | 'slide';
   snap: boolean;
@@ -48,7 +61,11 @@ interface ProjectApi extends ProjectState {
   refresh: () => Promise<void>;
   mutate: <T>(fn: () => Promise<T>) => Promise<T>;
   setPlayhead: (seconds: number) => void;
+  /** Replace the whole selection with one clip (or clear it). */
   setSelectedClipId: (id: string | null) => void;
+  setSelectedClipIds: (ids: string[]) => void;
+  /** Cmd/Ctrl-click: add or remove one clip, keeping the rest. */
+  toggleSelectedClipId: (id: string) => void;
   setTool: (tool: 'select' | 'razor' | 'slip' | 'slide') => void;
   setSnap: (snap: boolean) => void;
   setZoom: (pxPerSec: number) => void;
@@ -60,7 +77,7 @@ const ProjectContext = createContext<ProjectApi | null>(null);
 export function ProjectProvider({ children }: { children: ReactNode }) {
   const [summary, setSummary] = useState<TimelineSummary | null>(null);
   const [playhead, setPlayhead] = useState(0);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
   const [tool, setTool] = useState<'select' | 'razor' | 'slip' | 'slide'>('select');
   const [snap, setSnap] = useState(true);
   const [zoom, setZoom] = useState(80);
@@ -69,6 +86,18 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [hostDown, setHostDown] = useState(false);
   const refreshing = useRef(false);
   const hostDownRef = useRef(false);
+
+  // The primary is the LAST clip clicked: shift-extending a range and then
+  // opening the Color workspace should grade the clip you just touched.
+  const selectedClipId = selectedClipIds.at(-1) ?? null;
+
+  const setSelectedClipId = useCallback((id: string | null) => {
+    setSelectedClipIds(id === null ? [] : [id]);
+  }, []);
+
+  const toggleSelectedClipId = useCallback((id: string) => {
+    setSelectedClipIds((cur) => (cur.includes(id) ? cur.filter((c) => c !== id) : [...cur, id]));
+  }, []);
 
   const markHost = useCallback((down: boolean) => {
     hostDownRef.current = down;
@@ -119,7 +148,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void invoke('set_selection', {
-        selectedClipIds: selectedClipId === null ? [] : [selectedClipId],
+        selectedClipIds,
         playheadSeconds: playhead,
         sourceMediaId,
       }).catch(() => {
@@ -127,7 +156,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [selectedClipId, playhead, sourceMediaId]);
+  }, [selectedClipIds, playhead, sourceMediaId]);
 
   // Watch for changes made by OTHER clients of the engine host — Claude
   // Desktop over MCP, scripts, a second window. seq bumps mean the document
@@ -176,6 +205,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     () => ({
       summary,
       playhead,
+      selectedClipIds,
       selectedClipId,
       tool,
       snap,
@@ -187,12 +217,29 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       mutate,
       setPlayhead,
       setSelectedClipId,
+      setSelectedClipIds,
+      toggleSelectedClipId,
       setTool,
       setSnap,
       setZoom,
       setSourceMediaId,
     }),
-    [summary, playhead, selectedClipId, tool, snap, zoom, sourceMediaId, revision, hostDown, refresh, mutate],
+    [
+      summary,
+      playhead,
+      selectedClipIds,
+      selectedClipId,
+      tool,
+      snap,
+      zoom,
+      sourceMediaId,
+      revision,
+      hostDown,
+      refresh,
+      mutate,
+      setSelectedClipId,
+      toggleSelectedClipId,
+    ],
   );
 
   return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>;

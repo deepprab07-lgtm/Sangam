@@ -44,7 +44,7 @@ import type { Job } from './jobs.js';
 import { formatOtioResult } from './otio-report.js';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from './ops-schema.js';
 import { registerRecipePrompts } from './prompts.js';
-import { MediaVisionError, ProjectSession } from './project-session.js';
+import { MediaVisionError, ProjectSession, UrlImportError } from './project-session.js';
 import {
   ScriptError,
   disabledRefusal,
@@ -105,6 +105,9 @@ function guarded<Args>(fn: (args: Args) => Promise<CallToolResult>): (args: Args
       }
       if (err instanceof TemplateError) {
         return errorResult({ code: 'template.invalid', message: err.message, issues: err.issues });
+      }
+      if (err instanceof UrlImportError) {
+        return errorResult({ code: err.code, message: err.message });
       }
       if (err instanceof MediaVisionError || err instanceof ScriptError) {
         return errorResult({ code: err.code, message: err.message, ...('detail' in err ? err.detail : {}) });
@@ -348,6 +351,64 @@ export function createServer(): McpServer {
       const { id, item } = await s.importMedia(args.path, args.copy ?? false);
       return jsonResult({ ok: true, mediaId: id, media: mediaSummary(item) });
     }),
+  );
+
+  server.registerTool(
+    'import_media_from_url',
+    {
+      description:
+        'Download an https URL into the project and add it to the media pool — the way GENERATED and ' +
+        'STOCK assets reach the bin (Doc 01 §6). Use it to land an image, SVG, b-roll still, music bed ' +
+        'or voiceover you produced with your own image/audio tools: they hand you a URL, this turns it ' +
+        'into ordinary project media you can then place with apply_edits. Worked loop: get_frame at the ' +
+        'moment you want → your own image tool makes/upscales a still from it → import_media_from_url ' +
+        'on the result → apply_edits add_clip → get_frame to LOOK at it. ' +
+        'REFUSALS ARE DELIBERATE, do not work around them: https only (url.scheme), no ' +
+        'loopback/private/LAN addresses at any redirect hop (url.blocked_host), no credentials in the ' +
+        'URL (url.credentials), a byte cap enforced while streaming (url.too_large), a wall clock ' +
+        '(url.timeout). The Content-Type is only a hint — ffprobe decides what the bytes are, and ' +
+        'non-media downloads are discarded (url.not_media). The file name is derived and sanitized ' +
+        'here, never taken from the server. Nothing is overwritten: the name is uniquified in media/.',
+      inputSchema: {
+        url: z.string().describe('Absolute https:// URL of the file to import.'),
+        fileName: z
+          .string()
+          .optional()
+          .describe('Preferred name for the bin (sanitized; the extension is chosen from the content).'),
+        maxBytes: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe('Byte cap enforced during the download. Default 512 MB, ceiling 5 GB.'),
+        timeoutMs: z.number().int().positive().optional().describe('Whole-download wall clock. Default 120000.'),
+      },
+    },
+    guarded(
+      async (args: {
+        url: string;
+        fileName?: string | undefined;
+        maxBytes?: number | undefined;
+        timeoutMs?: number | undefined;
+      }) => {
+        const s = requireSession();
+        const options: { fileName?: string; maxBytes?: number; timeoutMs?: number } = {};
+        if (args.fileName !== undefined) options.fileName = args.fileName;
+        if (args.maxBytes !== undefined) options.maxBytes = args.maxBytes;
+        if (args.timeoutMs !== undefined) options.timeoutMs = args.timeoutMs;
+        const res = await s.importMediaFromUrl(args.url, options);
+        return jsonResult({
+          ok: true,
+          mediaId: res.id,
+          media: mediaSummary(res.item),
+          fileName: res.fileName,
+          bytes: res.bytes,
+          contentType: res.contentType,
+          finalUrl: res.finalUrl,
+          ...(res.redirects.length > 0 ? { redirects: res.redirects } : {}),
+        });
+      },
+    ),
   );
 
   server.registerTool(

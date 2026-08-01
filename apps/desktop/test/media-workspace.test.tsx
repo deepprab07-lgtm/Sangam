@@ -77,6 +77,25 @@ vi.mock('../src/ui/api.ts', () => {
         return { id: String(args.jobId), kind: 'proxy', state: harness.jobs.state, progress: 1, result: {} };
       case 'poll_state':
         return { seq: 0, visionSeq: 0 };
+      case 'import_media_from_url': {
+        // Mirrors the host: refusals arrive as coded ApiErrors and the panel
+        // must show the host's own words, not "import failed".
+        const url = String(args.url ?? '');
+        if (!url.startsWith('https://')) {
+          throw new ApiError('url.scheme', 'only https:// URLs can be imported (got "http://")');
+        }
+        return {
+          mediaId: 'm_new',
+          kind: 'image',
+          durationSeconds: 1,
+          fileName: 'thumb.png',
+          path: '/p/media/thumb.png',
+          bytes: 2_400_000,
+          contentType: 'image/png',
+          finalUrl: url,
+          redirects: [],
+        };
+      }
       default:
         return {};
     }
@@ -177,6 +196,33 @@ describe('MediaWorkspace', () => {
     await waitFor(() => expect(cmds('apply_edits').length).toBe(1));
     const ops = cmds('apply_edits')[0]?.ops as Array<Record<string, unknown>>;
     expect(ops[0]).toMatchObject({ op: 'add_clip', track: 't_v1', media: 'm_b' });
+  });
+
+  it('imports a generated asset from a URL through the host, never the browser', async () => {
+    renderWorkspace();
+    await screen.findByText('wedding baraat.mp4');
+    const box = screen.getByLabelText('Media URL to download and import');
+    fireEvent.change(box, { target: { value: 'https://cdn.example.test/gen/thumb.png' } });
+    fireEvent.click(screen.getByRole('button', { name: /Import from URL/ }));
+
+    await waitFor(() => expect(cmds('import_media_from_url').length).toBe(1));
+    // The command API does the fetching — the panel never touches the network
+    // itself, which is what keeps every guard in one place.
+    expect(cmds('import_media_from_url')[0]).toEqual({ url: 'https://cdn.example.test/gen/thumb.png' });
+    await screen.findByText(/Imported thumb\.png \(image, 1\.0s, 2\.3 MB\)/);
+    // The box clears so the next paste is not appended to the last URL.
+    expect((box as HTMLInputElement).value).toBe('');
+  });
+
+  it('shows the host refusal verbatim rather than a generic failure', async () => {
+    renderWorkspace();
+    await screen.findByText('wedding baraat.mp4');
+    fireEvent.change(screen.getByLabelText('Media URL to download and import'), {
+      target: { value: 'http://cdn.example.test/gen/thumb.png' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Import from URL/ }));
+    // "only https:// URLs can be imported" is actionable; "import failed" is not.
+    await screen.findByText(/only https:\/\/ URLs can be imported/);
   });
 
   it('routes an audio file to an audio track, creating one if needed', async () => {

@@ -123,6 +123,44 @@ export interface CommandMap {
     args: { path: string; copy?: boolean };
     result: { mediaId: string; kind: string; durationSeconds: number };
   };
+  /**
+   * Doc 01 §6: get generated and stock assets into the bin. Downloads a URL
+   * and then routes through the SAME import_media path everything else uses
+   * (ffprobe, the 5 GB cap, the uniquifying copy into media/, the id mint), so
+   * a downloaded file is indistinguishable from a dragged one.
+   *
+   * This is the one command that reaches the network on the caller's say-so,
+   * and the caller may be an agent acting on text it read from a transcript or
+   * a frame. Every guard — https only, no loopback/private hosts, per-hop
+   * redirect re-checks, the size cap enforced DURING the stream, a file name
+   * we derive rather than one the server names, a wall clock, and deletion of
+   * any partial download — is documented at the top of mcp/src/url-import.ts.
+   */
+  import_media_from_url: {
+    args: {
+      url: string;
+      /** Preferred file stem; sanitized to a whitelist like a URL-derived one. */
+      fileName?: string;
+      /** Byte cap enforced while streaming (default 512 MB, ceiling 5 GB). */
+      maxBytes?: number;
+      /** Whole-download wall clock in ms (default 120 s). */
+      timeoutMs?: number;
+    };
+    result: {
+      mediaId: string;
+      kind: string;
+      durationSeconds: number;
+      /** Name as it landed in media/ (uniquified if it collided). */
+      fileName: string;
+      path: string;
+      bytes: number;
+      /** What the server claimed. The probe, not this, decided what it is. */
+      contentType: string | null;
+      /** Where the bytes came from after redirects. */
+      finalUrl: string;
+      redirects: string[];
+    };
+  };
   apply_edits: {
     args: { ops: WireEditOp[]; description?: string; batchId?: string };
     result: {

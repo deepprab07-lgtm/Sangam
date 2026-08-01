@@ -21,6 +21,7 @@ import {
   LayoutGrid,
   List,
   ListPlus,
+  Link2,
   Loader2,
   Search,
   Zap,
@@ -86,6 +87,7 @@ export function MediaWorkspace() {
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importPath, setImportPath] = useState('');
+  const [importUrl, setImportUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
@@ -218,6 +220,41 @@ export function MediaWorkspace() {
     }
   };
 
+  /**
+   * Doc 01 §6's "directly into the media bin": paste the URL of something a
+   * generator (or a stock site) produced and it becomes ordinary project media.
+   *
+   * The browser does NOT fetch it — the host does, through
+   * import_media_from_url, which is where all the guarding lives (https only,
+   * no loopback/LAN, per-hop redirect checks, a streaming size cap, ffprobe
+   * deciding what the bytes are). Doing it here would bypass every one of
+   * those and would break the one-command-API rule besides.
+   *
+   * Refusals are shown exactly as the host worded them: "only https URLs can
+   * be imported" is a sentence a user can act on; "import failed" is not.
+   */
+  const doImportUrl = async (): Promise<void> => {
+    const url = importUrl.trim();
+    if (url === '' || busy || summary === null) return;
+    setBusy(true);
+    setStatus(`Downloading ${url}…`);
+    try {
+      const res = await mutate(() => invoke('import_media_from_url', { url }));
+      setImportUrl('');
+      const kb = res.bytes >= 1024 * 1024
+        ? `${(res.bytes / 1024 / 1024).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(res.bytes / 1024))} KB`;
+      const via = res.redirects.length > 0 ? ` via ${res.redirects.length} redirect(s)` : '';
+      setStatus(
+        `Imported ${res.fileName} (${res.kind}, ${res.durationSeconds.toFixed(1)}s, ${kb})${via}`,
+      );
+    } catch (err) {
+      setStatus(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const addAtPlayhead = async (item: MediaListItem): Promise<void> => {
     if (busy || summary === null) return;
     setBusy(true);
@@ -327,6 +364,26 @@ export function MediaWorkspace() {
             )}
             {t('media.proxyAll', { count: needProxy.length })}
           </button>
+        </div>
+
+        <div className="media-import media-import-url">
+          <input
+            value={importUrl}
+            placeholder={t('media.importUrl.placeholder')}
+            aria-label={t('media.importUrl.label')}
+            disabled={disabled}
+            onChange={(e) => setImportUrl(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void doImportUrl();
+            }}
+          />
+          <button disabled={disabled || busy || importUrl.trim() === ''} onClick={() => void doImportUrl()}>
+            <Link2 size={14} />
+            {t('media.importUrl')}
+          </button>
+          <p className="muted media-url-note">
+            {t('media.importUrl.note')}
+          </p>
         </div>
 
         <div

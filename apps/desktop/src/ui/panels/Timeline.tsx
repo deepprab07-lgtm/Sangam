@@ -25,12 +25,15 @@ import {
   ChevronsLeftRight,
   Flag,
   Layers,
+  Link2,
+  Link2Off,
   LocateFixed,
   Magnet,
   MousePointer2,
   MoveHorizontal,
   Replace,
   Scissors,
+  Tag,
   Trash2,
   Undo2,
   X,
@@ -45,6 +48,7 @@ import { useMediaList } from '../hooks/useMediaList.ts';
 import { useEditorKeys } from '../hooks/useEditorKeys.ts';
 import { useShortcutsEnabled } from '../keyboardShortcuts.ts';
 import { snapClipStart, snapPoint, type SnapContext } from '../hooks/snapping.ts';
+import { useTrackHeights } from '../hooks/trackHeights.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { ClipChip } from '../components/ClipChip.tsx';
@@ -83,6 +87,13 @@ const MARKER_HEX: Record<string, string> = {
 };
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+
+/**
+ * Where a marker sits on the RULER. A sequence marker stores sequence time; a
+ * clip marker stores clip-relative time and the summary derives the sequence
+ * position, so a ripple upstream moves the flag without touching the marker.
+ */
+const markerAt = (marker: SummaryMarker): number => marker.sequenceSeconds ?? marker.atSeconds;
 
 /**
  * Source-less layer kinds get a name on the chip instead of the virtual
@@ -158,7 +169,10 @@ export function Timeline() {
     playhead,
     setPlayhead,
     selectedClipId,
+    selectedClipIds,
     setSelectedClipId,
+    setSelectedClipIds,
+    toggleSelectedClipId,
     tool,
     setTool,
     snap,
@@ -169,6 +183,7 @@ export function Timeline() {
     mutate,
   } = useProject();
   const { byId: mediaById } = useMediaList();
+  const trackHeights = useTrackHeights(summary?.projectId ?? null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -242,6 +257,21 @@ export function Timeline() {
     return null;
   }, [summary, selectedClipId]);
 
+  /** Every selected clip with the track it sits on, in timeline order. */
+  const selectedClips = useMemo<Array<{ clip: SummaryClip; trackId: string }>>(() => {
+    if (summary === null || selectedClipIds.length === 0) return [];
+    const out: Array<{ clip: SummaryClip; trackId: string }> = [];
+    for (const track of summary.tracks) {
+      for (const clip of track.clips) {
+        if (selectedClipIds.includes(clip.id)) out.push({ clip, trackId: track.id });
+      }
+    }
+    return out.sort((a, b) => a.clip.startSeconds - b.clip.startSeconds);
+  }, [summary, selectedClipIds]);
+
+  /** The link group of the primary selection, if it is in one. */
+  const selectedLink = selectedClip?.link ?? null;
+
   /* ---------- command plumbing ---------- */
 
   const applyOps = useCallback(
@@ -273,14 +303,37 @@ export function Timeline() {
 
   const deleteSelected = useCallback(
     async (ripple: boolean): Promise<void> => {
-      if (selectedClipId === null) return;
+      if (selectedClips.length === 0) return;
+      // Right to left: a ripple delete moves what follows, and deleting the
+      // later clip first means every earlier op still names a live clip at a
+      // position nothing has shifted yet.
+      const ops: WireEditOp[] = [...selectedClips]
+        .reverse()
+        .map(({ clip }) => ({ op: 'delete_clip', clip: clip.id, ripple }));
       const ok = await applyOps(
-        [{ op: 'delete_clip', clip: selectedClipId, ripple }],
-        ripple ? 'ripple delete clip' : 'delete clip',
+        ops,
+        `${ripple ? 'ripple delete' : 'delete'} ${ops.length} clip${ops.length === 1 ? '' : 's'}`,
       );
       if (ok) setSelectedClipId(null);
     },
-    [selectedClipId, applyOps, setSelectedClipId],
+    [selectedClips, applyOps, setSelectedClipId],
+  );
+
+  /** Link / unlink the selected set as one A/V unit. */
+  const linkSelected = useCallback(
+    (link: boolean): void => {
+      const clips = selectedClipIds;
+      if (link && clips.length < 2) {
+        setIssue('Select two or more clips (a picture and its sound) to link them.');
+        return;
+      }
+      if (clips.length === 0) return;
+      void applyOps(
+        [link ? { op: 'link_clips', clips } : { op: 'unlink_clips', clips }],
+        link ? 'link clips' : 'unlink clips',
+      );
+    },
+    [selectedClipIds, applyOps],
   );
 
   const razorAtPlayhead = useCallback((): void => {
@@ -302,12 +355,36 @@ export function Timeline() {
 
   const addMarkerAtPlayhead = useCallback((): void => {
     const at = round3(playhead);
-    if (markers.some((m) => Math.abs(m.atSeconds - at) < 1e-6)) {
+    if (markers.some((m) => m.clip === undefined && Math.abs(m.atSeconds - at) < 1e-6)) {
       setIssue('A marker is already sitting here.');
       return;
     }
     void applyOps([{ op: 'add_marker', time: at, name: `Marker ${markers.length + 1}` }], 'add marker');
   }, [playhead, markers, applyOps]);
+
+  /**
+   * A CLIP marker on the selected clip, stored clip-relative so a ripple
+   * upstream leaves the note on the frame it describes.
+   */
+  const addClipMarkerAtPlayhead = useCallback((): void => {
+    if (selectedClip === null) {
+      setIssue('Select a clip first — a clip marker belongs to its footage.');
+      return;
+    }
+    const rel = round3(playhead - selectedClip.startSeconds);
+    if (rel < 0 || rel >= round3(selectedClip.durationSeconds)) {
+      setIssue('Put the playhead inside the selected clip.');
+      return;
+    }
+    if (markers.some((m) => m.clip === selectedClip.id && Math.abs(m.atSeconds - rel) < 1e-6)) {
+      setIssue('That clip already has a marker here.');
+      return;
+    }
+    void applyOps(
+      [{ op: 'add_marker', clip: selectedClip.id, time: rel, name: `Clip marker ${markers.length + 1}` }],
+      'add clip marker',
+    );
+  }, [selectedClip, playhead, markers, applyOps]);
 
   const removeMarker = useCallback(
     (id: string): void => {
@@ -434,7 +511,7 @@ export function Timeline() {
       }
       return {
         edges,
-        markers: markers.map((m) => round3(m.atSeconds)),
+        markers: markers.map((m) => round3(markerAt(m))),
         playhead,
         pxPerSec: zoom,
         thresholdPx: SNAP_PX,
@@ -602,7 +679,12 @@ export function Timeline() {
     if ((requested === 'trim-in' || requested === 'trim-out') && tool !== 'select') return;
     e.preventDefault();
     e.stopPropagation();
-    setSelectedClipId(clip.id);
+    // Dragging a clip that is already part of a multi-selection moves the
+    // whole set; dragging anything else selects it first, as a click would.
+    const movingSet = selectedClipIds.includes(clip.id) ? selectedClipIds : [clip.id];
+    if (!selectedClipIds.includes(clip.id)) setSelectedClipId(clip.id);
+    // Alt (Premiere's Alt-drag) breaks a linked pair for this gesture only.
+    const unlinked = e.altKey;
 
     const minDurEarly = Math.max(frameSec, 0.001);
     const bounds =
@@ -677,8 +759,29 @@ export function Timeline() {
         suppressClickRef.current = false;
       }, 0);
       if (d.mode === 'move') {
-        if (Math.abs(d.ghostStart - d.startSec) > 1e-6) {
-          void applyOps([{ op: 'move_clip', clip: d.clipId, start: round3(d.ghostStart) }], 'move clip');
+        const delta = d.ghostStart - d.startSec;
+        if (Math.abs(delta) > 1e-6) {
+          // One batch for the whole set, ordered so no intermediate step
+          // overlaps: moving right, the rightmost clip goes first.
+          const moving = selectedClips.filter(({ clip }) => movingSet.includes(clip.id));
+          const ordered = moving.length > 1 ? (delta > 0 ? [...moving].reverse() : moving) : moving;
+          const ops: WireEditOp[] =
+            ordered.length > 0
+              ? ordered.map(({ clip }) => ({
+                  op: 'move_clip',
+                  clip: clip.id,
+                  start: round3(Math.max(0, clip.startSeconds + delta)),
+                  ...(unlinked ? { unlinked: true } : {}),
+                }))
+              : [
+                  {
+                    op: 'move_clip',
+                    clip: d.clipId,
+                    start: round3(d.ghostStart),
+                    ...(unlinked ? { unlinked: true } : {}),
+                  },
+                ];
+          void applyOps(ops, ops.length > 1 ? `move ${ops.length} clips` : 'move clip');
         }
       } else if (d.mode === 'slip') {
         if (Math.abs(d.deltaSec) > 1e-6) {
@@ -690,12 +793,30 @@ export function Timeline() {
         }
       } else if (d.mode === 'trim-in') {
         void applyOps(
-          [{ op: 'trim_clip', clip: d.clipId, edge: 'in', to: round3(d.ghostStart), ripple: false }],
+          [
+            {
+              op: 'trim_clip',
+              clip: d.clipId,
+              edge: 'in',
+              to: round3(d.ghostStart),
+              ripple: false,
+              ...(unlinked ? { unlinked: true } : {}),
+            },
+          ],
           'trim clip head',
         );
       } else {
         void applyOps(
-          [{ op: 'trim_clip', clip: d.clipId, edge: 'out', to: round3(d.ghostStart + d.ghostDur), ripple: false }],
+          [
+            {
+              op: 'trim_clip',
+              clip: d.clipId,
+              edge: 'out',
+              to: round3(d.ghostStart + d.ghostDur),
+              ripple: false,
+              ...(unlinked ? { unlinked: true } : {}),
+            },
+          ],
           'trim clip tail',
         );
       }
@@ -703,6 +824,38 @@ export function Timeline() {
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
+
+  /**
+   * Extend the selection from the primary clip to this one, in TIMELINE
+   * order across every track — the rectangle a user means when they
+   * shift-click the far end of a run.
+   */
+  const extendSelectionTo = useCallback(
+    (clip: SummaryClip): void => {
+      if (summary === null || selectedClipId === null) {
+        setSelectedClipId(clip.id);
+        return;
+      }
+      const all: SummaryClip[] = summary.tracks.flatMap((t) => t.clips);
+      const anchor = all.find((c) => c.id === selectedClipId);
+      if (anchor === undefined) {
+        setSelectedClipId(clip.id);
+        return;
+      }
+      const lo = Math.min(anchor.startSeconds, clip.startSeconds);
+      const hi = Math.max(
+        anchor.startSeconds + anchor.durationSeconds,
+        clip.startSeconds + clip.durationSeconds,
+      );
+      const inRange = all
+        .filter((c) => c.startSeconds < hi && c.startSeconds + c.durationSeconds > lo)
+        .map((c) => c.id)
+        .filter((id) => id !== selectedClipId);
+      // The anchor stays LAST so it remains the primary selection.
+      setSelectedClipIds([...inRange, selectedClipId]);
+    },
+    [summary, selectedClipId, setSelectedClipId, setSelectedClipIds],
+  );
 
   const onChipClick = (e: ReactMouseEvent<HTMLDivElement>, clip: SummaryClip, trackId: string): void => {
     if (suppressClickRef.current) {
@@ -721,7 +874,9 @@ export function Timeline() {
       return;
     }
     setSelectedTransitionId(null);
-    setSelectedClipId(clip.id);
+    if (e.shiftKey) extendSelectionTo(clip);
+    else if (e.metaKey || e.ctrlKey) toggleSelectedClipId(clip.id);
+    else setSelectedClipId(clip.id);
   };
 
   const onTransitionClick = (id: string): void => {
@@ -729,11 +884,23 @@ export function Timeline() {
     setSelectedTransitionId((cur) => (cur === id ? null : id));
   };
 
-  /** Lock/mute are REAL document state now (set_track_props), not view state. */
-  const toggleTrackProp = (track: SummaryTrack, key: 'locked' | 'muted'): void => {
+  /**
+   * Lock, mute, solo and targeting are all REAL document state
+   * (set_track_props), not view state — the renderer and every other client
+   * read them. Track HEIGHT is the one control in this header that is not
+   * (see hooks/trackHeights.ts).
+   */
+  const VERBS: Record<'locked' | 'muted' | 'solo' | 'targeted', string> = {
+    locked: 'lock',
+    muted: 'mute',
+    solo: 'solo',
+    targeted: 'target',
+  };
+
+  const toggleTrackProp = (track: SummaryTrack, key: 'locked' | 'muted' | 'solo' | 'targeted'): void => {
     void applyOps(
       [{ op: 'set_track_props', track: track.id, [key]: track[key] !== true }],
-      `${track[key] === true ? 'un' : ''}${key === 'locked' ? 'lock' : 'mute'} ${track.name}`,
+      `${track[key] === true ? 'un' : ''}${VERBS[key]} ${track.name}`,
     );
   };
 
@@ -773,7 +940,7 @@ export function Timeline() {
       durationLabel={formatTimecode(clip.durationSeconds, fps)}
       left={clip.startSeconds * zoom}
       width={Math.max(6, clip.durationSeconds * zoom)}
-      selected={clip.id === selectedClipId}
+      selected={selectedClipIds.includes(clip.id)}
       {...(mediaById.get(clip.media)?.hasAudio === true ? { waveformMediaId: clip.media } : {})}
       onClick={(e) => onChipClick(e, clip, track.id)}
       onPointerDown={(e) => beginClipDrag(e, clip, track.id, 'move')}
@@ -808,8 +975,11 @@ export function Timeline() {
    * eight labels stacked on top of each other. The flag itself always shows.
    */
   const renderMarker = (marker: SummaryMarker, next?: SummaryMarker) => {
-    const left = marker.atSeconds * zoom;
-    const roomPx = next === undefined ? Infinity : (next.atSeconds - marker.atSeconds) * zoom;
+    // A clip marker's own time is clip-relative; the summary derives where it
+    // currently lands so the strip does not have to know the rule.
+    const at = markerAt(marker);
+    const left = at * zoom;
+    const roomPx = next === undefined ? Infinity : (markerAt(next) - at) * zoom;
     const color = MARKER_HEX[marker.color] ?? MARKER_HEX['cyan']!;
     if (renaming?.id === marker.id) {
       return (
@@ -838,19 +1008,27 @@ export function Timeline() {
     return (
       <span
         key={marker.id}
-        className="tl-marker-chip"
+        className={`tl-marker-chip ${marker.clip !== undefined ? 'clip-marker' : ''}`}
         data-testid={`marker-${marker.id}`}
         data-color={marker.color}
+        data-scope={marker.clip === undefined ? 'sequence' : 'clip'}
         role="button"
         tabIndex={-1}
-        aria-label={`Marker ${marker.name} at ${marker.atSeconds.toFixed(2)}s`}
-        title={`${marker.name} — click to seek, double-click to rename, right-click to delete`}
+        aria-label={
+          marker.clip === undefined
+            ? `Marker ${marker.name} at ${at.toFixed(2)}s`
+            : `Clip marker ${marker.name} at ${at.toFixed(2)}s (${marker.atSeconds.toFixed(2)}s into its clip)`
+        }
+        title={
+          `${marker.name}${marker.clip === undefined ? '' : ' — pinned to its clip'} — ` +
+          `click to seek, double-click to rename, right-click to delete`
+        }
         style={{
           left,
-          background: color,
+          ...(marker.clip === undefined ? { background: color } : { color }),
           ...(marker.durSeconds !== undefined ? { width: Math.max(4, marker.durSeconds * zoom) } : {}),
         }}
-        onClick={() => setPlayhead(round3(marker.atSeconds))}
+        onClick={() => setPlayhead(round3(at))}
         onDoubleClick={() => setRenaming({ id: marker.id, name: marker.name })}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -944,6 +1122,37 @@ export function Timeline() {
           onClick={addMarkerAtPlayhead}
         >
           <Flag size={14} />
+        </button>
+        <button
+          className="ghost"
+          aria-label="Add clip marker at playhead"
+          title={
+            selectedClip === null
+              ? 'Add a marker on a clip — select the clip first'
+              : 'Add a marker pinned to the selected clip (it rides with the footage through ripples)'
+          }
+          disabled={selectedClip === null}
+          onClick={addClipMarkerAtPlayhead}
+        >
+          <Tag size={14} />
+        </button>
+        <button
+          className="ghost"
+          aria-label="Link selected clips"
+          title="Link the selected clips so they move, trim and delete as one (Alt-drag overrides once)"
+          disabled={selectedClipIds.length < 2}
+          onClick={() => linkSelected(true)}
+        >
+          <Link2 size={14} />
+        </button>
+        <button
+          className="ghost"
+          aria-label="Unlink selected clips"
+          title="Break the link on the selected clips"
+          disabled={selectedLink === null}
+          onClick={() => linkSelected(false)}
+        >
+          <Link2Off size={14} />
         </button>
         <button
           className={`ghost ${markIn !== null ? 'toggled' : ''}`}
@@ -1141,15 +1350,25 @@ export function Timeline() {
               </div>
             ))}
             {displayTracks.map((track) => (
-              <div className={`tl-row ${track.kind}`} key={track.id}>
+              <div
+                className={`tl-row ${track.kind}`}
+                key={track.id}
+                style={{ height: trackHeights.pxOf(track.id, track.kind === 'audio' ? 'audio' : 'video') }}
+              >
                 <TrackHeader
                   name={track.name}
                   kindLabel={track.kind === 'video' ? 'V' : 'A'}
                   kind={track.kind === 'audio' ? 'audio' : 'video'}
                   locked={track.locked === true}
                   muted={track.muted === true}
+                  solo={track.solo === true}
+                  targeted={track.targeted === true}
                   onToggleLock={() => toggleTrackProp(track, 'locked')}
                   onToggleMute={() => toggleTrackProp(track, 'muted')}
+                  onToggleSolo={() => toggleTrackProp(track, 'solo')}
+                  onToggleTarget={() => toggleTrackProp(track, 'targeted')}
+                  onCycleHeight={() => trackHeights.cycle(track.id)}
+                  heightLabel={trackHeights.heightOf(track.id)}
                 />
                 <div
                   className="tl-lane"

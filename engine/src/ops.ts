@@ -26,6 +26,7 @@ import {
   newMediaId,
   newEffectId,
   newAnimationId,
+  newLinkId,
   newMarkerId,
   newTransitionId,
   newTrackId,
@@ -35,6 +36,7 @@ import {
   MARKER_COLORS,
   type BlendMode,
   type CropParams,
+  type LinkId,
   type MarkerColor,
   type EaseKind,
   type KineticCaptionStyle,
@@ -69,7 +71,15 @@ export type EditOp =
       /** Defaults to the full remaining media duration. */
       dur?: RationalTime;
     }
-  | { op: 'move_clip'; opId?: string; clip: string; start: RationalTime; track?: string }
+  | {
+      op: 'move_clip';
+      opId?: string;
+      clip: string;
+      start: RationalTime;
+      track?: string;
+      /** Move ONLY this clip, leaving its linked partners behind (Premiere's Alt-drag). */
+      unlinked?: boolean;
+    }
   | {
       op: 'trim_clip';
       opId?: string;
@@ -77,11 +87,35 @@ export type EditOp =
       edge: 'in' | 'out';
       /** New timeline position of that edge. */
       to: RationalTime;
-      /** Ripple: shift everything after this clip on the same track by the delta. */
+      /**
+       * Ripple: shift everything after this clip by the delta — on this track
+       * and on every TARGETED track, so a multi-track sequence stays in sync.
+       */
       ripple?: boolean;
+      /** Trim ONLY this clip, not its linked partners. */
+      unlinked?: boolean;
     }
-  | { op: 'split_clip'; opId?: string; clip: string; at: RationalTime }
-  | { op: 'delete_clip'; opId?: string; clip: string; ripple?: boolean }
+  | { op: 'split_clip'; opId?: string; clip: string; at: RationalTime; unlinked?: boolean }
+  | { op: 'delete_clip'; opId?: string; clip: string; ripple?: boolean; unlinked?: boolean }
+  | {
+      /**
+       * Link clips into one A/V unit (Doc 01 §4.12): they move, trim, split
+       * and delete together until something unlinks them. Two or more clips;
+       * linking a clip that is already in a group merges the groups.
+       */
+      op: 'link_clips';
+      opId?: string;
+      clips: string[];
+    }
+  | {
+      /**
+       * Break the link (Premiere's Unlink). Naming ONE clip of a group
+       * releases just that clip; naming the whole group dissolves it.
+       */
+      op: 'unlink_clips';
+      opId?: string;
+      clips: string[];
+    }
   | {
       op: 'set_clip_props';
       opId?: string;
@@ -302,23 +336,37 @@ export type EditOp =
   | { op: 'remove_transition'; opId?: string; transition: string }
   | {
       /**
-       * Track lock / output state (Doc 01 §4.12). A LOCKED track rejects every
-       * op that would change its clips; a MUTED track contributes nothing to
-       * the render — no audio from an audio track, no picture from a video one
-       * (Premiere's "toggle track output" eye). Never blocked by the lock
-       * itself: unlocking a locked track has to be possible.
+       * Track lock / output / solo / targeting state (Doc 01 §4.12). A LOCKED
+       * track rejects every op that would change its clips; a MUTED track
+       * contributes nothing to the render — no audio from an audio track, no
+       * picture from a video one (Premiere's "toggle track output" eye); a
+       * SOLOED track silences the others without touching their mute flags;
+       * a TARGETED track rides every ripple happening elsewhere in the
+       * sequence, which is what keeps a multi-track edit in sync. Never
+       * blocked by the lock itself: unlocking a locked track has to be
+       * possible.
        */
       op: 'set_track_props';
       opId?: string;
       track: string;
       muted?: boolean;
       locked?: boolean;
+      solo?: boolean;
+      targeted?: boolean;
     }
   | {
-      /** Add one sequence marker. Fails if a marker already sits at that time. */
+      /**
+       * Add one marker. Fails if a marker already sits at that time in the
+       * same scope. Without `clip` it is a SEQUENCE marker and `time` is
+       * sequence time; with `clip` it is a CLIP marker pinned to that clip's
+       * footage and `time` is CLIP-RELATIVE (from the clip's start), so a
+       * ripple upstream never slides the note off the moment it describes.
+       */
       op: 'add_marker';
       opId?: string;
       time: RationalTime;
+      /** Pin to a clip; `time` then counts from that clip's start. */
+      clip?: string;
       name?: string;
       color?: MarkerColor;
       /** Span marker; omit for a point marker. */
@@ -338,11 +386,14 @@ export type EditOp =
       opId?: string;
       markers: Array<{
         time: RationalTime;
+        clip?: string;
         name?: string;
         color?: MarkerColor;
         dur?: RationalTime;
         comment?: string;
       }>;
+      /** Default scope for entries that do not name a clip. */
+      clip?: string;
       /** Default colour for entries that do not name one. */
       color?: MarkerColor;
       /** Unnamed entries become "<prefix> <n>", 1-based over the whole list. */
@@ -575,6 +626,196 @@ function rippleShift(doc: SangamDocument, track: Track, from: RationalTime, delt
   }
 }
 
+/**
+ * Cut the clip that straddles `at` on this track, so the two halves can move
+ * independently when the ripple opens a gap there.
+ */
+function splitStraddling(
+  doc: SangamDocument,
+  track: Track,
+  at: RationalTime,
+  result: OpResult,
+  linkRemap: Map<string, LinkId>,
+): void {
+  for (const clip of trackClipsSorted(doc, track)) {
+    if (!(lt(clip.start, at) && lt(at, clipEnd(clip)))) continue;
+    const headDur = sub(at, clip.start);
+    const id = newClipId();
+    const tail: Clip = {
+      ...structuredClone(clip),
+      id,
+      in: add(clip.in, mul(headDur, clip.speed)),
+      dur: sub(clip.dur, headDur),
+      start: at,
+      fx: [...clip.fx],
+    };
+    const link = tailLink(clip, linkRemap);
+    if (link === undefined) delete tail.link;
+    else tail.link = link;
+    doc.clips[id] = tail;
+    clip.dur = headDur;
+    track.clips.push(id);
+    result.created.push(id);
+    // Clip markers past the cut belong to the footage that is now the tail.
+    for (const marker of clipMarkersOf(doc, clip.id)) {
+      if (!lt(marker.time, headDur)) {
+        marker.clip = id;
+        marker.time = sub(marker.time, headDur);
+      }
+    }
+    break;
+  }
+  resortTrack(doc, track);
+}
+
+/**
+ * Empty the range [start, end) on this track: a clip inside it goes, one
+ * overlapping an edge is trimmed (the tail side keeps source sync), one
+ * spanning the whole range is split in two with the middle gone. Nothing
+ * moves — this is what `overwrite_edit` consumes, and what a ripple has to
+ * take out of a targeted track before it closes the gap.
+ */
+function consumeRange(
+  doc: SangamDocument,
+  track: Track,
+  start: RationalTime,
+  end: RationalTime,
+  result: OpResult,
+  linkRemap: Map<string, LinkId>,
+): void {
+  for (const clip of trackClipsSorted(doc, track)) {
+    const cEnd = clipEnd(clip);
+    if (lte(cEnd, start) || lte(end, clip.start)) continue;
+    const keepsHead = lt(clip.start, start);
+    const keepsTail = lt(end, cEnd);
+    if (keepsHead && keepsTail) {
+      // The range bites a hole out of the middle: head keeps the clip id,
+      // the tail becomes a new clip on the far side.
+      const id = newClipId();
+      const tail: Clip = {
+        ...structuredClone(clip),
+        id,
+        in: add(clip.in, mul(sub(end, clip.start), clip.speed)),
+        dur: sub(cEnd, end),
+        start: end,
+        fx: [...clip.fx],
+      };
+      const link = tailLink(clip, linkRemap);
+      if (link === undefined) delete tail.link;
+      else tail.link = link;
+      doc.clips[id] = tail;
+      track.clips.push(id);
+      result.created.push(id);
+      clip.dur = sub(start, clip.start);
+    } else if (keepsHead) {
+      clip.dur = sub(start, clip.start);
+    } else if (keepsTail) {
+      const lost = sub(end, clip.start);
+      clip.in = add(clip.in, mul(lost, clip.speed));
+      clip.dur = sub(cEnd, end);
+      clip.start = end;
+      shiftClipMarkers(doc, clip.id, { num: -lost.num, den: lost.den }, result);
+    } else {
+      track.clips = track.clips.filter((cid) => cid !== clip.id);
+      delete doc.clips[clip.id];
+      result.warnings.push(`overwrote clip ${clip.id}`);
+    }
+  }
+  resortTrack(doc, track);
+}
+
+/**
+ * Ripple the primary track, then carry every TARGETED track along with it —
+ * the interlock that keeps a multi-track sequence in sync.
+ *
+ * `at` is the ripple point on the primary track and `delta` the time it
+ * gained or lost. A POSITIVE delta opens a gap at `at`, so a targeted track
+ * is cut there and everything after slides right. A NEGATIVE delta means the
+ * primary gave up the range [at+delta, at); a targeted track has to give up
+ * the SAME range — merely sliding it left would stack its clips on top of
+ * each other, which is not a sync fix, it is a corruption.
+ *
+ * A targeted track that is LOCKED stays put and says so: refusing the whole
+ * edit would make a ripple impossible whenever any targeted track is locked,
+ * and moving it anyway would make the lock a lie.
+ */
+function rippleTracks(
+  doc: SangamDocument,
+  primary: Track,
+  at: RationalTime,
+  delta: RationalTime,
+  result: OpResult,
+): void {
+  rippleShift(doc, primary, at, delta);
+  const linkRemap = new Map<string, LinkId>();
+  for (const lane of doc.tracks.filter((t) => t.id !== primary.id && t.targeted === true)) {
+    if (lane.locked) {
+      result.warnings.push(
+        `track ${lane.name} is targeted but locked — it did not ripple and is now out of sync`,
+      );
+      continue;
+    }
+    if (delta.num > 0) splitStraddling(doc, lane, at, result, linkRemap);
+    else if (delta.num < 0) consumeRange(doc, lane, add(at, delta), at, result, linkRemap);
+    rippleShift(doc, lane, at, delta);
+    resortTrack(doc, lane);
+  }
+}
+
+/**
+ * Splitting a linked clip must not leave head and tail in ONE group — moving
+ * the head would then drag the tail. The heads keep the original group and
+ * the tails of that group share a NEW one, so a V/A pair cut in half stays two
+ * pairs. A tail left alone in its new group is swept back to unlinked at the
+ * end of the batch.
+ */
+function tailLink(clip: Clip, remap: Map<string, LinkId>): LinkId | undefined {
+  if (clip.link === undefined) return undefined;
+  let next = remap.get(clip.link);
+  if (next === undefined) {
+    next = newLinkId();
+    remap.set(clip.link, next);
+  }
+  return next;
+}
+
+/** The other clips sharing this clip's link group (empty when it is unlinked). */
+function linkedPartners(doc: SangamDocument, clip: Clip): Clip[] {
+  if (clip.link === undefined) return [];
+  return Object.values(doc.clips).filter((c) => c.id !== clip.id && c.link === clip.link);
+}
+
+/** Clip markers belong to a clip; their times are clip-relative. */
+function clipMarkersOf(doc: SangamDocument, clipId: string) {
+  return Object.values(doc.markers ?? {}).filter((m) => m.clip === clipId);
+}
+
+/**
+ * Slide a clip's markers by `delta` clip-relative seconds — what a head trim
+ * or a slip does to the footage under them, so a note stays on the frame it
+ * describes. Markers pushed before the clip start are dropped with a warning
+ * (their footage is no longer in the cut).
+ *
+ * Keyframe animations deliberately do NOT do this: an animation is a motion
+ * the layer performs, anchored to the layer's own start, while a marker is a
+ * note about the FOOTAGE. Same storage rule, different anchor.
+ */
+function shiftClipMarkers(doc: SangamDocument, clipId: string, delta: RationalTime, result: OpResult): void {
+  let dropped = 0;
+  for (const marker of clipMarkersOf(doc, clipId)) {
+    const next = add(marker.time, delta);
+    if (next.num < 0) {
+      delete doc.markers![marker.id];
+      dropped++;
+      continue;
+    }
+    marker.time = next;
+  }
+  if (dropped > 0) {
+    result.warnings.push(`${dropped} clip marker(s) dropped: their footage is no longer in the clip`);
+  }
+}
+
 function resortTrack(doc: SangamDocument, track: Track): void {
   track.clips = trackClipsSorted(doc, track).map((c) => c.id);
 }
@@ -687,61 +928,18 @@ function threePointEdit(
   }
   const end = add(start, dur);
 
+  const linkRemap = new Map<string, LinkId>();
   if (mode === 'insert') {
-    // A clip straddling the insert point is split there, exactly like
-    // Premiere — the tail then rides the ripple with everything after it.
-    for (const clip of trackClipsSorted(doc, track)) {
-      if (lt(clip.start, start) && lt(start, clipEnd(clip))) {
-        const headDur = sub(start, clip.start);
-        const id = newClipId();
-        doc.clips[id] = {
-          ...structuredClone(clip),
-          id,
-          in: add(clip.in, mul(headDur, clip.speed)),
-          dur: sub(clip.dur, headDur),
-          start,
-          fx: [...clip.fx],
-        };
-        clip.dur = headDur;
-        track.clips.push(id);
-        result.created.push(id);
-        break;
-      }
-    }
-    rippleShift(doc, track, start, dur);
+    // The destination track is cut at the insert point and everything after
+    // it slides right; rippleTracks carries every TARGETED track along the
+    // same way, which is the whole point of an insert on a stacked sequence —
+    // picture, dialogue and music stay in sync through it.
+    splitStraddling(doc, track, start, result, linkRemap);
+    rippleTracks(doc, track, start, dur, result);
   } else {
-    for (const clip of trackClipsSorted(doc, track)) {
-      const cEnd = clipEnd(clip);
-      if (lte(cEnd, start) || lte(end, clip.start)) continue;
-      const keepsHead = lt(clip.start, start);
-      const keepsTail = lt(end, cEnd);
-      if (keepsHead && keepsTail) {
-        // The range bites a hole out of the middle: head keeps the clip id,
-        // the tail becomes a new clip on the far side.
-        const id = newClipId();
-        doc.clips[id] = {
-          ...structuredClone(clip),
-          id,
-          in: add(clip.in, mul(sub(end, clip.start), clip.speed)),
-          dur: sub(cEnd, end),
-          start: end,
-          fx: [...clip.fx],
-        };
-        track.clips.push(id);
-        result.created.push(id);
-        clip.dur = sub(start, clip.start);
-      } else if (keepsHead) {
-        clip.dur = sub(start, clip.start);
-      } else if (keepsTail) {
-        clip.in = add(clip.in, mul(sub(end, clip.start), clip.speed));
-        clip.dur = sub(cEnd, end);
-        clip.start = end;
-      } else {
-        track.clips = track.clips.filter((cid) => cid !== clip.id);
-        delete doc.clips[clip.id];
-        result.warnings.push(`overwrote clip ${clip.id}`);
-      }
-    }
+    // Overwrite changes no timing, so nothing ripples and nothing else moves:
+    // it consumes exactly what sits under the target range on this track.
+    consumeRange(doc, track, start, end, result, linkRemap);
   }
 
   const id = newClipId();
@@ -761,9 +959,15 @@ function threePointEdit(
   result.created.push(id);
 }
 
-/** The marker sitting exactly at `time`, if any (one marker per instant). */
-function markerAt(doc: SangamDocument, time: RationalTime, exceptId?: string) {
-  return Object.values(doc.markers ?? {}).find((m) => m.id !== exceptId && cmp(m.time, time) === 0);
+/**
+ * The marker sitting exactly at `time` in the same scope, if any (one marker
+ * per instant). Scope is the clip for a clip marker and the sequence
+ * otherwise: 3.0s on two different clips is two different instants.
+ */
+function markerAt(doc: SangamDocument, time: RationalTime, clip?: string, exceptId?: string) {
+  return Object.values(doc.markers ?? {}).find(
+    (m) => m.id !== exceptId && m.clip === clip && cmp(m.time, time) === 0,
+  );
 }
 
 function assertMarkerColor(color: string, path: string): asserts color is MarkerColor {
@@ -775,6 +979,18 @@ function assertMarkerColor(color: string, path: string): asserts color is Marker
 /** Seconds → a rational at millisecond resolution (the document's convention). */
 function fromSecondsExact(seconds: number): RationalTime {
   return { num: Math.max(0, Math.round(seconds * 1000)), den: 1000 };
+}
+
+/**
+ * Run one op as a consequence of another (a linked partner following its
+ * clip), folding what it created and warned about into the caller's result.
+ * The follower always carries `unlinked: true`, which is what stops a group
+ * from chasing its own tail.
+ */
+function applyLinked(doc: SangamDocument, op: EditOp, result: OpResult): void {
+  const inner = applyOne(doc, op);
+  result.created.push(...inner.created);
+  result.warnings.push(...inner.warnings);
 }
 
 function applyOne(doc: SangamDocument, op: EditOp): OpResult {
@@ -869,6 +1085,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         );
       }
       assertNoOverlap(doc, toTrack, op.start, clip.dur, clip.id);
+      const moveDelta = sub(op.start, clip.start);
       if (toTrack.id !== fromTrack.id) {
         fromTrack.clips = fromTrack.clips.filter((cid) => cid !== clip.id);
         toTrack.clips.push(clip.id);
@@ -877,6 +1094,14 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       clip.start = op.start;
       resortTrack(doc, toTrack);
       if (toTrack.id !== fromTrack.id) resortTrack(doc, fromTrack);
+      // Linked partners travel the same distance on their own tracks. They do
+      // NOT follow across tracks: the audio of a V/A pair belongs on an audio
+      // track, and dragging the picture up to V2 must not drag it there too.
+      if (op.unlinked !== true) {
+        for (const partner of linkedPartners(doc, clip)) {
+          applyLinked(doc, { op: 'move_clip', clip: partner.id, start: add(partner.start, moveDelta), unlinked: true }, result);
+        }
+      }
       return result;
     }
 
@@ -906,6 +1131,8 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
           fail('trim.negative_start', `/clips/${clip.id}`, `clip start cannot be negative`);
         }
         assertNoOverlap(doc, track, clip.start, clip.dur, clip.id);
+        // The footage slid under the clip; its markers pin frames, not offsets.
+        shiftClipMarkers(doc, clip.id, { num: -delta.num, den: delta.den }, result);
       } else {
         // New timeline end.
         if (!lt(clip.start, op.to)) {
@@ -926,11 +1153,22 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         const delta = sub(newDur, clip.dur);
         clip.dur = newDur;
         if (op.ripple) {
-          rippleShift(doc, track, oldEnd, delta);
+          rippleTracks(doc, track, oldEnd, delta, result);
         }
         assertNoOverlap(doc, track, clip.start, clip.dur, clip.id);
       }
       resortTrack(doc, track);
+      if (op.unlinked !== true) {
+        for (const partner of linkedPartners(doc, clip)) {
+          // The partner's edge lands on the same INSTANT, not the same delta:
+          // a linked pair trimmed to 4.0s is a pair that both end at 4.0s.
+          applyLinked(
+            doc,
+            { op: 'trim_clip', clip: partner.id, edge: op.edge, to: op.to, ripple: false, unlinked: true },
+            result,
+          );
+        }
+      }
       return result;
     }
 
@@ -948,8 +1186,9 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       }
       const headDur = sub(op.at, clip.start);
       const tailDur = sub(clip.dur, headDur);
+      const partners = op.unlinked === true ? [] : linkedPartners(doc, clip);
       const id = newClipId();
-      doc.clips[id] = {
+      const tail: Clip = {
         ...structuredClone(clip),
         id,
         in: add(clip.in, mul(headDur, clip.speed)),
@@ -957,10 +1196,37 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         start: op.at,
         fx: [...clip.fx],
       };
+      // Head and tail must NOT stay in one link group (moving the head would
+      // drag the tail); the tails of a group become a group of their own.
+      const splitRemap = new Map<string, LinkId>();
+      const tailGroup = tailLink(clip, splitRemap);
+      if (tailGroup === undefined) delete tail.link;
+      else tail.link = tailGroup;
+      doc.clips[id] = tail;
       clip.dur = headDur;
       track.clips.push(id);
       resortTrack(doc, track);
       result.created.push(id);
+      // A clip marker past the cut belongs to the footage that is now the tail.
+      for (const marker of clipMarkersOf(doc, clip.id)) {
+        if (!lt(marker.time, headDur)) {
+          marker.clip = id;
+          marker.time = sub(marker.time, headDur);
+        }
+      }
+      // Cut the partners at the same instant so a V/A pair stays two pairs:
+      // the heads keep the original group, every tail joins the new one.
+      for (const partner of partners) {
+        const inner = applyOne(doc, { op: 'split_clip', clip: partner.id, at: op.at, unlinked: true });
+        result.created.push(...inner.created);
+        result.warnings.push(...inner.warnings);
+        if (tailGroup !== undefined) {
+          for (const cid of inner.created) {
+            const made = doc.clips[cid];
+            if (made) made.link = tailGroup;
+          }
+        }
+      }
       return result;
     }
 
@@ -968,13 +1234,60 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       const clip = getClip(doc, op.clip);
       const track = getTrack(doc, clip.track);
       assertUnlocked(track);
+      const partners = op.unlinked === true ? [] : linkedPartners(doc, clip);
       const gap = clip.dur;
       const from = clipEnd(clip);
       track.clips = track.clips.filter((cid) => cid !== clip.id);
       delete doc.clips[clip.id];
+      // A clip marker outlives nothing: its scope just went away.
+      for (const marker of clipMarkersOf(doc, clip.id)) delete doc.markers![marker.id];
       if (op.ripple) {
-        rippleShift(doc, track, from, { num: -gap.num, den: gap.den });
+        rippleTracks(doc, track, from, { num: -gap.num, den: gap.den }, result);
       }
+      for (const partner of partners) {
+        // The ripple already closed the gap on every targeted track, so the
+        // partner's own delete must not close it a second time.
+        applyLinked(doc, { op: 'delete_clip', clip: partner.id, ripple: false, unlinked: true }, result);
+      }
+      return result;
+    }
+
+    case 'link_clips': {
+      if (op.clips.length < 2) {
+        fail('link.too_few', '/clips', `link_clips needs at least two clips`);
+      }
+      const clips = op.clips.map((cid) => getClip(doc, cid));
+      for (const clip of clips) assertClipUnlocked(doc, clip);
+      // Linking into an existing group keeps that group's id, so a third clip
+      // joining a pair does not silently re-key the pair. Two different
+      // existing groups merge into the first.
+      const existing = clips.map((c) => c.link).filter((l): l is LinkId => l !== undefined);
+      const group: LinkId = existing[0] ?? newLinkId();
+      const merged = new Set(existing.filter((l) => l !== group));
+      for (const clip of Object.values(doc.clips)) {
+        if (clip.link !== undefined && merged.has(clip.link)) clip.link = group;
+      }
+      for (const clip of clips) clip.link = group;
+      if (merged.size > 0) {
+        result.warnings.push(`merged ${merged.size} existing link group(s) into ${group}`);
+      }
+      result.created.push(group);
+      return result;
+    }
+
+    case 'unlink_clips': {
+      if (op.clips.length === 0) {
+        fail('link.no_clips', '/clips', `unlink_clips needs at least one clip`);
+      }
+      let released = 0;
+      for (const cid of op.clips) {
+        const clip = getClip(doc, cid);
+        assertClipUnlocked(doc, clip);
+        if (clip.link === undefined) continue;
+        delete clip.link;
+        released++;
+      }
+      if (released === 0) result.warnings.push(`none of those clips were linked`);
       return result;
     }
 
@@ -1121,6 +1434,9 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         }
       }
       clip.in = newIn;
+      // Slip moves the footage under a stationary clip, so its markers move
+      // with the footage (a note about a frame stays on that frame).
+      shiftClipMarkers(doc, clip.id, { num: -op.delta.num, den: op.delta.den }, result);
       return result;
     }
 
@@ -1246,7 +1562,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         segStart = add(segStart, seg.dur);
       }
       if (op.ripple !== false && delta.num !== 0) {
-        rippleShift(doc, track, oldEnd, delta);
+        rippleTracks(doc, track, oldEnd, delta, result);
       }
       resortTrack(doc, track);
       return result;
@@ -1629,6 +1945,18 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       const track = getTrack(doc, op.track);
       if (op.muted !== undefined) track.muted = op.muted;
       if (op.locked !== undefined) track.locked = op.locked;
+      // Solo and targeting are stored as their own flags and never write over
+      // mute: un-soloing has to restore exactly the mute state the user set.
+      // `false` deletes rather than persisting a default (the fields are
+      // additive, so absent must keep meaning "off").
+      if (op.solo !== undefined) {
+        if (op.solo) track.solo = true;
+        else delete track.solo;
+      }
+      if (op.targeted !== undefined) {
+        if (op.targeted) track.targeted = true;
+        else delete track.targeted;
+      }
       return result;
     }
 
@@ -1639,12 +1967,15 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (op.dur !== undefined && op.dur.num <= 0) {
         fail('marker.bad_duration', '/markers', `a span marker needs a positive duration`);
       }
-      const clash = markerAt(doc, op.time);
+      // A clip marker's time is CLIP-RELATIVE, so its scope is that clip.
+      if (op.clip !== undefined) getClip(doc, op.clip);
+      const clash = markerAt(doc, op.time, op.clip);
       if (clash) {
         fail(
           'marker.duplicate_time',
           `/markers/${clash.id}`,
-          `marker ${clash.id} ("${clash.name}") already sits at ${toSeconds(op.time).toFixed(3)}s`,
+          `marker ${clash.id} ("${clash.name}") already sits at ${toSeconds(op.time).toFixed(3)}s` +
+            (op.clip !== undefined ? ` on clip ${op.clip}` : ''),
         );
       }
       doc.markers ??= {};
@@ -1652,6 +1983,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       doc.markers[id] = {
         id,
         time: op.time,
+        ...(op.clip !== undefined ? { clip: op.clip as `c_${string}` } : {}),
         name: op.name ?? `Marker ${Object.keys(doc.markers).length + 1}`,
         color,
         ...(op.dur !== undefined ? { dur: op.dur } : {}),
@@ -1670,13 +2002,16 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       doc.markers ??= {};
       const prefix = op.namePrefix ?? 'Marker';
       let skipped = 0;
+      if (op.clip !== undefined) getClip(doc, op.clip);
       op.markers.forEach((entry, i) => {
         if (entry.time.num < 0) fail('marker.bad_time', '/markers', `marker time must be >= 0`);
         if (entry.dur !== undefined && entry.dur.num <= 0) {
           fail('marker.bad_duration', '/markers', `a span marker needs a positive duration`);
         }
+        const scope = entry.clip ?? op.clip;
+        if (entry.clip !== undefined) getClip(doc, entry.clip);
         // Re-running a beat pass must not stack a second grid on the first.
-        if (markerAt(doc, entry.time)) {
+        if (markerAt(doc, entry.time, scope)) {
           skipped++;
           return;
         }
@@ -1686,6 +2021,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         doc.markers![id] = {
           id,
           time: entry.time,
+          ...(scope !== undefined ? { clip: scope as `c_${string}` } : {}),
           name: entry.name ?? `${prefix} ${i + 1}`,
           color,
           ...(entry.dur !== undefined ? { dur: entry.dur } : {}),
@@ -1706,7 +2042,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       }
       if (op.time !== undefined) {
         if (op.time.num < 0) fail('marker.bad_time', `/markers/${marker.id}`, `marker time must be >= 0`);
-        const clash = markerAt(doc, op.time, marker.id);
+        const clash = markerAt(doc, op.time, marker.clip, marker.id);
         if (clash) {
           fail(
             'marker.duplicate_time',
@@ -1955,6 +2291,33 @@ export function applyEdits(doc: SangamDocument, ops: EditOp[]): ApplyResult | Ap
     for (const id of swept) delete draft.transitions[id];
     const last = results.at(-1);
     if (last) last.warnings.push(`removed transition(s) ${swept.join(', ')}: their cut no longer exists`);
+  }
+
+  // A link group of one is not a link — it is a clip whose partner was
+  // deleted, overwritten or split away. Sweeping it here (rather than
+  // rejecting the batch) is the same call the transition sweep makes: an
+  // ordinary edit must stay possible on linked clips.
+  const groupSizes = new Map<string, number>();
+  for (const clip of Object.values(draft.clips)) {
+    if (clip.link !== undefined) groupSizes.set(clip.link, (groupSizes.get(clip.link) ?? 0) + 1);
+  }
+  for (const clip of Object.values(draft.clips)) {
+    if (clip.link !== undefined && groupSizes.get(clip.link) === 1) delete clip.link;
+  }
+
+  // Clip markers whose clip is gone (an overwrite consumed it, say) go with
+  // it — otherwise the document fails its own referential-integrity check for
+  // a note nobody can see.
+  const orphanMarkers: string[] = [];
+  for (const marker of Object.values(draft.markers ?? {})) {
+    if (marker.clip !== undefined && !(marker.clip in draft.clips)) orphanMarkers.push(marker.id);
+  }
+  if (orphanMarkers.length > 0 && draft.markers) {
+    for (const id of orphanMarkers) delete draft.markers[id];
+    const last = results.at(-1);
+    if (last) {
+      last.warnings.push(`removed ${orphanMarkers.length} clip marker(s): their clip no longer exists`);
+    }
   }
 
   const validation = validateDocument(draft);

@@ -646,6 +646,30 @@ describe('sangam MCP server', () => {
     expect(firstText(bad)).toContain('MCP Title');
   }, 30_000);
 
+  it('import_media_from_url refuses the dangerous shapes with machine-readable codes', async () => {
+    // The tool exists, reaches the session, and its refusals arrive with the
+    // code intact — which is what lets an agent tell "ask for an https link"
+    // apart from "that host is off limits". The download happy path is proven
+    // against a real HTTP server in test/url-import.test.ts.
+    // Standalone list_media answers with a bare array (the live proxy wraps it).
+    const mediaBefore = json<unknown[]>(await call('list_media'));
+    const cases: Array<[string, string]> = [
+      ['http://example.test/a.png', 'url.scheme'],
+      ['https://127.0.0.1/a.png', 'url.blocked_host'],
+      ['https://169.254.169.254/latest/meta-data/', 'url.blocked_host'],
+      ['https://user:pw@example.test/a.png', 'url.credentials'],
+      ['file:///etc/passwd', 'url.scheme'],
+    ];
+    for (const [url, code] of cases) {
+      const res = await call('import_media_from_url', { url });
+      expect(res.isError, url).toBe(true);
+      expect(firstText(res), url).toContain(code);
+    }
+    // Nothing was added to the project by any of them.
+    const mediaAfter = json<unknown[]>(await call('list_media'));
+    expect(mediaAfter.length).toBe(mediaBefore.length);
+  }, 30_000);
+
   it('ships the four workflow recipes as MCP prompts', async () => {
     const listed = await client.listPrompts();
     expect(listed.prompts.map((p) => p.name).sort()).toEqual([

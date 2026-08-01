@@ -34,7 +34,7 @@ import {
 } from '@sangam/engine';
 import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
 import { AiJobError, runAiDoctor } from '@sangam/mcp/ai-jobs';
-import { MediaVisionError, ProjectSession } from '@sangam/mcp/session';
+import { MediaVisionError, ProjectSession, UrlImportError } from '@sangam/mcp/session';
 import { captionStyleInput, captionWordInput, editOpInput, type EditOpInput } from '@sangam/mcp/ops-schema';
 import {
   HOST_SCRIPT_COMMANDS,
@@ -93,6 +93,7 @@ const MUTATING_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'create_project',
   'open_project',
   'import_media',
+  'import_media_from_url',
   'apply_edits',
   'add_captions',
   'set_caption_style',
@@ -154,6 +155,7 @@ function guarded<A, R>(fn: (args: A) => Promise<R>): (args: A) => Promise<R | Co
     } catch (err) {
       if (err instanceof HostError) return commandError(err.code, err.message);
       if (err instanceof MediaVisionError) return commandError(err.code, err.message);
+      if (err instanceof UrlImportError) return commandError(err.code, err.message);
       if (err instanceof ScriptError) return commandError(err.code, err.message, err.detail);
       if (err instanceof TemplateStoreError) {
         return commandError(err.code, err.message, err.issues.length > 0 ? err.issues : undefined);
@@ -299,6 +301,43 @@ export function createHandlers(state: HostState): CommandHandlers {
       const s = requireSession(state);
       const { id, item } = await s.importMedia(args.path, args.copy ?? true);
       return { mediaId: id, kind: item.kind, durationSeconds: round3(toSeconds(item.dur)) };
+    }),
+
+    import_media_from_url: guarded(async (args: Args<'import_media_from_url'>) => {
+      const s = requireSession(state);
+      if (typeof args.url !== 'string') {
+        throw new HostError('bad_args', 'import_media_from_url needs a "url" string');
+      }
+      const options: {
+        fileName?: string;
+        maxBytes?: number;
+        timeoutMs?: number;
+      } = {};
+      if (args.fileName !== undefined) options.fileName = args.fileName;
+      if (args.maxBytes !== undefined) {
+        if (!Number.isFinite(args.maxBytes) || args.maxBytes <= 0) {
+          throw new HostError('bad_args', 'maxBytes must be a positive number of bytes');
+        }
+        options.maxBytes = args.maxBytes;
+      }
+      if (args.timeoutMs !== undefined) {
+        if (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0) {
+          throw new HostError('bad_args', 'timeoutMs must be a positive number of milliseconds');
+        }
+        options.timeoutMs = args.timeoutMs;
+      }
+      const res = await s.importMediaFromUrl(args.url, options);
+      return {
+        mediaId: res.id,
+        kind: res.item.kind,
+        durationSeconds: round3(toSeconds(res.item.dur)),
+        fileName: res.fileName,
+        path: res.item.path,
+        bytes: res.bytes,
+        contentType: res.contentType,
+        finalUrl: res.finalUrl,
+        redirects: res.redirects,
+      };
     }),
 
     apply_edits: guarded(async (args: Args<'apply_edits'>) => {

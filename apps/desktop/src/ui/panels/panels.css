@@ -319,6 +319,19 @@
   outline-offset: 1px;
 }
 
+/* A CLIP marker is drawn at the sequence position its clip currently puts it,
+   but it belongs to the footage, not the ruler — so it reads as a hollow flag
+   with a foot, never the same solid tick as a sequence marker. */
+.tl-marker-chip.clip-marker {
+  top: 5px;
+  height: 10px;
+  width: 5px;
+  border-radius: 1px;
+  background: transparent !important;
+  border: 1px solid currentColor;
+  border-bottom-width: 3px;
+}
+
 /* The name rides beside the flag, never inside it — a 3px chip has no room. */
 .tl-marker-label {
   position: absolute;
@@ -384,6 +397,29 @@
   min-width: 0;
 }
 
+/* Targeting rides the kind badge, where Premiere puts it. Not red: Doc 04
+   keeps red for the playhead, primary actions and Claude — a targeted track
+   reads as "lit up", white on raised. */
+.tl-head-target {
+  background: none;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  padding: 1px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.tl-head-target:hover {
+  border-color: var(--border);
+}
+
+.tl-head-target.targeted {
+  background: var(--bg-raised-2);
+  border-color: var(--text-muted);
+  color: var(--text-bright);
+}
+
 .tl-head-actions {
   margin-left: auto;
   display: inline-flex;
@@ -394,6 +430,20 @@
 .tl-head-btn {
   padding: 2px 3px;
   border-radius: 4px;
+}
+
+/* Solo: Premiere's letter, not an icon — no icon reads as "solo". */
+.tl-head-solo {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 12px;
+  min-width: 14px;
+}
+
+/* On-palette: an active solo is white-on-black, not a new accent colour. */
+.tl-head-solo.on {
+  color: var(--bg-base);
+  background: var(--text-bright);
 }
 
 .tl-corner {

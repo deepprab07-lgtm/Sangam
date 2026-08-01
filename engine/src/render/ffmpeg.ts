@@ -59,7 +59,14 @@ import {
   type Track,
   type Transition,
 } from '@sangam/formats';
-import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
+import {
+  clipAt,
+  sequenceDuration,
+  sourceTimeAt,
+  trackAudible,
+  trackVisible,
+  videoTracksBottomUp,
+} from '../timeline.js';
 import {
   TEXT_EXPR_PARAMS,
   animatableCommand,
@@ -1005,11 +1012,11 @@ function transitionSegmentSteps(
   return steps;
 }
 
-/** Visible clips at time t, bottom-up. Muted video tracks are hidden. */
+/** Visible clips at time t, bottom-up. Muted (and un-soloed) tracks are hidden. */
 function activeVideoClipsAt(doc: SangamDocument, at: RationalTime): ClipWithMedia[] {
   const active: ClipWithMedia[] = [];
   for (const track of videoTracksBottomUp(doc)) {
-    if (track.muted) continue;
+    if (!trackVisible(doc, track)) continue;
     const clip = clipAt(doc, track, at);
     if (!clip) continue;
     const media = doc.media[clip.media];
@@ -1143,7 +1150,7 @@ export class FfmpegRenderer implements Renderer {
     const maskScale = outW / seqW;
     const layers: ComposeLayer[] = [];
     for (const track of videoTracksBottomUp(doc)) {
-      if (track.muted) continue;
+      if (!trackVisible(doc, track)) continue;
       if (transitionAt(doc, track, req.at)) return null;
       const clip = clipAt(doc, track, req.at);
       if (!clip) continue;
@@ -1258,7 +1265,7 @@ export class FfmpegRenderer implements Renderer {
       };
 
       for (const track of videoTracksBottomUp(doc)) {
-        if (track.muted) continue;
+        if (!trackVisible(doc, track)) continue;
 
         const active = transitionAt(doc, track, req.at);
         if (active) {
@@ -1503,10 +1510,11 @@ export class FfmpegRenderer implements Renderer {
     }
     const durS = sec(dur);
 
-    // Audible clips across all unmuted tracks (video-track clips may carry audio).
+    // Audible clips across every track that is not muted or soloed out
+    // (video-track clips may carry audio).
     const audioEntries: ClipWithMedia[] = [];
     for (const track of doc.tracks) {
-      if (track.muted) continue;
+      if (!trackAudible(doc, track)) continue;
       for (const clip of clipsByStart(doc, track)) {
         const media = doc.media[clip.media];
         if (!media || !media.hasAudio || clip.volume <= 0) continue;
@@ -1595,7 +1603,7 @@ export class FfmpegRenderer implements Renderer {
       let runToken = 0;
 
       for (const track of videoTracksBottomUp(doc)) {
-        if (track.muted) continue;
+        if (!trackVisible(doc, track)) continue;
         const trackClips = clipsByStart(doc, track).filter((c) => {
           const media = doc.media[c.media];
           return media !== undefined && media.kind !== 'audio';

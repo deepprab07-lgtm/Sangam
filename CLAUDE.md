@@ -904,6 +904,84 @@ BYO API keys always allowed at zero markup.
     → `list_templates` → `instantiate_template` **by name** placed the design
     and `get_frame` at 5.2 s shows the filled text slot in the filled accent
     colour.
+- **2026-08-01 (Magnific/stock wave): `import_media_from_url` SHIPPED — Doc 01
+  §6's "directly into the media bin" now has its enabling piece.** Full record
+  (threat model, decision table, worked loop, stock-search scoping) in
+  `docs/engineering/mcp.md`.
+  - **The gap it closes:** there were exactly TWO ways to get bytes into a
+    project — a local filesystem path or a browser upload — so an agent
+    holding a generated image URL could do neither. Image/audio generators
+    hand back a URL; without this that URL was a dead end.
+  - **One command, ending where every import ends.** The download is the only
+    new behaviour; the bytes then go through the SAME `import_media` path a
+    dragged file takes (ffprobe, 5 GB cap, uniquifying copy into `media/`, id
+    mint), so a downloaded asset is indistinguishable from a dropped one.
+  - **Treated as the security surface it is** (`mcp/src/url-import.ts` header
+    is the full reasoning; the premise is that an agent may act on a URL it
+    read out of a transcript or a frame, per Doc 02 §10): **https only** ·
+    **no loopback/private/link-local/CGNAT/reserved addresses**, v4+v6 incl.
+    IPv4-mapped, DNS-resolved with EVERY address checked (one bad address
+    blocks the name — that is a rebinding attempt, not a coincidence) ·
+    **redirects followed by hand, capped at 5, re-checked per hop** (a public
+    URL that 302s to 127.0.0.1:5175 is the obvious bypass) · **the size cap
+    enforced DURING the stream** (Content-Length only refuses early and is
+    never trusted; default 512 MB, ceiling 5 GB) · **Content-Disposition
+    IGNORED COMPLETELY** and the name derived by us through a whitelist
+    sanitizer · extension from an allow-list, never off the wire · a wall
+    clock · **any partial download deleted** · no URL credentials · **the
+    response body never echoed** (a non-2xx reports the status only — echoing
+    it would turn a blocked-by-luck SSRF into an exfiltration channel) · GET
+    only, no caller headers, no cookies. Residual DNS-rebinding TOCTOU is
+    documented rather than hidden (undici cannot pin a socket to a checked IP).
+  - **`SANGAM_ALLOW_LOCAL_URL_IMPORT=1`** (host env) relaxes the scheme+host
+    checks for local dev and tests. An env var on purpose, like `run_script`'s
+    permission file: **no command in the API can set it**, so an agent cannot
+    enable it for itself. `import_media_from_url` is deliberately NOT in
+    `run_script`'s allow-list.
+  - **TWO REAL BUGS found by the tests.** (1) **`ffprobe` exiting 0 is not
+    proof of media** — ffmpeg's `image2` demuxer is chosen by FILE EXTENSION,
+    so a shell script served as `image/png` probes "successfully" as an image
+    with width 0/height 0 and would have landed arbitrary bytes in `media/`.
+    `importMediaFromUrl` now probes BEFORE importing and rejects a picture
+    with no pixels (URL path only — a file the user picked themselves is
+    theirs). (2) **A failed probe left an orphan in `media/`**:
+    `ProjectSession.importMedia` copies before it probes and never rolled the
+    copy back, so every failed import — including the existing drag-drop and
+    upload paths — left an unreferenced file on disk. Fixed in `importMedia`,
+    so all three paths benefit.
+  - **UI:** Media workspace gained a URL row (paste → Import from URL). The
+    BROWSER never fetches — the host does, through the command API, which is
+    what keeps every guard in one place; host refusals are shown verbatim
+    ("only https:// URLs can be imported", not "import failed").
+  - **CC0 stock search: deliberately NOT BUILT**, scoped and written up
+    instead. Pexels/Pixabay both need a per-developer API key we must not ship
+    (extractable, per-key rate limits, ToS), and **the agent already has stock
+    search** — Doc 01 §6's own framing is "through the Magnific MCP tools you
+    already use", and that server ships `stock_search`/`stock_download`. With
+    `import_media_from_url` in place, "find a CC0 sunset b-roll and put it in
+    the bin" already works. What a first-party version would take is listed in
+    mcp.md; the thing we must not ship is a search box that silently returns
+    nothing.
+  - **Tool count: 39 standalone / 34 live** (+1). It could not be compounded
+    away: not an edit op (it produces media, it does not change the document),
+    and not UI-only (an agent holding a URL is the whole use case).
+  - The Doc 01 §6 loop is documented as a worked example in mcp.md:
+    `get_frame` → the model's own image tools → `import_media_from_url` →
+    `apply_edits add_clip` → `get_frame` to LOOK. Sangam generates nothing
+    itself, by design (Doc 04 §7's ₹0 asset budget reuses the account the user
+    already has). Honest limit: `.svg` is accepted but an LGPL ffmpeg has no
+    SVG decoder, so SVG imports fail the probe — ask the generator for a PNG.
+  - Verified over the REAL running host (not just unit tests): the full loop
+    (import by URL → place → `get_frame`, frame inspected by eye), and every
+    refusal code with the dev switch OFF (`url.blocked_host` for 127.0.0.1 /
+    localhost / 169.254.169.254 / 192.168.1.1, `url.scheme` for http and
+    file://, `url.credentials`).
+  - 834 TS tests (71 formats + 374 engine + 112 mcp + 277 desktop) + 6 golden
+    cases + 125 Python. New: `mcp/test/url-import.test.ts` (20 cases against a
+    REAL local HTTP server — redirect chains, a chunked flood with no
+    Content-Length, a body that never ends, a 500 whose secret body must not
+    leak) and `apps/desktop/test/url-import-host.test.ts` (7 cases through the
+    handler map and the HTTP dev server).
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

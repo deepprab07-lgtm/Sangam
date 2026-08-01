@@ -158,6 +158,30 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
   );
 
   server.registerTool(
+    'import_media_from_url',
+    {
+      description:
+        'Download an https URL into the shared project and add it to the media bin — how GENERATED and ' +
+        'STOCK assets get in (Doc 01 §6). The user sees it appear in their bin. Use it to land an ' +
+        'image, SVG, b-roll still, music bed or voiceover you produced with your own image/audio ' +
+        'tools. Worked loop: get_frame at the moment you want → your image tool makes/upscales a still ' +
+        'from it → import_media_from_url on the result → apply_edits add_clip → get_frame to LOOK. ' +
+        'REFUSALS ARE DELIBERATE, do not work around them: https only, no loopback/private/LAN ' +
+        'addresses at any redirect hop, no credentials in the URL, a streaming byte cap and a wall ' +
+        'clock. Content-Type is a hint only — ffprobe decides, and non-media downloads are discarded. ' +
+        'The file name is derived and sanitized by the app, never taken from the server, and nothing ' +
+        'in media/ is ever overwritten.',
+      inputSchema: {
+        url: z.string().describe('Absolute https:// URL of the file to import.'),
+        fileName: z.string().optional().describe('Preferred name for the bin (sanitized; extension chosen by content).'),
+        maxBytes: z.number().int().positive().optional().describe('Streaming byte cap. Default 512 MB, ceiling 5 GB.'),
+        timeoutMs: z.number().int().positive().optional().describe('Whole-download wall clock. Default 120000.'),
+      },
+    },
+    (args) => call('import_media_from_url', args),
+  );
+
+  server.registerTool(
     'apply_edits',
     {
       description:

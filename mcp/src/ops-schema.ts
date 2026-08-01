@@ -63,17 +63,59 @@ export const editOpInput = z.discriminatedUnion('op', [
     in: timeInput.optional(),
     dur: timeInput.optional(),
   }),
-  z.object({ op: z.literal('move_clip'), opId, clip: z.string(), start: timeInput, track: z.string().optional() }),
+  z.object({
+    op: z.literal('move_clip'),
+    opId,
+    clip: z.string(),
+    start: timeInput,
+    track: z.string().optional(),
+    unlinked: z
+      .boolean()
+      .optional()
+      .describe('Move only this clip, leaving its linked A/V partners behind (Premiere Alt-drag).'),
+  }),
   z.object({
     op: z.literal('trim_clip'),
     opId,
     clip: z.string(),
     edge: z.enum(['in', 'out']),
     to: timeInput,
-    ripple: z.boolean().optional(),
+    ripple: z
+      .boolean()
+      .optional()
+      .describe('Shift what follows on this track AND on every targeted track.'),
+    unlinked: z.boolean().optional().describe('Trim only this clip, not its linked partners.'),
   }),
-  z.object({ op: z.literal('split_clip'), opId, clip: z.string(), at: timeInput }),
-  z.object({ op: z.literal('delete_clip'), opId, clip: z.string(), ripple: z.boolean().optional() }),
+  z.object({
+    op: z.literal('split_clip'),
+    opId,
+    clip: z.string(),
+    at: timeInput,
+    unlinked: z.boolean().optional().describe('Cut only this clip, not its linked partners.'),
+  }),
+  z.object({
+    op: z.literal('delete_clip'),
+    opId,
+    clip: z.string(),
+    ripple: z
+      .boolean()
+      .optional()
+      .describe('Close the gap on this track AND on every targeted track.'),
+    unlinked: z.boolean().optional().describe('Delete only this clip, not its linked partners.'),
+  }),
+  z.object({
+    op: z.literal('link_clips'),
+    opId,
+    clips: z
+      .array(z.string())
+      .min(2)
+      .describe('Clips that should move, trim, split and delete as one unit (video + its audio).'),
+  }),
+  z.object({
+    op: z.literal('unlink_clips'),
+    opId,
+    clips: z.array(z.string()).min(1).describe('Clips to release from their link group.'),
+  }),
   z.object({
     op: z.literal('set_clip_props'),
     opId,
@@ -239,11 +281,23 @@ export const editOpInput = z.discriminatedUnion('op', [
     track: z.string(),
     muted: z.boolean().optional().describe('Muted: no audio, and no picture from a video track.'),
     locked: z.boolean().optional().describe('Locked tracks reject every op that changes their clips.'),
+    solo: z
+      .boolean()
+      .optional()
+      .describe('Soloed: this track plays and the others do not. Never overwrites their mute flags.'),
+    targeted: z
+      .boolean()
+      .optional()
+      .describe('Targeted: this track rides ripples (inserts, ripple deletes) happening on other tracks.'),
   }),
   z.object({
     op: z.literal('add_marker'),
     opId,
-    time: timeInput.describe('Sequence time. One marker per instant.'),
+    time: timeInput.describe('Sequence time, or CLIP-RELATIVE time when `clip` is set. One marker per instant per scope.'),
+    clip: z
+      .string()
+      .optional()
+      .describe('Pin the marker to a clip; `time` then counts from that clip\'s start and survives ripples.'),
     name: z.string().optional(),
     color: z.enum(MARKER_COLOR_NAMES).optional(),
     dur: timeInput.optional().describe('Span marker; omit for a point marker.'),
@@ -256,6 +310,7 @@ export const editOpInput = z.discriminatedUnion('op', [
       .array(
         z.strictObject({
           time: timeInput,
+          clip: z.string().optional(),
           name: z.string().optional(),
           color: z.enum(MARKER_COLOR_NAMES).optional(),
           dur: timeInput.optional(),
@@ -264,6 +319,7 @@ export const editOpInput = z.discriminatedUnion('op', [
       )
       .min(1)
       .describe('Bulk import (beat grids, chapters). Times already marked are skipped, not rejected.'),
+    clip: z.string().optional().describe('Default scope: pin every entry that names no clip to this one.'),
     color: z.enum(MARKER_COLOR_NAMES).optional(),
     namePrefix: z.string().optional().describe('Unnamed entries become "<prefix> <n>".'),
   }),
@@ -391,6 +447,7 @@ export function toEditOp(input: EditOpInput): EditOp {
       };
       if (input.opId !== undefined) out.opId = input.opId;
       if (input.track !== undefined) out.track = input.track;
+      if (input.unlinked !== undefined) out.unlinked = input.unlinked;
       return out;
     }
     case 'trim_clip': {
@@ -402,6 +459,7 @@ export function toEditOp(input: EditOpInput): EditOp {
       };
       if (input.opId !== undefined) out.opId = input.opId;
       if (input.ripple !== undefined) out.ripple = input.ripple;
+      if (input.unlinked !== undefined) out.unlinked = input.unlinked;
       return out;
     }
     case 'split_clip': {
@@ -411,12 +469,24 @@ export function toEditOp(input: EditOpInput): EditOp {
         at: toRational(input.at),
       };
       if (input.opId !== undefined) out.opId = input.opId;
+      if (input.unlinked !== undefined) out.unlinked = input.unlinked;
       return out;
     }
     case 'delete_clip': {
       const out: Extract<EditOp, { op: 'delete_clip' }> = { op: 'delete_clip', clip: input.clip };
       if (input.opId !== undefined) out.opId = input.opId;
       if (input.ripple !== undefined) out.ripple = input.ripple;
+      if (input.unlinked !== undefined) out.unlinked = input.unlinked;
+      return out;
+    }
+    case 'link_clips': {
+      const out: Extract<EditOp, { op: 'link_clips' }> = { op: 'link_clips', clips: input.clips };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'unlink_clips': {
+      const out: Extract<EditOp, { op: 'unlink_clips' }> = { op: 'unlink_clips', clips: input.clips };
+      if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }
     case 'set_clip_props': {
@@ -672,6 +742,8 @@ export function toEditOp(input: EditOpInput): EditOp {
       const out: Extract<EditOp, { op: 'set_track_props' }> = { op: 'set_track_props', track: input.track };
       if (input.muted !== undefined) out.muted = input.muted;
       if (input.locked !== undefined) out.locked = input.locked;
+      if (input.solo !== undefined) out.solo = input.solo;
+      if (input.targeted !== undefined) out.targeted = input.targeted;
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }
@@ -680,6 +752,7 @@ export function toEditOp(input: EditOpInput): EditOp {
         op: 'add_marker',
         time: toRational(input.time),
       };
+      if (input.clip !== undefined) out.clip = input.clip;
       if (input.name !== undefined) out.name = input.name;
       if (input.color !== undefined) out.color = input.color;
       if (input.dur !== undefined) out.dur = toRational(input.dur);
@@ -692,12 +765,14 @@ export function toEditOp(input: EditOpInput): EditOp {
         op: 'add_markers',
         markers: input.markers.map((m) => ({
           time: toRational(m.time),
+          ...(m.clip !== undefined ? { clip: m.clip } : {}),
           ...(m.name !== undefined ? { name: m.name } : {}),
           ...(m.color !== undefined ? { color: m.color } : {}),
           ...(m.dur !== undefined ? { dur: toRational(m.dur) } : {}),
           ...(m.comment !== undefined ? { comment: m.comment } : {}),
         })),
       };
+      if (input.clip !== undefined) out.clip = input.clip;
       if (input.color !== undefined) out.color = input.color;
       if (input.namePrefix !== undefined) out.namePrefix = input.namePrefix;
       if (input.opId !== undefined) out.opId = input.opId;

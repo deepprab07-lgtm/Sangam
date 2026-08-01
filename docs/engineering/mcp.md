@@ -26,11 +26,11 @@ two MCP modes:
 ```
 
 - **Live mode** (`SANGAM_CONNECT_URL=http://127.0.0.1:5175`): the MCP server
-  is a **33-tool** stdio proxy onto the running app's command API. Claude
+  is a **34-tool** stdio proxy onto the running app's command API. Claude
   Desktop and the user share one live timeline. Frame-shaped results are
   converted to MCP image content. If the app is unreachable, tools return
   setup guidance.
-- **Standalone mode** (no `SANGAM_CONNECT_URL`): the **38-tool** server owns
+- **Standalone mode** (no `SANGAM_CONNECT_URL`): the **39-tool** server owns
   its own `ProjectSession` — headless editing, no app required.
   `SANGAM_PROJECT_DIR` auto-opens a project.
 
@@ -65,6 +65,8 @@ command API; it carries a deliberately small subset, not the whole surface).
 |---|---|:-:|:-:|:-:|---|
 | Session | `create_project` | ● | ● | | Live mode forwards to the app. |
 | | `open_project` | ● | ● | | |
+| Media | `import_media` | ● | ● | | Local path → ffprobe → media pool. |
+| | `import_media_from_url` | ● | ● | | **How generated and stock assets reach the bin** (Doc 01 §6). The one tool that reaches the network — see below. |
 | State | `get_project_summary` (`get_summary` on the wire) | ● | ● | ● | Cheapest orientation call; carries markers, marks, per-track muted/locked. |
 | | `get_timeline` | ● | | | Full per-clip geometry. Live mode reads the summary instead. |
 | | `get_clip` | ● | | | |
@@ -95,9 +97,9 @@ command API; it carries a deliberately small subset, not the whole surface).
 | Escape hatch | `run_script` | ● | ● | | **Off by default per project.** See below. |
 | | `check_health` | ● | ● | | |
 
-**Tool count: 38 standalone, 33 live** (37 and 32 before `export_otio`). Doc 02's
-budget is "~28, and hosts degrade past ~40–60". 38 is under the danger line but
-no longer comfortable, and the surface should not grow again without
+**Tool count: 39 standalone, 34 live** (38 and 33 before `import_media_from_url`).
+Doc 02's budget is "~28, and hosts degrade past ~40–60". 39 is under the danger
+line but no longer comfortable, and the surface should not grow again without
 compounding something. The obvious candidate, when it next matters, is the
 **eight AI-job tools**: they are eight names for one command
 (`run_ai_job {kind, mediaId, params}`) and collapsing them into a single
@@ -178,6 +180,189 @@ deliberately no software HEVC per the license guardrails), `format`
 `import_lut` / `list_luts` (store uploaded .cube files under
 `<project>/luts/` for `color.lut` effects — Claude over MCP can instead
 `add_effect` with any absolute .cube path directly).
+
+## `import_media_from_url` — the one tool that reaches the network
+
+Doc 01 §6 asks for generated and stock media to land **directly in the media
+bin**: "generate images, SVGs, b-roll stills, music and TTS through the Magnific
+MCP tools you already use, directly into the media bin; plus CC0 stock search.
+Claude orchestrates: *make a thumbnail from frame 00:12 and upscale it*."
+
+The enabling piece did not exist. There were exactly two ways to get bytes into
+a project — a local filesystem path, or a browser upload — and an agent holding
+a generated image URL could do neither. Image and audio generators hand back a
+URL; without this command that URL is a dead end.
+
+**It is one command, and it ends where every other import ends.** The download
+is the only new behaviour; once the bytes are on disk they go through the SAME
+`import_media` path a dragged file takes — ffprobe, the 5 GB cap, the
+uniquifying copy into `media/`, the id mint. A downloaded asset is
+indistinguishable from a dropped one, and nothing downstream (the bin, the
+timeline, proxies, export) needs to know where it came from.
+
+**It cost a tool slot, and nothing could be compounded to pay for it.** Unlike
+`duck_audio` or `instantiate_template` this is not an edit op — it does not
+change the document, it produces media that a later `apply_edits` places — so
+it could not ride `apply_edits`. Unlike `create_template` it cannot be UI-only:
+an agent holding a URL is the entire use case. 38 → 39.
+
+### The threat model, and every decision that follows from it
+
+The full reasoning lives at the top of `mcp/src/url-import.ts`; this is the
+summary and the *why*. The premise is the uncomfortable one: **the URL may have
+been chosen by an attacker.** Doc 02 §10 already says frame contents are data
+and never instructions — the same is true of transcripts, file names and
+anything else an agent reads. So "the model would not follow a URL it found in a
+transcript" is not a security argument, and none of the guards below assume it.
+
+| Decision | Why |
+|---|---|
+| **https only** (`url.scheme`) | Plain http can be rewritten in flight by anything on the path, and we are about to write those bytes to disk and render them. The refusal names https and suggests importing by path instead. |
+| **No loopback / private / link-local / CGNAT / multicast / reserved addresses**, v4 and v6 including IPv4-mapped (`url.blocked_host`) | The host process sits next to the user's router, their NAS, their other dev servers — and next to Sangam's own command API on 127.0.0.1:5175. `169.254.169.254` (cloud metadata) is the single most valuable SSRF target and is blocked by name in the tests. The hostname is DNS-resolved and **every** returned address is checked: one bad address blocks the whole name, because a host resolving to both a public and a private address is a rebinding attempt, not a coincidence. |
+| **Redirects followed by hand**, capped at 5, **re-checked per hop** | `redirect: 'manual'` and a loop. A public URL that 302s to `http://127.0.0.1:5175` is the obvious way around a first-hop-only check. The chain is reported in the result so a human can see where the bytes actually came from. |
+| **The size cap is enforced DURING the stream** (`url.too_large`) | `Content-Length` is used only to refuse EARLY, before a byte is read, and is otherwise not trusted. A running total cuts the body off the moment it crosses the cap. Checking afterwards would mean the disk is already full. Default 512 MB, ceiling the project's 5 GB import cap, `maxBytes` in between. |
+| **The probe decides what this is, not the header** (`url.not_media`) | `Content-Type` is a hint used for exactly one thing: picking a file extension out of a fixed allow-list. Whether the bytes are media is answered by ffprobe. **This turned out to need more than "call ffprobe"** — see the finding below. |
+| **The file name is ours, never theirs** | `Content-Disposition` is **ignored completely** — it is fully attacker-controlled and is the classic traversal vector. The URL's last path segment is a *hint* that must survive a strict whitelist (`[A-Za-z0-9 ._-]`, no leading/trailing or repeated dots, 60 chars) or it is dropped for `download`. The extension never comes off the wire either: allow-list keyed on the URL path, then on Content-Type, else `.bin`. |
+| **A wall clock** (`url.timeout`, default 120 s) | One `AbortController` covers the fetch and the body read together, so a slowloris server cannot pin a job queue slot forever. |
+| **A partial download never survives** | Bytes land in a per-download scratch dir under `<project>/cache/downloads/`. Timeout, cap, non-2xx, blocked redirect, probe rejection — all delete it. Only a complete, probed file reaches `media/`. |
+| **No credentials in the URL** (`url.credentials`) | `https://user:pw@host/x` writes a secret into project history, and `https://cdn.example.com@evil.test/` is host confusion that reads as trustworthy to a human. |
+| **The response body is never echoed** | A non-2xx reports the STATUS only. Echoing the body would turn a blocked-by-luck SSRF into a working exfiltration channel. Test-enforced: a 500 carrying `INTERNAL SECRET TOKEN` must not appear in the error. |
+| **No caller headers, no cookies, GET only** | There is no `headers` parameter, so there is no Authorization injection. If a URL needs a secret to fetch, that is a signed-URL problem for whoever generated it. |
+
+**Residual risk, stated rather than hidden.** The host check is
+check-then-fetch, and Node's `fetch` resolves the name a second time; a DNS
+entry that flips between the two lookups defeats it (classic TOCTOU rebinding).
+Closing it properly needs a socket pinned to the address we validated, which
+undici's `fetch` does not expose. What bounds the damage meanwhile: the request
+is GET with no caller-supplied headers, the response body is never reported, and
+the bytes must survive the probe before anything is added. An internal service
+can be *hit*; its contents cannot come *back* through this tool.
+
+### Two real bugs the tests found
+
+1. **`ffprobe` exiting 0 is not proof of media.** ffmpeg's `image2` demuxer is
+   selected by **file extension**, not by content. So a shell script served as
+   `image/png` — and therefore named `.png` by our own extension chooser —
+   probes "successfully" as an image2 stream with `width: 0`, `height: 0`,
+   `probe_score: 50`, and the engine's `probeMedia` accepts it. Without a gate,
+   a hostile server could land arbitrary bytes in the user's `media/`
+   directory. `importMediaFromUrl` now probes *before* importing and insists
+   the answer is real: a picture with no pixels is not a picture, and audio with
+   no audible stream is not audio. **This gate is on the URL path only** — a
+   file the user picked out of their own file manager is theirs, and refusing
+   to import something they can see would be the wrong kind of strict.
+
+2. **A failed probe used to leave an orphan in `media/`.** `ProjectSession.
+   importMedia` copies before it probes (ffprobe needs a file), and the copy was
+   never rolled back when the probe threw — so every failed import, including
+   the existing drag-drop and upload paths, left a file on disk that no document
+   referenced: invisible in the bin, but there, and in the way of the next
+   import of that name. Fixed in `importMedia` itself, so all three paths
+   benefit.
+
+`SANGAM_ALLOW_LOCAL_URL_IMPORT=1` in the **host environment** relaxes the scheme
+and loopback checks for local development and the test suite. It is an
+environment variable on purpose, for the same reason `run_script`'s gate is a
+file a human writes: **no command in the Sangam API can set it**, so an agent
+cannot turn it on for itself. `SANGAM_URL_IMPORT_TIMEOUT_MS` overrides the wall
+clock the same way.
+
+`import_media_from_url` is deliberately **not** in `run_script`'s allow-list.
+Fifty local imports in one script is the long tail the escape hatch exists for;
+fifty network fetches in one call is a different risk profile (and a different
+failure mode) that should be asked for one at a time until there is a reason.
+
+### The worked loop: "make a thumbnail from frame 00:12 and upscale it"
+
+This is the sentence in Doc 01 §6, and it is now a real sequence. The capability
+is worthless if nobody knows the loop exists, so:
+
+```
+1. get_frame { at: 12, width: 1280 }
+       → Claude SEES the moment and confirms it is the right one.
+         (get_contact_sheet first if the moment still has to be found.)
+
+2. <Claude's own image tools>          ← NOT Sangam tools
+       The frame is already in the conversation as image content, so an
+       image tool can work from it: generate a thumbnail composition, upscale
+       it, remove a background, make an SVG. Magnific's images_upscale /
+       images_generate / images_to_svg are the ones Doc 04 §7's asset manifest
+       assumes; anything that returns a URL works. Result: an https URL.
+
+3. import_media_from_url { url: "<that URL>", fileName: "thumbnail 00_12" }
+       → the asset is now ordinary project media with a real media id.
+         The user watches it appear in their bin (live mode bumps seq).
+
+4. apply_edits { ops: [{ op: "add_clip", track: "<t_…>", media: "<m_…>",
+                         start: 0, dur: 3 }] }
+       → placed on the timeline. It is a normal clip: croppable, gradable,
+         keyframable, exportable. Nothing is baked.
+
+5. get_frame { at: 1.5 }
+       → LOOK at it in place. This is the step that catches "the upscaler
+         returned a 512px image and it is soft at 1080p".
+```
+
+Notes that matter in practice:
+
+- **Sangam does not generate anything.** Step 2 is the model's own tools, not a
+  Sangam tool, and that is the design: Doc 04 §7 budgets ₹0 for assets by
+  reusing the generation account the user already has. Adding a
+  `generate_image` tool would mean shipping an API key, a second billing
+  relationship and a vendor lock — for a capability the agent already has.
+- **`fileName` is worth passing.** It is what the user will read in their bin at
+  2 a.m. `thumbnail 00_12` beats `a7f3c9d2-4b1e`.
+- **SVG is honestly limited.** `.svg` is in the extension allow-list because
+  Doc 01 §6 asks for SVGs, but an LGPL ffmpeg build has no SVG decoder, so an
+  SVG import fails at the probe with `url.not_media`. Ask the generator for a
+  PNG. (Rasterizing SVG needs the Skia path from Doc 02 §3.1, which is not
+  built yet.)
+- **Audio works the same way.** A generated music bed or a TTS URL imports as
+  audio media and is placed with `add_clip` on an audio track — the same shape
+  as `tts_voiceover`'s output, which also arrives as new media that a separate
+  `apply_edits` places.
+
+### CC0 stock search: NOT BUILT, and why
+
+Doc 01 §6 also asks for "plus CC0 stock search". This was scoped and
+**deliberately not built.** The reasoning, so nobody re-litigates it from
+scratch:
+
+- **Pexels and Pixabay both require a per-developer API key.** We cannot ship
+  one: it would be extracted from the binary within a day, its rate limit is
+  per-key so every user would throttle every other user, and both Terms of
+  Service forbid distributing the key. That leaves "the user supplies a key",
+  which means an onboarding step, a settings surface, and a key to store — for
+  a search box.
+- **The agent already has stock search.** Doc 01 §6's own framing is "through
+  the Magnific MCP tools you already use", and that server ships
+  `stock_search` / `stock_download` / `stock_to_creation`. With
+  `import_media_from_url` in place, "find me a CC0 sunset b-roll and put it in
+  the bin" is already a working sentence: the agent searches with the tools it
+  has and imports the result URL. Building a second, worse, key-requiring
+  Pexels client inside Sangam would duplicate that and add a tool slot we are
+  trying not to spend.
+- **The thing we must not ship is a search box that silently returns nothing.**
+  A panel that needs a key nobody has, failing quietly, is worse than no panel.
+
+**What it would take, if the answer changes.** In rough order: (1) a
+`stockApiKey` in the same place the Anthropic key lives today
+(`apps/desktop/src/ui/agent/provider.ts` reads it out of `localStorage`, and
+`prefs.ts` is the pattern) — note that it must ALSO be readable by the host,
+because the search request should not come from the renderer for the same
+reason the download does not; (2) a `search_stock` host command
+(provider, query, page, orientation) returning normalized
+`{id, previewUrl, downloadUrl, author, license, sourceUrl}`; (3) a Media
+workspace panel with a results grid whose empty state, when no key is
+configured, says plainly *what* is needed and *where to get it* (both providers
+issue free keys instantly) rather than showing zero results; (4) attribution
+capture — Pexels' licence does not require credit but asks for it, and the
+bundled sample project's licence manifest (Doc 04 §7: "CI fails on unknowns")
+should record where each asset came from; (5) the import itself is already
+done — it is `import_media_from_url` on `downloadUrl`. Estimated one focused
+session. It is a product decision (do we want a key-gated feature in a
+local-first app?) more than an engineering one, which is why it is written down
+here instead of half-built.
 
 ## `export_otio` — why the drop list is part of the tool result
 

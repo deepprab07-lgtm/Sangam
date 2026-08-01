@@ -18,6 +18,7 @@ export type ClipId = `c_${string}`;
 export type EffectId = `fx_${string}`;
 export type CaptionTrackId = `cap_${string}`;
 export type CaptionItemId = `w_${string}`;
+export type LinkId = `lk_${string}`;
 
 export interface ProjectSettings {
   width: number;
@@ -74,6 +75,35 @@ export interface Track {
   clips: ClipId[];
   muted: boolean;
   locked: boolean;
+  /**
+   * Solo (Doc 01 §4.12). A SEPARATE flag from `muted`, deliberately: the
+   * renderer combines the two, so soloing never writes over the mute state a
+   * user set by hand and un-soloing restores exactly what was there before.
+   * (The alternative — muting the other tracks on solo — is the classic bug:
+   * un-solo then has nothing to restore from and unmutes tracks that were
+   * muted on purpose.)
+   *
+   * Scope: a soloed VIDEO track hides every other video track's picture; a
+   * solo anywhere silences every non-soloed track's audio, because "solo the
+   * music" that leaves camera audio playing is not a solo. Mute still wins —
+   * a muted, soloed track contributes nothing.
+   */
+  solo?: boolean;
+  /**
+   * Track targeting (Doc 01 §4.12's V1…Vn / A1…An toggles). Optional and
+   * additive: a document written before this loads with nothing targeted, and
+   * a three-point edit still always affects the track it names.
+   *
+   * We merge Premiere's TWO concepts — track targeting (where a source-monitor
+   * edit lands) and sync lock (which tracks ripple when something else
+   * ripples) — into this one flag, and it means the second: **this track
+   * participates in ripples happening elsewhere in the sequence**. The
+   * destination of a three-point edit is the op's own `track`, so the
+   * distinction buys two toggles per header for a difference most editors
+   * never name; the interlock they DO need is the one that keeps a
+   * multi-track sequence in sync through an insert.
+   */
+  targeted?: boolean;
 }
 
 export interface CropParams {
@@ -183,6 +213,18 @@ export interface Clip {
   speed: RationalTime;
   /** Linear gain 0..2 applied to this clip's audio. */
   volume: number;
+  /**
+   * Linked A/V group (Doc 01 §4.12). Clips sharing a link id move, trim,
+   * split and delete as ONE unit — the video on V1 and its audio on A1.
+   *
+   * A GROUP ID rather than a pointer to a partner, deliberately: a pointer
+   * pair has two copies of one fact and a way to disagree (A says it is
+   * linked to B, B says nothing), and it cannot express the three-clip case
+   * (a camera angle plus two mic tracks). Breaking the link is deleting the
+   * field — Premiere's Unlink — and every op that propagates takes an
+   * `unlinked` escape hatch for the one-off (Premiere's Alt-drag).
+   */
+  link?: LinkId;
 }
 
 export interface Effect {
@@ -296,25 +338,33 @@ export const MARKER_COLORS = [
 export type MarkerColor = (typeof MARKER_COLORS)[number];
 
 /**
- * A SEQUENCE marker: a named, coloured point (or span) on the timeline.
+ * A marker: a named, coloured point (or span) on the timeline or on one clip.
  *
- * Premiere has both sequence markers and clip markers. v1 ships sequence
- * markers only, because every job markers exist to do here is a sequence job:
- * beat grids from `detect_beats`, chapter points, "fix this" notes, and the
- * fourth snapping candidate. Clip markers are the smaller half of the feature
- * and carry a real design constraint — like keyframe animations, they must be
- * CLIP-RELATIVE so they survive moves, trims and ripples — so they arrive
- * additively later as an optional `clip` field plus clip-relative `time`,
- * rather than being half-built now with sequence time and silently sliding
- * off their footage the first time someone ripples a cut.
+ * Premiere has both sequence markers and clip markers, and so do we — but
+ * they were built in that order for a reason. A SEQUENCE marker (no `clip`)
+ * stores sequence time: beat grids from `detect_beats`, chapter points, "fix
+ * this" notes, and the fourth snapping candidate are all sequence jobs. A
+ * CLIP marker (`clip` set) stores **clip-relative** time, exactly like a
+ * keyframe animation, because the alternative — sequence time — slides every
+ * note off its footage the first time someone ripples a cut upstream. Nothing
+ * anywhere converts one into the other implicitly; `time` means what `clip`
+ * says it means.
  *
  * Track-level markers were not considered: Premiere has none, and a marker
  * that belongs to one lane of a stack is a clip marker wearing a hat.
  */
 export interface Marker {
   id: MarkerId;
-  /** Position in SEQUENCE time. */
+  /**
+   * Position: SEQUENCE time for a sequence marker, CLIP-RELATIVE time (from
+   * the clip's own start, before speed) when `clip` is set.
+   */
   time: RationalTime;
+  /**
+   * The clip this marker is pinned to (additive in v1). Present = a clip
+   * marker, and `time` is clip-relative; absent = a sequence marker.
+   */
+  clip?: ClipId;
   name: string;
   color: MarkerColor;
   /** Span markers (Premiere's duration markers); absent = a point marker. */

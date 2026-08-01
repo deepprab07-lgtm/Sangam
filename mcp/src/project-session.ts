@@ -20,6 +20,7 @@ import {
   ProjectStore,
   importMedia,
   otioDurationSeconds,
+  probeMedia,
   sequenceDuration,
   sourceTimeAt,
   writeOtio,
@@ -46,6 +47,19 @@ import {
 import { runFfmpeg, sec } from './ffmpeg.js';
 import { JobQueue, type Job } from './jobs.js';
 import { runTranscribe, type TranscribeOutcome } from './transcribe.js';
+import {
+  DEFAULT_URL_IMPORT_TIMEOUT_MS,
+  UrlImportError,
+  downloadToFile,
+  type UrlDownloadOptions,
+} from './url-import.js';
+
+export { UrlImportError } from './url-import.js';
+export {
+  DEFAULT_URL_IMPORT_BYTES,
+  DEFAULT_URL_IMPORT_TIMEOUT_MS,
+  MAX_URL_IMPORT_BYTES,
+} from './url-import.js';
 
 async function exists(path: string): Promise<boolean> {
   return access(path)
@@ -209,19 +223,128 @@ export class ProjectSession {
       throw new Error(`file not found: ${sourcePath}`);
     }
     let mediaPath = sourcePath;
+    let copied = false;
     if (copy) {
       mediaPath = await this.uniqueMediaDestination(sourcePath);
       await copyFile(sourcePath, mediaPath);
+      copied = true;
     }
-    const draft = structuredClone(this.store.doc);
-    // Stored absolute: the Phase 0 renderer resolves relative paths against
-    // process cwd, not the project directory, so absolute is the correct form.
-    const id = await importMedia(draft, mediaPath);
-    this.store.replaceDocument(draft, `import media ${basename(mediaPath)}`);
-    await this.save();
-    const item = this.store.doc.media[id];
-    if (!item) throw new Error(`import lost media ${id} (bug)`);
-    return { id, item };
+    try {
+      const draft = structuredClone(this.store.doc);
+      // Stored absolute: the Phase 0 renderer resolves relative paths against
+      // process cwd, not the project directory, so absolute is the correct form.
+      const id = await importMedia(draft, mediaPath);
+      this.store.replaceDocument(draft, `import media ${basename(mediaPath)}`);
+      await this.save();
+      const item = this.store.doc.media[id];
+      if (!item) throw new Error(`import lost media ${id} (bug)`);
+      return { id, item };
+    } catch (err) {
+      // The copy happens BEFORE the probe (ffprobe needs a file), so a probe
+      // failure used to leave an orphan in media/ that no document referenced —
+      // invisible in the bin, but there on disk and in the way of the next
+      // import of the same name. Roll our own copy back; a file the caller
+      // already had on disk is of course left alone.
+      if (copied) await rm(mediaPath, { force: true }).catch(() => {});
+      throw err;
+    }
+  }
+
+  /**
+   * Doc 01 §6's missing link: put a URL's contents in the media bin.
+   *
+   * The download is the only new thing here. Once the bytes are on disk they go
+   * through the SAME `importMedia` path a dragged file takes — ffprobe, the
+   * 5 GB cap, the uniquifying copy into media/, the id mint — so a downloaded
+   * asset is indistinguishable from one the user dropped, and nothing
+   * downstream needs to know where it came from.
+   *
+   * Every security decision lives in `url-import.ts`; read the header there
+   * before changing this. The short version: https only, no loopback/private
+   * hosts, redirects re-checked per hop, the size cap enforced while
+   * streaming, the file name derived by us and never taken from the wire, a
+   * wall clock on the whole thing, and a partial download deleted rather than
+   * kept.
+   *
+   * `SANGAM_ALLOW_LOCAL_URL_IMPORT=1` in the host environment relaxes the
+   * scheme and host checks for local development and the test suite. It is an
+   * environment variable on purpose: no command in the Sangam API can set it,
+   * so an agent cannot turn it on for itself.
+   */
+  async importMediaFromUrl(
+    url: string,
+    options: UrlDownloadOptions = {},
+  ): Promise<{
+    id: string;
+    item: MediaItem;
+    fileName: string;
+    bytes: number;
+    contentType: string | null;
+    finalUrl: string;
+    redirects: string[];
+  }> {
+    const envTimeout = Number(process.env['SANGAM_URL_IMPORT_TIMEOUT_MS']);
+    const resolved: UrlDownloadOptions = {
+      allowLocal: options.allowLocal ?? process.env['SANGAM_ALLOW_LOCAL_URL_IMPORT'] === '1',
+      timeoutMs:
+        options.timeoutMs ??
+        (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : DEFAULT_URL_IMPORT_TIMEOUT_MS),
+      ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+      ...(options.fileName !== undefined ? { fileName: options.fileName } : {}),
+    };
+    const download = await downloadToFile(url, join(this.cacheDir, 'downloads'), resolved);
+    try {
+      // PROBE BEFORE IMPORTING, and insist the answer is real media.
+      //
+      // "ffprobe decides" turned out to be weaker than it sounds, and the test
+      // suite caught it: ffmpeg's `image2` demuxer is selected by FILE
+      // EXTENSION, not by content, so a shell script served as image/png (and
+      // therefore named .png by our own extension chooser) probes "successfully"
+      // as an image2 stream with width 0, height 0 and probe_score 50. The
+      // engine's probeMedia is happy with that, so without this gate a hostile
+      // server could land arbitrary bytes in the user's media/ directory.
+      //
+      // A picture with no pixels is not a picture. This runs on the URL path
+      // only: a file the user picked off their own disk is theirs, and refusing
+      // to import something they can see in their file manager would be the
+      // wrong kind of strict.
+      const probed = await probeMedia(download.path);
+      const noPixels = (probed.width ?? 0) <= 0 || (probed.height ?? 0) <= 0;
+      const noSound = !probed.hasAudio || toSeconds(probed.dur) <= 0;
+      if ((probed.kind === 'image' || probed.kind === 'video') && noPixels) {
+        throw new Error(
+          `ffprobe read it as ${probed.kind} but reports no picture (${probed.width ?? 0}x${probed.height ?? 0}) ` +
+            '— ffmpeg picks its image demuxer by file extension, so this is what a non-media file ' +
+            'served under a media Content-Type looks like',
+        );
+      }
+      if (probed.kind === 'audio' && noSound) {
+        throw new Error('ffprobe read it as audio but reports no audible stream');
+      }
+      const { id, item } = await this.importMedia(download.path, true);
+      return {
+        id,
+        item,
+        fileName: basename(item.path),
+        bytes: download.bytes,
+        contentType: download.contentType,
+        finalUrl: download.finalUrl,
+        redirects: download.redirects,
+      };
+    } catch (err) {
+      // ffprobe rejecting the bytes is the normal case here: the Content-Type
+      // said one thing and the file is something else. Say so plainly instead
+      // of leaking an ffmpeg command line.
+      throw new UrlImportError(
+        'url.not_media',
+        `downloaded ${download.bytes} bytes from ${download.finalUrl} but they are not media Sangam can ` +
+          `read (${err instanceof Error ? err.message : String(err)}). Nothing was added to the project.`,
+      );
+    } finally {
+      // The scratch copy goes whether the import worked or not — media/ has
+      // the real one.
+      await rm(download.scratchDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   private async uniqueMediaDestination(sourcePath: string): Promise<string> {

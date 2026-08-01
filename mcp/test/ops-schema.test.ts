@@ -363,3 +363,57 @@ describe('instantiate_template', () => {
     );
   });
 });
+
+describe('track state, links and clip markers', () => {
+  it('carries solo and targeting through set_track_props, omitting what was not asked for', () => {
+    expect(parse({ op: 'set_track_props', track: 't_1', solo: true })).toEqual({
+      op: 'set_track_props',
+      track: 't_1',
+      solo: true,
+    });
+    expect(parse({ op: 'set_track_props', track: 't_1', targeted: false })).toEqual({
+      op: 'set_track_props',
+      track: 't_1',
+      targeted: false,
+    });
+  });
+
+  it('passes the `unlinked` override on every gesture that propagates through a link', () => {
+    for (const op of [
+      { op: 'move_clip', clip: 'c_1', start: 2, unlinked: true },
+      { op: 'trim_clip', clip: 'c_1', edge: 'out', to: 2, unlinked: true },
+      { op: 'split_clip', clip: 'c_1', at: 2, unlinked: true },
+      { op: 'delete_clip', clip: 'c_1', unlinked: true },
+    ]) {
+      expect(parse(op)).toMatchObject({ unlinked: true });
+    }
+  });
+
+  it('link_clips needs two clips; unlink_clips needs one', () => {
+    expect(parse({ op: 'link_clips', clips: ['c_1', 'c_2'] })).toEqual({
+      op: 'link_clips',
+      clips: ['c_1', 'c_2'],
+    });
+    expect(() => editOpInput.parse({ op: 'link_clips', clips: ['c_1'] })).toThrow();
+    expect(parse({ op: 'unlink_clips', clips: ['c_1'] })).toEqual({ op: 'unlink_clips', clips: ['c_1'] });
+    expect(() => editOpInput.parse({ op: 'unlink_clips', clips: [] })).toThrow();
+  });
+
+  it('scopes a marker to a clip, on one marker and in bulk', () => {
+    expect(parse({ op: 'add_marker', time: 1.5, clip: 'c_1', name: 'Punch in' })).toEqual({
+      op: 'add_marker',
+      time: { num: 3, den: 2 },
+      clip: 'c_1',
+      name: 'Punch in',
+    });
+    const bulk = parse({
+      op: 'add_markers',
+      clip: 'c_1',
+      markers: [{ time: 1 }, { time: 2, clip: 'c_2' }],
+    });
+    expect(bulk).toMatchObject({ clip: 'c_1' });
+    expect((bulk as { markers: Array<Record<string, unknown>> }).markers[1]).toMatchObject({ clip: 'c_2' });
+    // A sequence marker still carries no scope at all.
+    expect(parse({ op: 'add_marker', time: 1 })).toEqual({ op: 'add_marker', time: { num: 1, den: 1 } });
+  });
+});

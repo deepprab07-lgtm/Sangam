@@ -43,6 +43,34 @@ export function audioTracks(doc: SangamDocument): Track[] {
   return doc.tracks.filter((t) => t.kind === 'audio');
 }
 
+/**
+ * Does this track put a picture on screen? (Doc 01 §4.12 mute + solo.)
+ *
+ * Mute wins over solo — a muted track you also soloed is still off, which is
+ * what "muted" has to keep meaning. Solo is scoped to the picture by track
+ * KIND: soloing an audio track must not black out the programme, so only a
+ * soloed VIDEO track hides other video.
+ */
+export function trackVisible(doc: SangamDocument, track: Track): boolean {
+  if (track.muted) return false;
+  const soloed = doc.tracks.some((t) => t.kind === 'video' && t.solo === true && !t.muted);
+  return !soloed || track.solo === true;
+}
+
+/**
+ * Does this track contribute to the mix? (Video tracks carry audio too — a
+ * camera clip's sound plays from the video track it sits on.)
+ *
+ * Here solo is NOT scoped by kind: "solo the music track" that leaves the
+ * camera audio playing is not a solo. Any soloed track anywhere silences
+ * every track that is not soloed.
+ */
+export function trackAudible(doc: SangamDocument, track: Track): boolean {
+  if (track.muted) return false;
+  const soloed = doc.tracks.some((t) => t.solo === true && !t.muted);
+  return !soloed || track.solo === true;
+}
+
 /** The clip active on a track at time T, if any. */
 export function clipAt(doc: SangamDocument, track: Track, t: RationalTime): Clip | undefined {
   for (const cid of track.clips) {
@@ -137,6 +165,10 @@ export interface TimelineSummary {
      */
     muted?: boolean;
     locked?: boolean;
+    /** Soloed: this track plays, the others do not (see trackAudible). */
+    solo?: boolean;
+    /** Targeted: this track rides ripples happening elsewhere in the sequence. */
+    targeted?: boolean;
     clipCount: number;
     clips: Array<{
       id: string;
@@ -149,6 +181,8 @@ export interface TimelineSummary {
       /** Present when hasCrop — the full params, so UIs can edit in place. */
       crop?: CropParams;
       fxCount: number;
+      /** Linked A/V group id; clips sharing it edit as one unit. */
+      link?: string;
     }>;
   }>;
   captionTracks: Array<{
@@ -177,7 +211,19 @@ export interface TimelineSummary {
    */
   markers?: Array<{
     id: string;
+    /**
+     * The marker's own stored time: sequence seconds, or CLIP-RELATIVE
+     * seconds when `clip` is set (the same convention `animations` uses).
+     */
     atSeconds: number;
+    /** Set on a CLIP marker — the clip it is pinned to. */
+    clip?: string;
+    /**
+     * Where a clip marker currently lands on the timeline, so a UI can draw
+     * it without joining against the clip list. Absent on sequence markers,
+     * where `atSeconds` is already sequence time.
+     */
+    sequenceSeconds?: number;
     name: string;
     color: MarkerColor;
     /** Present only on span markers. */
@@ -220,6 +266,8 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
       name: track.name,
       muted: track.muted,
       locked: track.locked,
+      solo: track.solo === true,
+      targeted: track.targeted === true,
       clipCount: track.clips.length,
       clips: track.clips
         .map((cid) => doc.clips[cid])
@@ -235,6 +283,7 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
           hasCrop: clip.crop !== undefined,
           ...(clip.crop !== undefined ? { crop: clip.crop } : {}),
           fxCount: clip.fx.length,
+          ...(clip.link !== undefined ? { link: clip.link } : {}),
         })),
     })),
     captionTracks: doc.captionTracks.map((cap) => ({
@@ -259,15 +308,24 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
       })),
     })),
     markers: Object.values(doc.markers ?? {})
-      .sort((a, b) => cmp(a.time, b.time))
-      .map((m) => ({
-        id: m.id,
-        atSeconds: toSeconds(m.time),
-        name: m.name,
-        color: m.color,
-        ...(m.dur !== undefined ? { durSeconds: toSeconds(m.dur) } : {}),
-        ...(m.comment !== undefined ? { comment: m.comment } : {}),
-      })),
+      .map((m) => {
+        // A clip marker's stored time is clip-relative; its sequence position
+        // is derived here so nothing downstream has to know the rule.
+        const carrier = m.clip !== undefined ? doc.clips[m.clip] : undefined;
+        return {
+          id: m.id,
+          atSeconds: toSeconds(m.time),
+          ...(m.clip !== undefined ? { clip: m.clip } : {}),
+          ...(carrier !== undefined
+            ? { sequenceSeconds: toSeconds(add(carrier.start, m.time)) }
+            : {}),
+          name: m.name,
+          color: m.color,
+          ...(m.dur !== undefined ? { durSeconds: toSeconds(m.dur) } : {}),
+          ...(m.comment !== undefined ? { comment: m.comment } : {}),
+        };
+      })
+      .sort((a, b) => (a.sequenceSeconds ?? a.atSeconds) - (b.sequenceSeconds ?? b.atSeconds)),
     marks: {
       inSeconds: doc.marks?.in !== undefined ? toSeconds(doc.marks.in) : null,
       outSeconds: doc.marks?.out !== undefined ? toSeconds(doc.marks.out) : null,

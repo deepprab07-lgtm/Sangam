@@ -258,9 +258,11 @@ export function validateDocument(doc: unknown): ValidationResult {
     }
   }
 
-  // Markers: one per instant. Two markers on the same frame are two labels
-  // fighting for one pixel of ruler — Premiere refuses it too, and the rule is
-  // what makes re-running a beat pass idempotent.
+  // Markers: one per instant, PER SCOPE. Two markers on the same frame are
+  // two labels fighting for one pixel of ruler — Premiere refuses it too, and
+  // the rule is what makes re-running a beat pass idempotent. A clip marker
+  // scopes to its clip: its time is clip-relative, so "3.0" on two different
+  // clips is two different instants and both are legal.
   const markerTimes = new Map<string, string>();
   for (const marker of Object.values(d.markers ?? {})) {
     if (marker.dur !== undefined && marker.dur.num <= 0) {
@@ -270,7 +272,15 @@ export function validateDocument(doc: unknown): ValidationResult {
         message: `marker ${marker.id} has a non-positive duration`,
       });
     }
-    const key = String(marker.time.num / marker.time.den);
+    if (marker.clip !== undefined && !(marker.clip in d.clips)) {
+      issues.push({
+        code: 'ref.missing_clip',
+        path: `/markers/${marker.id}`,
+        message: `marker ${marker.id} is pinned to clip ${marker.clip}, which does not exist`,
+      });
+    }
+    const scope = marker.clip ?? 'sequence';
+    const key = `${scope}@${marker.time.num / marker.time.den}`;
     const prior = markerTimes.get(key);
     if (prior !== undefined) {
       issues.push({
@@ -278,7 +288,8 @@ export function validateDocument(doc: unknown): ValidationResult {
         path: `/markers/${marker.id}`,
         message:
           `markers ${prior} and ${marker.id} share the time ` +
-          `${toSeconds(marker.time).toFixed(3)}s`,
+          `${toSeconds(marker.time).toFixed(3)}s` +
+          (marker.clip !== undefined ? ` on clip ${marker.clip}` : ''),
       });
     } else {
       markerTimes.set(key, marker.id);
