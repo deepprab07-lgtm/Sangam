@@ -378,7 +378,7 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 | `docs/product/roadmap-status.md` | Where every phase stands, honestly |
 | `docs/product/build-log.md` | The wave-by-wave history, verbatim |
 | `docs/product/open-decisions.md` | The five open product questions, with briefs |
-| `docs/product/feature-spec.md` | The motion-graphics gap: ~110 unbuilt features, what each does, and the ops/tools that drive them. **Nothing in it is built.** |
+| `docs/product/feature-spec.md` | The gap: ~110 unbuilt AE features (Parts 1–11) + the Premiere half — colour science, editorial craft, media management, delivery (Part 12). **Appendix A is the verified inventory of what IS built** — read it before calling anything a gap. |
 | `docs/product/pricing.md` | The pricing spec |
 | `docs/engineering/mcp.md` | Tool surface, the two modes, the `.mcpb` |
 | `docs/engineering/rendering.md` | The frame-server contract and the bugs that shipped |

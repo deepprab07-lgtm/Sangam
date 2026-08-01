@@ -7,10 +7,19 @@ into a lie, and this project has a rule about it.
 
 The gap analysis this expands on: Sangam ships **14 effect types** (eight
 Lumetri colour sections, Ultra Key, `transform`, `text.basic`, `text.animator`,
-`shape.basic`, `audio.gain`), **43 edit ops**, and **40 MCP tools**. Doc 01
-§4.10 promised "~60 GPU effects at 1.0 covering the top of every AE category."
-None of those categories exist. That single gap is larger than everything else
-on this list combined.
+`shape.basic`, `audio.gain`), **43 edit ops**, **51 host commands** and **40 MCP
+tools**. Doc 01 §4.10 promised "~60 GPU effects at 1.0 covering the top of every
+AE category." None of those categories exist. That single gap is larger than
+everything else on this list combined.
+
+**Read Appendix A before adding anything to this document.** Parts 1–11 are an
+After Effects parity spec; Part 12 covers the Premiere half — colour science,
+editorial craft, media management and delivery — which is most of what a working
+editor touches in a day. Appendix A is the inventory of what already ships, and
+it exists because the first draft of Part 12 listed roughly fifteen shipping
+capabilities as gaps: they were invisible to a careful reader because no
+document named them. That is the same failure `describe_capabilities` (§10.2)
+is designed to prevent, restated as a maintenance problem.
 
 ---
 
@@ -1044,7 +1053,7 @@ Ordered by **unblocking power per unit of work**, not by glamour.
 
 | Wave | Contents | Why here |
 |---|---|---|
-| **A · Foundation** | Anchor point · non-uniform scale · solids · `describe_capabilities` · frame cache | Everything else stands on these. Anchor point is arithmetic in an expression that already exists. |
+| **A · Foundation** | **Colour management (§12.1)** · anchor point · non-uniform scale · solids · `describe_capabilities` · frame cache | Everything else stands on these. Anchor point is arithmetic in an expression that already exists. Colour management joined this wave after §12 — it is a FORMAT decision, and the only item in either document that cannot be retrofitted. |
 | **B · The library** | `.sgfx` format · first 15 effects (blur ×3, glow, drop shadow, stroke, gradient ramp, fill, levels, corner pin, directional blur, mosaic, noise, echo, linear wipe) | Closes the largest gap. After `.sgfx` lands, effects 16–45 are content, not engineering. |
 | **C · Compositing** | Track mattes · bezier masks (pen tool) · layer styles · mask modes | Track mattes unlock more real work than any other single item. Needs the Skia/Rust path for paths. |
 | **D · Motion craft** | Graph editor · motion paths · trim paths · repeater · gradients · keyframe utilities | The bezier maths is already written and correct; this is mostly UI. |
@@ -1053,21 +1062,450 @@ Ordered by **unblocking power per unit of work**, not by glamour.
 | **G · Depth** | Expressions · time remapping · audio processors · variant sets | Expressions are the multiplier — an LLM writing expressions is a genuinely new capability. |
 | **H · 2.0** | 3D · particles · live templates · semantic search · explainable render | |
 
+Two waves gained members after §12 was written. **A** gained colour management.
+**B** gained warp stabilisation, which does not belong to the effect library at
+all but has nowhere better to sit and should not wait for wave F: the target
+user shoots handheld on a phone, and nothing in this project stabilises
+anything.
+
 **Reserve the format fields now.** The `.sangam` rules say the document format
-is final from day one and only the machinery underneath changes. `parent`,
-`trackMatte`, `motionBlur`, `masks[]`, `anchorX/Y`, `z`, `rotationX/Y/Z` should
+is final from day one and only the machinery underneath changes. These should
 be added to the schema as optional fields in the next format revision — even
 where nothing reads them — so a project made today opens in the version that
-implements them.
+implements them:
+
+- **Layer model:** `parent`, `trackMatte`, `motionBlur`, `masks[]`,
+  `anchorX/Y`, `z`, `rotationX/Y/Z`
+- **Colour (§12.1):** sequence `bitDepth`, `workingSpace`, `outputSpace`,
+  `linearBlending`; media `inputSpace`, `alphaMode`
+- **Media:** `pixelAspectRatio`, `sourceTimecode`, `vfrConformed`
+- **Audio:** clip `gain` separate from track `volume`, `busId`
+
+Colour is the largest field-reservation debt in the document and the one that
+invalidates existing projects if it lands late.
+
+---
+
+# Part 12 — The Premiere half, and what survived a second pass
+
+Parts 1–11 are an **After Effects parity document with almost no Premiere in
+it**. They specify compositing and motion carefully and are nearly silent on
+editorial craft, colour science, media management, delivery and interchange —
+which is most of what a working editor touches in a day.
+
+This part was produced by enumerating both reference applications' published
+feature surfaces as of mid-2026, subtracting Parts 1–11, and then **checking
+every remaining item against the code**. That last step matters: the first pass
+was a subtraction against the *spec*, and roughly fifteen shipping capabilities
+came back as false gaps because no document named them. Appendix A exists so
+that does not happen again — and that misclassification is itself the strongest
+argument for `describe_capabilities`.
+
+Everything below survived the check. Markers as before, plus **`[declined]`**
+for things deliberately ruled out.
+
+## 12.1 Colour management — the largest structural omission
+
+Eight Lumetri sections ship and `match_color` works. What does not exist is any
+definition of **what a pixel value means**. Every one of the 45 planned effects
+would operate on numbers with no declared meaning.
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| Project bit depth (8 / 16 / 32-bpc) | Whether a glow, blur or gradient bands. Motion graphics is the worst case for 8-bit stair-stepping | format + pipeline |
+| Working colour space | Rec.709 / Rec.2020 / sRGB / ACEScct. Without one, no two effects agree on what 0.5 is | format + pipeline |
+| **Linear blending** | Blurs, glows and blend modes are wrong in gamma space. This is literally why cheap tools look cheap — and blending here currently happens in **YUV**, which is further still from correct | pipeline |
+| Input space per clip, with log auto-detect | S-Log3, V-Log, C-Log, HLG tagged at import. The alternative is grading blind | op — `set_media_props` |
+| Output space, separate from working space | One grade, two deliverables (SDR + HDR) without regrading | op — `set_sequence_props` |
+| HDR delivery (PQ / HLG, peak luminance, tone map) | Every phone shoots HDR. The common failure is HDR-in, SDR-out, washed | pipeline |
+| RGB parade scope | `get_scope` has waveform, vectorscope, histogram. **Parade is the one colourists actually use for white balance**, and Doc 01 §4.5 promises it | tool param |
+| Comparison view (before/after, reference wipe, shot match) | `diff_frames` is agent-facing; this is its human counterpart | UI |
+| Eyedropper with numeric IRE/RGB read-out | Reading a value instead of estimating it | UI |
+| Grade copy/paste and linked grade groups | One grade across a group of clips, kept in sync | op |
+| Look / film-emulation preset library | Adobe's 2026 Color Mode ships ~90 emulations as tweakable presets, not baked LUTs | effect + format |
+| Per-object grading via object mask | Grade the car, not the frame. §5.3 produces the mask and never connects it to colour | op |
+| Colour labels for clips and bins | Trivial, universally used | op |
+
+**Why this ranks above everything else in the document.** Bit depth and working
+space are format decisions. Part 11 already argues for reserving fields before
+machinery lands, and this is the case that proves the rule: a project graded in
+an undefined space cannot be reinterpreted later without changing how it looks.
+
+## 12.2 Stabilisation — the absence nobody noticed
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Warp stabiliser** | The most-used single effect in Premiere. **Nothing in this project stabilises anything**, and the target user shoots handheld on a phone | tool (job) + effect |
+| Rolling shutter repair | Skewed verticals on any CMOS pan. Pairs with the above | effect |
+| 3D camera tracker | Solve a moving camera to place elements in live action. Distinct from point and planar | tool (job) |
+
+Stabilisation is job-shaped like `track_motion` and should share its tool
+rather than adding a sixth — `track_motion { mode: 'stabilise' }` returns a
+transform track that `apply_track` writes onto the clip as real, editable
+keyframes. Same tool budget, same product principle.
+
+## 12.3 Delivery — the second structural gap
+
+`start_export` covers mp4/mov/mkv/webm with x264, NVENC and VP9, optional SRT
+sidecar and burn-in. Everything a professional hand-off needs is missing.
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Mastering codecs — ProRes 422/4444, DNxHR/DNxHD** | What every client, broadcaster and colourist asks for. mp4 is a delivery format, not a master | pipeline |
+| **Export with alpha** | A lower-third for someone else to composite. Track mattes are specified in §1.5 with no way to deliver one | pipeline |
+| Image sequence export (PNG / EXR / DPX / TIFF) | Hand-off to any VFX or 3D pipeline | pipeline |
+| Still frame export | Thumbnail, poster frame, review still. `get_frame` returns a PNG already — this is a file path away | tool param |
+| Animated GIF / WebP | Social and documentation | pipeline |
+| Render queue — several outputs from one sequence | Master, proxy, review and social crop in one pass. §9.4 covers the reframe, not the encode | tool |
+| Export presets, named and shared | Every studio has house presets | format |
+| Smart rendering / pass-through of untouched segments | Do not re-encode what did not change | pipeline |
+| FCPXML / Premiere XML import and export | `export_otio` is the modern answer and the right one, but almost nothing in the creator ecosystem consumes OTIO. **XML is what the migration path is made of** | pipeline |
+| EDL export · AAF · OMF | Conform, Avid, and audio-post hand-off | pipeline |
+| Broadcast caption formats (SCC, MCC, STL, iTT, CEA-608/708) | Compliance. SRT/VTT/ASS already ship | pipeline |
+| Caption translation | Adjacent to the Hinglish wedge and to §9.8 | tool |
+| Content Credentials / C2PA provenance | Increasingly expected once a generative model touched the timeline — and this project **already records what the agent did**, so provenance is nearly free | pipeline |
+| Chapter markers in the exported file | Markers exist (Appendix A); carrying them into the container does not | pipeline |
+| Lottie-class vector export | Vector animation to an app or site with no video file. The shape and Skia paths make this reachable, and **neither Adobe app does it natively** | pipeline |
+
+## 12.4 Multicam — the largest editorial absence
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| Multicam source sequence | Group N angles into one editable clip | op |
+| **Sync by audio waveform** | The workhorse; no timecode needed | tool (job) |
+| Sync by timecode / markers / in-points | The professional path when TC exists | op |
+| Live switching with angle hotkeys | Cut a three-camera interview in one pass | UI |
+| Merged clips (dual-system audio) | Camera video + recorder audio as one clip | op |
+| Angle replacement after the fact | Change the camera at a cut without re-editing | op |
+
+**Worth doing because an agent is unusually good at it.** Waveform sync is a
+solvable correlation problem, and "cut this interview to whoever is speaking"
+is transcript-plus-diarisation — which §9.1 is already most of the way to.
+
+## 12.5 The editorial verbs still missing
+
+Appendix A.1 lists what already ships. These are the remainder.
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Roll edit** | Move the cut between two clips without changing sequence duration. The one trim verb not built | op |
+| Replace clip / replace from bin | Swap a shot, keep effects and duration | op |
+| Match frame and reverse match frame | Timeline → source at the same frame | op |
+| Extend edit to playhead | One-key trim to the current time | op |
+| Trim mode / dynamic trimming with JKL | Trim while playing, by ear. How dialogue actually gets cut | UI |
+| Add edit across all targeted tracks | `split_clip` exists; the across-tracks form does not | op |
+| Group / ungroup | Move six things as one without nesting. `link_clips` is A/V-specific | op |
+| Sequence from selection | A sequence that matches the clips dropped into it | op |
+| Nested sequence edit-in-place | Opening a nest works; editing it in context does not | op |
+| Sequence index panel | Long-form navigation; Premiere added one in June 2026 | UI |
+
+## 12.6 Media management
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Relink / offline media** | Move a drive and every project breaks, with no repair path | op + UI |
+| Transcode-on-ingest with presets | The standard fix for VFR, H.265 and long-GOP media | tool |
+| **Variable frame rate detection and conform** | Phone and mirrorless footage. The most common cause of drift in real projects | pipeline |
+| **Alpha interpretation on import** (straight vs premultiplied) | Get it wrong and every PNG logo has a black fringe. Not optional once track mattes land | op |
+| Pixel aspect ratio | Anamorphic and legacy SD. Masks store frame fractions (good); PAR is undefined | format |
+| Source timecode, drop-frame, display and burn-in | Rational `{num,den}` is better maths, but **TC is the lingua franca of every note, review and hand-off** | format + effect |
+| Subclips | A named in/out region of a source, as its own bin item | op |
+| Ingest with checksum verification | Card offload that can prove nothing was lost | tool |
+| Project manager / consolidate / collect | Trim a project to used media and hand it over | tool |
+| Media browser (preview before importing) | Scan footage without polluting the bin | UI |
+| Hover-scrub thumbnails | Scan 200 clips in ten seconds. `get_media_thumbnail` at a time already exists | UI |
+| Clip metadata and XMP | Camera, lens, date, GPS, copyright | format |
+| Layered PSD / AI import as a composition | The designer-to-motion handoff | pipeline |
+| **SVG import as native shape layers** | AE added exactly this in 2026, and it is **unusually cheap here** — the vector path is already in the stack | pipeline |
+| Image sequence import (EXR / DPX / numbered PNG) | Render output from any 3D or VFX tool | pipeline |
+| RAW and log formats (BRAW, R3D, ARRIRAW, ProRes RAW) | Decode plus debayer/ISO/WB controls | pipeline |
+| Placeholder and offline clip objects | Edit before the footage arrives | op |
+
+## 12.7 Compositing pieces §1 omitted
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Effect-level masks** | Blur only the face, glow only the edge. §1.6 masks clips, never effects | op |
+| **Effect compositing options** (blend mode + opacity per effect) | Dial an effect back to 40% without duplicating the layer | op |
+| Collapse transformations / continuous rasterisation | Vector and nested content re-rendered at final scale. Without it a logo scaled to 400% is a blurry logo | op + pipeline |
+| Preserve underlying transparency | A layer draws only where the layers beneath have alpha | op |
+| Layer switches: shy, guide, draft quality | A guide layer that never renders is used constantly | op |
+| Frame blending (whole-frame and pixel-motion) | §2.3 specifies retiming without specifying how frames are generated | op |
+| Master / essential properties on nests | Expose a few of a nest's controls to its parent. **The foundation of §9.7** | op + format |
+| Region of interest | Render only a rectangle while working — a direct multiplier on Part 8 | UI |
+| Channel isolation views (R/G/B/A, straight vs premultiplied) | Debugging a matte without this is guesswork | UI |
+| Rulers, guides, proportional grid, title/action safe | Every lower-third ever made used a safe margin | UI |
+| Align and distribute | Six items evenly spaced, one click | op |
+| Viewer snapping (edges, centres, guides) | Timeline snapping already ships; the viewer has none | UI |
+| Shutter phase | §1.7 has angle and samples; phase decides whether blur trails or leads | op |
+| Any-layer-mattes-any-layer, reused | §1.5 defaults to the layer above; modern AE allows any pairing | op |
+
+## 12.8 Rigging and the preset ecosystem
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Expression controls** (slider, angle, point, colour, checkbox, layer, dropdown) | The rigging primitive. Without them expressions can compute but nothing can be *exposed* — and §9.7 live templates are impossible | effect |
+| Convert audio to keyframes | Drive any property from amplitude. With `detect_beats` this is a whole genre of music video | op |
+| The Smoother / The Wobbler | Smooth noisy keyframes; add controlled randomness | op |
+| Auto-orient along path | A layer that turns to face where it is going | op |
+| Time-reverse keyframes · exponential scale | Two one-line utilities used constantly | op |
+| loopIn / loopOut without expressions | Cycling should not require §2.4 | op |
+| Numeric keyframe velocity / influence | §2.1 specifies the graph visually; typing exact influence is different | op |
+| Data-driven animation (CSV / JSON bound to properties) | Charts, sports graphics, election night. **An agent-native product should be unusually good at this** | op + format |
+| Puppet tool (mesh deform, pins) | Character animation from a still. Large feature, large payoff | effect + op |
+| Motion sketch | Performance-captured position keyframes | UI |
+
+`.sgt` templates already cover much of "save a look and reuse it" (Appendix
+A.5). Expression controls are what turn them into *parametric* templates.
+
+## 12.9 Typography
+
+§4.5 is honest about the animator. These are the typographic capabilities it
+does not raise.
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Variable font axis animation** | Animate weight, width, slant from one file. AE shipped this in 2026 and it is the biggest recent motion-typography feature | effect + pipeline |
+| **OpenType feature control** (ligatures, alternates, stylistic sets) | Load-bearing for **Devanagari conjuncts** — which is the wedge | pipeline |
+| Font fallback chain, per-script selection | `describe_capabilities` is specified to report which fonts carry Devanagari; nothing specifies what happens when a glyph is missing | pipeline |
+| Character panel fundamentals (kerning, leading, baseline shift, caps) | `text.animator` has tracking; the static controls are unlisted | effect |
+| Paragraph controls (justification, indents, hyphenation) | §4.5 names the text box; the controls inside it are separate work | effect |
+| Character and paragraph styles, named and linked | Change one style, update every title | format + op |
+| **Source text as a keyframable property** | Text that changes over time — counters, typewriters, data-driven titles | op |
+| Rolling and crawling titles | Credits and tickers | effect |
+| Vertical text, RTL / bidi composer | CJK and Arabic. Arabic is a shaping problem, not a layout one | pipeline |
+| Find/replace across all text layers | Rename a client across 40 titles | op |
+
+## 12.10 Audio architecture
+
+Part 7 lists six missing processors. This is the architecture that makes
+processors worth having.
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| **Submix / bus routing and sends** | Route three dialogue tracks into one chain instead of building it three times | op + format |
+| Track mixer with faders, pan and meters | Part 7 proposes `set_track_props { fx }` with no surface to drive it | UI + op |
+| **Track volume** | Clip gain ships (Appendix A.4); a track has mute/solo/lock/target and **no level** | op + format |
+| Automation modes (read / write / latch / touch) | Ride a fader and keep the keyframes | op |
+| Audio channel mapping, mono/stereo interpretation | A dual-mono interview arriving as one stereo pair | op |
+| Essential-Sound-style clip tagging | Tag once; ducking, loudness target and EQ defaults all become correct | op |
+| Music remix to a target duration | Retime a bed to exactly 47s with musical edits, not a fade. Pairs with `detect_beats` | tool (job) |
+| De-esser, de-hum, de-reverb, pitch shift | The rest of the standard repair kit | effect |
+| Record voiceover to the timeline | `tts_voiceover` exists; a human microphone path does not | tool |
+| Audio scrubbing while dragging | Find a word by ear | UI |
+| Normalise a selection to a peak or LUFS target | Export-time loudness ships; per-clip does not | op |
+| VST3 / AU hosting | The entire third-party audio ecosystem — an ecosystem play exactly like `.sgfx` | pipeline |
+
+## 12.11 Effect catalogue delta
+
+The 45 in Part 3 cover category *tops*, which is the right instinct. These are
+the tops it misses. **All of it is content, not engineering, once `.sgfx`
+lands** — so this section should not change the roadmap order at all.
+
+| Missing | Why it is a top-of-category item |
+|---|---|
+| **The Matte category entirely** — simple choker, matte choker, refine soft/hard matte, minimax | Every key and every roto needs edge control afterwards. Part 3 has `channel.set_matte` and nothing else |
+| **The Simulation category** — shatter, card dance, wave world, caustics, foam | §6.2 is one emitter. Shatter and card dance alone are a large share of broadcast opens |
+| Perspective — bevel alpha, bevel edges, radial shadow | Cheap depth without 3D layers |
+| Polar coordinates · wave warp · twirl · spherize · liquify | The two most-used distortion omissions are polar coordinates and wave warp |
+| CC Sphere / Cylinder / Page Turn family | Wrap a texture on a ball, turn a page. Instantly recognisable |
+| **Compound blur · channel blur · bilateral · smart blur** | Blur driven by another layer's luminance. Compound blur is how depth-of-field fakes are made |
+| Write-on · cell pattern · lens flare · advanced lightning · scribble | Generate category tops beyond the seven planned |
+| **Numbers and timecode generators** | Counters, countdowns, burnt-in TC. Trivial, used constantly |
+| Solid composite · calculations · blend · arithmetic | Channel maths beyond `shift_channels` and `invert` |
+| Colour-space utilities — Cineon converter, HDR compander, profile converter | The Utility category exists *because* colour management exists. See §12.1 |
+| Film grain with shadow/mid/highlight weighting | `grain.add` exists; tonal weighting is what makes grain read as film |
+| Detail-preserving upscale as an in-timeline effect | `enhance_media` renders out new media; this is the effect form |
+| Cartoon · threshold · scatter · posterise-edge | Stylise tops |
+
+## 12.12 Collaboration and review
+
+| Gap | What it does | Lands as |
+|---|---|---|
+| Frame-accurate review with timestamped comments | Export a cut, collect notes, land them on the timeline | tool + pipeline |
+| Named, shareable versions | Snapshots exist for undo safety; review versions are different | op |
+| Shared projects / multi-editor locking | Two people, one project, no overwrites | pipeline |
+| **Customisable keyboard shortcuts** | The keymap is a fixed 60-line table. **Editors migrate with their muscle memory or they do not migrate** | UI + format |
+| Workspace save/restore and panel layouts | Seven workspaces ship; saving a custom one does not | UI |
+| In-app learn / guided tutorials | The agent could *be* this, which is a real advantage | — |
+
+## 12.13 Declined — loudly
+
+A declined feature that is documented as declined is a decision; one that is
+simply absent is a gap. These are decisions:
+
+**Interlacing, field order and pulldown removal** · **5.1 / surround /
+ambisonic audio** · **MXF and broadcast wrappers** · **VR / 360 / immersive** ·
+**tape ingest** · **PBR materials and 3D model import** (Doc 01 §7) ·
+**Content-aware fill** until a permissive model exists (§9.10).
+
+## 12.14 The 2026 parity moves worth pulling forward
+
+Both reference applications shipped substantial releases in January and June
+2026. Three are unusually cheap *here* because the underlying path already
+exists or is already specified:
+
+1. **SVG import as native shape layers** — the vector/Skia path is in the stack.
+2. **Variable font axis animation** — the text shaping path exists, and this is
+   the biggest recent motion-typography feature anywhere.
+3. **Unmult / threshold keying** — composite fire, smoke and light leaks off
+   black. It is channel arithmetic.
+
+Also worth knowing, because it resets the bar for §12.1: Adobe shipped a
+ground-up grading environment (Color Mode, beta April 2026) with ~90 film
+emulations as tweakable presets, and an on-device AI object mask with
+bi-directional tracking, 3D perspective mask tracking, and a frame-track
+editing mode that reconciles manual fixes with tracked keyframes. The last of
+those is worth copying outright — §5.1 reports tracking confidence honestly and
+offers **no repair path**, which is half a feature.
+
+## 12.15 Revised priorities
+
+Merging §12 with Part 11, the items that change what the product can do for its
+stated user, in order:
+
+| # | Item | Why it makes the cut |
+|---|---|---|
+| 1 | **Colour: working space + bit depth + linear blending** | A format decision that cannot be retrofitted. Reserve the fields now even if nothing reads them |
+| 2 | **Warp stabilisation** | The target user shoots handheld. Nothing here stabilises anything |
+| 3 | **The effect library + `.sgfx`** | Still the largest single gap (Part 3) |
+| 4 | **Track mattes** (§1.5) | Still unlocks more real compositing than any other single item |
+| 5 | **Mastering codec + alpha export** | Without ProRes and alpha, output cannot enter a professional pipeline |
+| 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |
+| 7 | **Expression controls** | Unblocks templates, rigging and §9.7. Cheap — they are just effects |
+| 8 | **Variable fonts + OpenType Devanagari shaping** | Directly load-bearing for the stated wedge |
+| 9 | **Multicam with waveform sync** | Largest editorial absence, and an agent is unusually good at it |
+| 10 | **Relink / offline media** | Move a drive and every project breaks |
+| 11 | **Source timecode** | Cheap, and review, chapters, notes and hand-off all depend on it |
+| 12 | **Audio submix routing + track volume** | The architecture that makes the six proposed processors worth having |
+
+---
+
+# Appendix A — What is already built
+
+**Why this appendix exists.** The first pass of §12 was a subtraction against
+this document rather than against the code, and roughly fifteen shipping
+capabilities came back as false gaps because nothing named them. An
+undocumented capability is one that Claude cannot discover and a reader will
+re-specify — which is the argument for `describe_capabilities`, restated as a
+maintenance problem.
+
+Verified against `engine/src/ops.ts`, `apps/desktop/src/shared/commands.ts`,
+`engine/src/render/effects.ts` and `formats/src/types.ts`. **43 ops · 51 host
+commands · 40 MCP tools · 14 effect types.**
+
+## A.1 Editorial verbs — nearly complete
+
+`insert_edit` · `overwrite_edit` · `set_marks` (three-point editing) ·
+`trim_clip { edge, ripple }` (**ripple trim**) · `slip_clip` · `slide_clip` ·
+`split_clip` · `delete_clip { ripple }` (**ripple delete**; `ripple:false` is
+lift, `true` is extract) · `move_clip { unlinked }` (Alt-drag) · `add_clip` ·
+`add_track`.
+
+Ripple is a real interlock, not a flag: `rippleTracks` moves every **targeted**
+track together and **refuses** when a targeted track is locked, rather than
+silently desyncing it.
+
+**Missing from this group: roll edit only** (§12.5).
+
+## A.2 Tracks, structure and navigation
+
+`set_track_props { muted, locked, solo, targeted }` — all four · `link_clips` /
+`unlink_clips` with a `streams` field so a split A/V pair cannot mix its audio
+twice · `create_sequence` / `delete_sequence` / `set_active_sequence` /
+`set_sequence_props` / `add_nested_clip` (nesting, with cycle and depth
+refusal) · timeline snapping (`hooks/snapping.ts`, 8px, `S` toggles) ·
+multi-select · `set_selection` / `get_selection` shared with agents.
+
+**Full marker CRUD:** `add_marker` · `add_markers` · `set_marker` ·
+`remove_marker`, with name, colour, span markers, and the distinction between
+sequence markers and clip-pinned markers — so a ripple upstream never slides a
+note off the moment it describes.
+
+## A.3 Colour — all six Lumetri sections
+
+`color.basic` · `color.creative` · `color.curves` · `color.hue_curves`
+(Hue-vs-Sat) · `color.wheels` · `color.hsl_secondary` · `color.vignette` ·
+`color.lut` (**tetrahedral .cube**, with `import_lut` / `list_luts` and UI
+upload) · `key.ultra` (Ultra Key parameter model) · `match_color` (AI colour
+match) · `get_scope` (waveform, vectorscope, histogram).
+
+**Missing from this group: RGB parade, and colour management itself** (§12.1).
+
+## A.4 Audio
+
+`audio.gain` — per-clip, **keyframable**, sums in dB when stacked · `Clip.volume`
+· `duck_audio` (music ducking onto a real `audio.gain`, so the result is
+editable) · audio crossfades · `enhance_voice` · `get_waveform` /
+`get_waveform_image` · export loudness normalisation
+(`loudnessTargetLufs`, `loudnessTruePeakDb`) · `detect_beats` · `tts_voiceover`
+· `find_filler_words`.
+
+**Missing: track volume, mixer, buses, automation** (§12.10).
+
+## A.5 Templates, interchange and media
+
+`create_template` / `list_templates` / `instantiate_template` — `.sgt`
+templates built from selected clips, auto-exposing every `text.basic` layer as
+a text slot and the palette as colour slots. **This is substantially the
+"save an effect stack and reuse it" feature**; what it lacks is exposed numeric
+controls, which is §12.8's expression controls.
+
+`export_otio` (with an explicit drop list) · `import_captions` (SRT/VTT/ASS,
+with estimate warnings) · `export_captions` (SRT/ASS) · `import_media` ·
+`import_media_from_url` (generated and CC0 stock into the bin) ·
+**`make_proxy`** plus background 720p all-intra proxies · `get_media_thumbnail`
+at a time · Media workspace with thumbnails.
+
+## A.6 Motion and compositing
+
+Keyframes on **every effect param** with clip-relative times, so animation
+survives moves, ripples, slips and trims · six easings including
+author-supplied bezier handles, solved correctly · `transform` ·
+`text.basic` · `text.animator` (AE-style range selectors) · `shape.basic`
+(rect, ellipse, polygon, star, per-corner radii) · **39 blend modes** ·
+rect/ellipse masks with feather and invert · adjustment layers · speed ramps
+(`ramp_speed`) · ~19 transitions with beat-snap · 8 kinetic caption styles
+driven by real per-word text layers.
+
+## A.7 The agent surface — no equivalent in either Adobe application
+
+One command API for the UI and the agent · `apply_edits` as a schema-validated,
+transactional batch with client op-IDs and a single undo · vision tools
+(`get_frame`, `get_contact_sheet`, `diff_frames`, `get_scope`,
+`get_clip_thumbnails`, `get_waveform_image`) · `verify: true` on mutating tools
+· approval modes with auto-snapshotting · `snapshot_project` /
+`restore_snapshot` / `list_snapshots` / `undo` / `get_history` ·
+`run_script` permission-gated per project · MCP live mode sharing one timeline
+between Claude Desktop and the app · the in-app Claude panel as a third client
+of the same API.
+
+## A.8 Already matching 2026 Adobe features
+
+| Adobe 2026 | Here |
+|---|---|
+| Enhance Speech | `enhance_voice` |
+| Auto-duck | `duck_audio` |
+| Auto-reframe | `auto_reframe` |
+| Scene edit detection | PySceneDetect inside `find_viral_clips` |
+| Generative B-roll / stock import | `import_media_from_url` |
+| **Single-word captions** (a January 2026 headline) | The caption model has been **per-word from day one** — it is what Karaoke Fill and Word Pop animate. Ahead, not behind |
 
 ---
 
 ## What this document does not claim
 
-- **None of it is built.** Every entry is a specification.
+- **None of Parts 1–12 is built.** Every entry there is a specification.
+  **Appendix A is the opposite** — every line in it was verified against the
+  code, and it is the only part of this file that describes reality.
 - **The effort estimates are absent on purpose.** This project has a rule about
   the difference between an estimate and a measurement, and nothing here has
   been measured.
+- **Part 12 was checked against the code; Parts 1–11 were not, to the same
+  standard.** The Premiere-side pass caught roughly fifteen false gaps by
+  reading `ops.ts` and `commands.ts` directly. If an entry in Parts 1–11 turns
+  out to exist, that is the same failure and the fix is the same: move it to
+  Appendix A rather than arguing about it.
 - **The ffmpeg lane cannot do all of it.** Bezier masks, motion blur, particles
   and 3D need the Rust/wgpu compositor or Skia. Where the ffmpeg lane would have
   to approximate, the spec says **refuse and report** — consistent with how
