@@ -115,6 +115,41 @@ no embedded version info. Fine for a try-it build, not for a release.
 
 macOS cannot be cross-built at all.
 
+### Building on Windows: the symlink privilege — [hit on a real machine]
+
+The first `--win` build on a fresh Windows box fails like this, repeatedly,
+with three retries:
+
+```
+ERROR: Cannot create symbolic link : A required privilege is not held by the client.
+  …\electron-builder\Cache\winCodeSign\<id>\darwin.12\lib\libcrypto.dylib
+```
+
+**It is not a build error and not a network error.** electron-builder
+downloads `winCodeSign-2.6.0.7z`, which contains **macOS** symlinks, and
+creating a symlink on Windows requires `SeCreateSymbolicLinkPrivilege` —
+which a normal user account does not hold. The retries cannot help: the
+privilege will not appear on the fourth attempt.
+
+Three fixes, best first:
+
+1. **Turn on Developer Mode** — Windows 11: Settings → Privacy & security →
+   For developers → Developer Mode. Windows 10: Settings → Update & Security →
+   For developers. This grants the privilege to ordinary users, is a one-time
+   toggle, and is the only fix that keeps the exe's version metadata. Close and
+   reopen the terminal afterwards.
+2. **Skip the signing/editing step**, which is what pulls `winCodeSign` in at
+   all — nothing is signed yet anyway:
+
+   ```
+   pnpm exec electron-builder --win --config electron-builder.yml --config.win.signAndEditExecutable=false
+   ```
+
+   Costs the embedded FileDescription / ProductName / version fields. Fine for
+   an alpha, not for a release.
+3. **Run the terminal as Administrator.** Works, and is the worst of the three:
+   every file the build touches ends up owned by an elevated process.
+
 ### The MCP bundle — [runs]
 
 ```
