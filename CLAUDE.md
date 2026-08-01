@@ -1055,10 +1055,28 @@ BYO API keys always allowed at zero markup.
     `engine/test/nesting.test.ts` (4 of them real renders),
     `apps/desktop/test/sequences-ui.test.tsx`,
     `goldens/cases/08-nested-sequence.mjs`.
-  - **Needs the host agent:** one `sequence` passthrough in
-    `apps/desktop/src/shared/commands.ts` + `src/host/handlers.ts` so LIVE mode
-    can render a sequence without opening it. Everything else in live mode
-    works today (apply_edits shares this repo's op schema).
+- **2026-08-01 (loose-ends wave): explicit ffmpeg resolution + the sequence
+  passthrough — the two follow-ups the nesting and packaging waves flagged.**
+  - `engine/src/render/bin.ts` exports `ffmpegBin()`/`ffprobeBin()`, read at
+    CALL time (tests point them at a stub; the host resolves after import).
+    EVERY TypeScript spawn now routes through them — renderer, colour match,
+    prober, `mcp/src/ffmpeg.ts`, the MCP health check, the host thumbnailer.
+    Before this only the renderer read `SANGAM_FFMPEG` and the rest spawned
+    bare names, so ffmpeg-runtime's PATH prepend was load-bearing and a PATH
+    entry ahead of ours could hand a caller a DIFFERENT build from the one
+    the app reported. The prepend stays for the ai-worker (a child process
+    with its own idea of ffmpeg). Verified by pinning `SANGAM_FFPROBE` at a
+    stub: the failure names the absolute path it really spawned.
+  - **`sequence` (id or exact name) now rides `get_summary`, `get_frame`,
+    `get_contact_sheet`, `get_scope`, `render_preview`, `start_export`,
+    `export_otio`** — wire types, host handlers, and the live proxy's tool
+    schemas. Purely a wire-level omission: `SequenceScoped`,
+    `summarizeTimeline` and `ProjectSession` already took it. Why it matters:
+    app and agent share ONE document, so `set_active_sequence` moves the
+    user's workspace under them — reading another timeline must never do
+    that. Host test asserts the open sequence is unchanged afterwards.
+  - 955 TS tests (87 formats + 422 engine + 117 mcp + 329 desktop) + 8 golden
+    cases + 125 Python.
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.
