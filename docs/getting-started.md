@@ -96,16 +96,6 @@ Nothing is signed, so Windows will show SmartScreen and macOS will refuse to
 open the app until it is. `docs/engineering/release.md` has the full procedure
 and marks every step run or not-run.
 
-**On Windows the first build fails on a symlink privilege**, with
-`Cannot create symbolic link : A required privilege is not held by the client`
-pointing at `winCodeSign\…\darwin\10.12\lib\libcrypto.dylib`, retried three
-times. It is not a build or network problem: electron-builder unpacks an
-archive containing *macOS* symlinks, and Windows will not let an ordinary user
-create one. Turn on **Developer Mode** (Settings → Privacy & security → For
-developers on Windows 11; Settings → Update & Security → For developers on
-Windows 10), reopen the terminal, and run it again. `release.md` has two other
-fixes if you cannot.
-
 If `package` gives you trouble at all, `pnpm -C apps/desktop electron` needs no
 packaging and exercises exactly the same code.
 

@@ -92,6 +92,26 @@ win:
     # one, which is worse than no file at all. Build this on a Windows runner
     # (see .github/workflows/ci.yml) or on a Windows machine.
     - nsis
+  # OFF UNTIL THERE IS A CERTIFICATE, and this is what makes `--win` build on
+  # an ordinary Windows account at all.
+  #
+  # electron-builder's default (true) means "sign the exe, and stamp its
+  # version resources with rcedit". Both live in a package called
+  # `winCodeSign`, which it downloads and unpacks — and that archive contains
+  # *macOS* symlinks (darwin/10.12/lib/libcrypto.dylib). Creating a symlink on
+  # Windows needs SeCreateSymbolicLinkPrivilege, which a normal user account
+  # does not hold, so the unpack fails three times with "A required privilege
+  # is not held by the client" and the build dies. It also blocks the Linux
+  # cross-build, which has no 32-bit wine to run rcedit under.
+  #
+  # We sign nothing today, so the only thing this default buys is the exe's
+  # embedded FileDescription / ProductName / version — real, but not worth a
+  # build that fails on the machine it is meant to be built on.
+  #
+  # WHEN A CERTIFICATE EXISTS: delete this line and add the signing config.
+  # Whoever does that should turn on Developer Mode (Settings → Privacy &
+  # security → For developers) or the same unpack will fail again.
+  signAndEditExecutable: false
   # signtool settings intentionally absent — see packaging.md §4. An unsigned
   # NSIS installer builds fine and gets SmartScreen; wiring a certificate here
   # before one exists would only produce a config that cannot run.

@@ -131,24 +131,26 @@ creating a symlink on Windows requires `SeCreateSymbolicLinkPrivilege` —
 which a normal user account does not hold. The retries cannot help: the
 privilege will not appear on the fourth attempt.
 
-Three fixes, best first:
+**This is now fixed in the config** — `win.signAndEditExecutable: false`, so
+`--win` builds on an ordinary account with no flags and no privilege. That
+setting is what pulls `winCodeSign` in at all, and we sign nothing today, so
+the only thing the default bought was the exe's embedded FileDescription /
+ProductName / version fields.
 
-1. **Turn on Developer Mode** — Windows 11: Settings → Privacy & security →
-   For developers → Developer Mode. Windows 10: Settings → Update & Security →
-   For developers. This grants the privilege to ordinary users, is a one-time
-   toggle, and is the only fix that keeps the exe's version metadata. Close and
+It cost a round trip to learn twice, which is the argument for fixing the
+default rather than documenting the workaround: the first person hit it, was
+told the flag, and then hit it again the moment they ran the command without
+it. A build step that needs a remembered flag is a build step that fails.
+
+**When a certificate exists** and the line comes out, whoever does that will
+need one of:
+
+1. **Developer Mode** — Windows 11: Settings → Privacy & security → For
+   developers. Windows 10: Settings → Update & Security → For developers. A
+   one-time toggle that grants the privilege to ordinary users. Close and
    reopen the terminal afterwards.
-2. **Skip the signing/editing step**, which is what pulls `winCodeSign` in at
-   all — nothing is signed yet anyway:
-
-   ```
-   pnpm exec electron-builder --win --config electron-builder.yml --config.win.signAndEditExecutable=false
-   ```
-
-   Costs the embedded FileDescription / ProductName / version fields. Fine for
-   an alpha, not for a release.
-3. **Run the terminal as Administrator.** Works, and is the worst of the three:
-   every file the build touches ends up owned by an elevated process.
+2. **An elevated terminal.** Works, and leaves every file the build touched
+   owned by an elevated process.
 
 ### The MCP bundle — [runs]
 
