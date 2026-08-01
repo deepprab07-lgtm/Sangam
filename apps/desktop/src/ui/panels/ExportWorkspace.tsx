@@ -20,6 +20,7 @@ import { Check, CircleAlert, Download, Play, Share2 } from 'lucide-react';
 import { invoke } from '../api.ts';
 import type { CommandMap } from '../../shared/commands.ts';
 import { useProject } from '../store.tsx';
+import { useT } from '../i18n.ts';
 import { useAiJob } from '../hooks/useAiJob.ts';
 import { describeError } from '../hooks/errors.ts';
 import { baseName } from '../hooks/useMediaList.ts';
@@ -187,6 +188,7 @@ function FileRow({
 
 export function ExportWorkspace() {
   const { summary } = useProject();
+  const t = useT();
   const { status, busy, start } = useAiJob();
   const [preset, setPreset] = useState<PresetId>('match');
   const [fileName, setFileName] = useState('export.mp4');
@@ -397,7 +399,7 @@ export function ExportWorkspace() {
         <div className="panel-header">Export</div>
         {summary === null ? (
           <div className="empty-state">
-            <span>No project open.</span>
+            <span>{t('media.noProject')}</span>
           </div>
         ) : (
           <div className="export-body">
@@ -407,7 +409,7 @@ export function ExportWorkspace() {
                 Timeline is empty — add clips in the Edit workspace before exporting.
               </p>
             )}
-            <div className="export-presets" role="radiogroup" aria-label="Export preset">
+            <div className="export-presets" role="radiogroup" aria-label={t('export.preset')}>
               {presets.map((p) => (
                 <button
                   key={p.id}
@@ -434,7 +436,7 @@ export function ExportWorkspace() {
 
             <div className="export-options-grid">
               <section className="export-option-group export-option-wide">
-                <h3>File</h3>
+                <h3>{t('export.file')}</h3>
                 <div className="export-fields">
                   <label>
                     File name
@@ -464,8 +466,8 @@ export function ExportWorkspace() {
               </section>
 
               <section className="export-option-group export-option-wide">
-                <h3>Encoder</h3>
-                <div className="export-segmented" role="radiogroup" aria-label="Encoder">
+                <h3>{t('export.encoder')}</h3>
+                <div className="export-segmented" role="radiogroup" aria-label={t('export.encoder')}>
                   {allowedEncoders.map((id) => {
                     const unavailable = caps !== null && !caps[id];
                     return (
@@ -498,7 +500,7 @@ export function ExportWorkspace() {
               </section>
 
               <section className="export-option-group">
-                <h3>Rate control</h3>
+                <h3>{t('export.rateControl')}</h3>
                 <div className="export-radio-row">
                   <label className="export-toggle">
                     <input
@@ -570,7 +572,7 @@ export function ExportWorkspace() {
               </section>
 
               <section className="export-option-group">
-                <h3>Frame rate</h3>
+                <h3>{t('export.frameRate')}</h3>
                 <label>
                   Frame rate
                   <select
@@ -610,8 +612,8 @@ export function ExportWorkspace() {
               </section>
 
               <section className="export-option-group">
-                <h3>Dynamic range</h3>
-                <div className="export-segmented" role="radiogroup" aria-label="Dynamic range">
+                <h3>{t('export.dynamicRange')}</h3>
+                <div className="export-segmented" role="radiogroup" aria-label={t('export.dynamicRange')}>
                   <button role="radio" aria-checked="true" className="export-segment active" disabled={busy}>
                     SDR
                   </button>
@@ -625,7 +627,7 @@ export function ExportWorkspace() {
               </section>
 
               <section className="export-option-group">
-                <h3>Audio</h3>
+                <h3>{t('export.audio')}</h3>
                 <div className="export-fields">
                   <label>
                     Audio bitrate
@@ -665,8 +667,8 @@ export function ExportWorkspace() {
                       disabled={busy}
                       onChange={(e) => setAudioChannels(Number(e.target.value) === 1 ? 1 : 2)}
                     >
-                      <option value="2">Stereo</option>
-                      <option value="1">Mono</option>
+                      <option value="2">{t('export.stereo')}</option>
+                      <option value="1">{t('export.mono')}</option>
                     </select>
                   </label>
                 </div>
@@ -680,7 +682,7 @@ export function ExportWorkspace() {
                   <select
                     value={loudnessId}
                     disabled={busy}
-                    aria-label="Loudness normalization"
+                    aria-label={t('export.loudness')}
                     onChange={(e) => setLoudnessId(e.target.value)}
                   >
                     {LOUDNESS_TARGETS.map((target) => (
@@ -765,7 +767,7 @@ export function ExportWorkspace() {
               <div className="export-result" data-testid="otio-result">
                 <div className="export-result-head">
                   <Check size={13} className="ok" />
-                  <span>OpenTimelineIO written</span>
+                  <span>{t('export.otioWritten')}</span>
                 </div>
                 <FileRow
                   path={otio.path}
@@ -819,7 +821,7 @@ export function ExportWorkspace() {
               <div className="export-result">
                 <div className="export-result-head">
                   <Check size={13} className="ok" />
-                  <span>Export complete</span>
+                  <span>{t('export.complete')}</span>
                 </div>
                 <FileRow
                   path={latestResult.outputPath}
@@ -839,7 +841,7 @@ export function ExportWorkspace() {
 
             {history.length > 0 && (
               <div className="export-history">
-                <div className="panel-header export-history-header">Export history (this session)</div>
+                <div className="panel-header export-history-header">{t('export.history')}</div>
                 <ul>
                   {history.map((entry, i) => (
                     <li key={`${entry.outputPath}-${entry.when}-${i}`}>

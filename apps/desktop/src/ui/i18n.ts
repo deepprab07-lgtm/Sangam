@@ -188,6 +188,22 @@ const en = {
   'claude.approval.readOnly': 'Read-only (Claude can look, not change)',
   'claude.skip': 'Skip',
   'claude.approve': 'Approve',
+
+  // Export workspace
+  'export.title': 'Export',
+  'export.preset': 'Export preset',
+  'export.file': 'File',
+  'export.encoder': 'Encoder',
+  'export.rateControl': 'Rate control',
+  'export.frameRate': 'Frame rate',
+  'export.dynamicRange': 'Dynamic range',
+  'export.audio': 'Audio',
+  'export.mono': 'Mono',
+  'export.stereo': 'Stereo',
+  'export.loudness': 'Loudness normalization',
+  'export.complete': 'Export complete',
+  'export.history': 'Export history (this session)',
+  'export.otioWritten': 'OpenTimelineIO written',
 } as const;
 
 export type StringKey = keyof typeof en;
@@ -338,6 +354,21 @@ const hi: Catalogue = {
   'claude.approval.readOnly': 'सिर्फ़ पढ़ना (Claude देख सकता है, बदल नहीं सकता)',
   'claude.skip': 'छोड़ें',
   'claude.approve': 'मंज़ूर',
+
+  'export.title': 'एक्सपोर्ट',
+  'export.preset': 'एक्सपोर्ट प्रीसेट',
+  'export.file': 'फ़ाइल',
+  'export.encoder': 'एनकोडर',
+  'export.rateControl': 'रेट कंट्रोल',
+  'export.frameRate': 'फ़्रेम रेट',
+  'export.dynamicRange': 'डायनैमिक रेंज',
+  'export.audio': 'ऑडियो',
+  'export.mono': 'मोनो',
+  'export.stereo': 'स्टीरियो',
+  'export.loudness': 'लाउडनेस नॉर्मलाइज़ेशन',
+  'export.complete': 'एक्सपोर्ट पूरा हुआ',
+  'export.history': 'एक्सपोर्ट हिस्ट्री (इस सेशन की)',
+  'export.otioWritten': 'OpenTimelineIO लिख दिया गया',
 };
 
 /**
@@ -484,6 +515,21 @@ const hiLatn: Catalogue = {
   'claude.approval.readOnly': 'Sirf padhna (Claude dekh sakta hai, badal nahi sakta)',
   'claude.skip': 'Chhodein',
   'claude.approve': 'Approve',
+
+  'export.title': 'Export',
+  'export.preset': 'Export preset',
+  'export.file': 'File',
+  'export.encoder': 'Encoder',
+  'export.rateControl': 'Rate control',
+  'export.frameRate': 'Frame rate',
+  'export.dynamicRange': 'Dynamic range',
+  'export.audio': 'Audio',
+  'export.mono': 'Mono',
+  'export.stereo': 'Stereo',
+  'export.loudness': 'Loudness normalization',
+  'export.complete': 'Export ho gaya',
+  'export.history': 'Export history (is session ki)',
+  'export.otioWritten': 'OpenTimelineIO likh diya gaya',
 };
 
 const CATALOGUES: Record<UiLanguage, Catalogue> = { en, hi, 'hi-Latn': hiLatn };
