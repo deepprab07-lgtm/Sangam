@@ -1077,6 +1077,51 @@ BYO API keys always allowed at zero markup.
     that. Host test asserts the open sequence is unchanged afterwards.
   - 955 TS tests (87 formats + 422 engine + 117 mcp + 329 desktop) + 8 golden
     cases + 125 Python.
+- **2026-08-01 (timeline wave 4): Doc 01 §4.12 is CLOSED** — the last three
+  items. Full record in `docs/engineering/timeline.md § Wave 4`.
+  - **Marquee selection** — the SELECT tool's EMPTY-LANE-SPACE drag, the one
+    surface no gesture owned (chips stop propagation, the ruler owns scrubbing,
+    drops are HTML5 drag events), so it steals nothing and razor/slip/slide
+    keep their meaning. Shift adds, a click with no drag clears, touching is
+    enough. **A locked track's clips stay OUT** (every batch op a selection
+    feeds is rejected wholesale by `track.locked`) and the panel says how many.
+    NO new op: a selection is host state and already rides
+    `set_selection`/`get_selection`. Pure geometry in `ui/hooks/marquee.ts`.
+  - **Multi-clip trimming** — every selected clip's matching edge moves by the
+    same **DELTA** (a set spread over time cannot share an instant; linked A/V
+    keeps the opposite same-INSTANT rule, and the plan emits ONE op per link
+    group so the two never collide). The delta is **clamped to what every
+    member can take and the readout says `limited`** — the alternatives
+    (trim-what-fits, or refuse after a 200px drag) were rejected in writing.
+    The clamp is not a substitute for the engine: every op carries an absolute
+    `to`, so a stale summary still fails the WHOLE batch. `ripple` orders the
+    batch right-to-left. Honest limit: a contiguous run cannot be extended into
+    itself (the neighbour really is in the way). `ui/hooks/trimOps.ts`.
+  - **A/V at placement** — `add_clip`/`insert_edit`/`overwrite_edit` gained
+    `linkAudio?: boolean` (+`audioTrack?`): picture where you asked, sound on an
+    audio track (reused, or created and warned — never overwriting), the two
+    LINKED. A bin drop sends it and so can Claude: one option, one code path.
+    OPT-IN on purpose (it touches a track the op never named and can fail for
+    reasons the caller never mentioned; flipping the default would change what
+    add_clip has always meant). Every decline is reported — no audio stream,
+    already audio, or a NEST (it carries its own mix).
+  - **`Clip.streams` ('video'|'audio', absent = both)** — additive, and
+    load-bearing: the renderer's audio walk covers video tracks too, so without
+    it a split pair mixes the take TWICE. **Counterfactual measured: exactly
+    +6.0 dB.** Read through `clipHasPicture`/`clipHasSound` in
+    engine/src/timeline.ts (all five walks), validated
+    (`clip.no_such_stream`), reported in the summary.
+  - **BUG FIXED (shipped in wave 2): Cmd/Ctrl-click did not multi-select.** The
+    chip's pointerdown replaced the selection, so the click toggled off what it
+    had just selected; Shift-click extended from the wrong anchor. Invisible to
+    jsdom, whose `fireEvent.click` sends no pointerdown — found by driving
+    Chromium. The regression test dispatches all three events.
+  - 1003 TS tests (88 formats + 434 engine + 119 mcp + 362 desktop) + 8 golden
+    cases + 125 Python. New: `engine/test/av-link.test.ts` (incl. two real
+    renders), `apps/desktop/test/marquee-trim.test.ts`. Verified in the REAL
+    app with Playwright: a marquee mid-drag catching a linked V/A pair across
+    two rows, a two-clip trim with two ghosts, and a clamped drag reading
+    `Trim +8.50s · 2 clips · limited`.
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

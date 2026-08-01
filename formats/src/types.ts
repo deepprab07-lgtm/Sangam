@@ -251,6 +251,26 @@ export interface Clip {
   /** Linear gain 0..2 applied to this clip's audio. */
   volume: number;
   /**
+   * Which of the source's streams this clip reads. ABSENT means BOTH, which is
+   * what every clip written before this field existed means and what a plain
+   * placement still means — a camera clip on V1 shows its picture and plays its
+   * sound.
+   *
+   * It exists because a SPLIT A/V placement puts two clips over one media item:
+   * the picture on a video track and the sound on an audio track, linked. The
+   * renderer's audio walk covers video tracks too (a video-track clip carries
+   * its own sound), so without this the pair would mix the same audio TWICE.
+   * Setting `clip.volume = 0` on the picture half was the obvious alternative
+   * and is a lie: the user sees a volume slider at zero, raises it, and hears
+   * the take doubled.
+   *
+   * Only `add_clip { linkAudio: true }` and the three-point edits write it, and
+   * only as the matched pair 'video' + 'audio'. `unlink_clips` deliberately
+   * leaves it alone: breaking the link says "edit these separately", not "and
+   * now play the audio twice".
+   */
+  streams?: 'video' | 'audio';
+  /**
    * Linked A/V group (Doc 01 §4.12). Clips sharing a link id move, trim,
    * split and delete as ONE unit — the video on V1 and its audio on A1.
    *

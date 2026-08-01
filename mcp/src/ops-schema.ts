@@ -119,6 +119,19 @@ export const editOpInput = z.discriminatedUnion('op', [
     start: timeInput,
     in: timeInput.optional(),
     dur: timeInput.optional(),
+    linkAudio: z
+      .boolean()
+      .optional()
+      .describe(
+        'For a file with BOTH streams: also place its sound on an audio track and LINK the two, ' +
+          'the way dragging it out of the bin does. Off by default (a plain clip still plays its ' +
+          'own sound; splitting is about editing the sound separately). Warns and places picture ' +
+          'only when the source has no audio.',
+      ),
+    audioTrack: z
+      .string()
+      .optional()
+      .describe('Which audio track the linked sound lands on; omit to pick the first free one (creating one if needed).'),
   }),
   z.object({
     op: z.literal('move_clip'),
@@ -407,6 +420,8 @@ export const editOpInput = z.discriminatedUnion('op', [
     media: z.string(),
     in: timeInput.optional().describe('Source in-point; defaults to 0.'),
     dur: timeInput.optional().describe('Overrides the mark-derived target duration.'),
+    linkAudio: z.boolean().optional().describe('Split an A/V source into a linked pair; see add_clip.linkAudio.'),
+    audioTrack: z.string().optional(),
   }),
   z.object({
     op: z.literal('overwrite_edit'),
@@ -415,6 +430,8 @@ export const editOpInput = z.discriminatedUnion('op', [
     media: z.string(),
     in: timeInput.optional(),
     dur: timeInput.optional(),
+    linkAudio: z.boolean().optional().describe('Split an A/V source into a linked pair; see add_clip.linkAudio.'),
+    audioTrack: z.string().optional(),
   }),
   z.object({
     op: z.literal('duck_audio'),
@@ -547,6 +564,8 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.opId !== undefined) out.opId = input.opId;
       if (input.in !== undefined) out.in = toRational(input.in);
       if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.linkAudio !== undefined) out.linkAudio = input.linkAudio;
+      if (input.audioTrack !== undefined) out.audioTrack = input.audioTrack;
       return out;
     }
     case 'move_clip': {
@@ -923,6 +942,8 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.in !== undefined) out.in = toRational(input.in);
       if (input.dur !== undefined) out.dur = toRational(input.dur);
       if (input.opId !== undefined) out.opId = input.opId;
+      if (input.linkAudio !== undefined) out.linkAudio = input.linkAudio;
+      if (input.audioTrack !== undefined) out.audioTrack = input.audioTrack;
       return out;
     }
     case 'duck_audio': {

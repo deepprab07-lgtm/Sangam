@@ -70,7 +70,7 @@ import {
   type SangamTemplate,
 } from '@sangam/formats';
 import { KINETIC_STYLES } from './kinetic.js';
-import { sequenceDuration } from './timeline.js';
+import { audioTracks, sequenceDuration } from './timeline.js';
 import { duckCurve, DUCK_DEFAULTS, MAX_GAIN_DB, MIN_GAIN_DB, type DuckOptions } from './ducking.js';
 import { applyTemplate, TemplateError } from './template.js';
 
@@ -93,6 +93,19 @@ export type EditOp =
       in?: RationalTime;
       /** Defaults to the full remaining media duration. */
       dur?: RationalTime;
+      /**
+       * Split a file that carries BOTH streams into a linked pair — picture on
+       * the video track named above, sound on an audio track — the way dragging
+       * it out of the bin does (Doc 01 §4.12 linked A/V). Off by default; see
+       * placeLinkedAudio for why this is an opt-in rather than the behaviour of
+       * every add_clip.
+       */
+      linkAudio?: boolean;
+      /**
+       * Which audio track the sound lands on. Omit and the engine picks the
+       * first unlocked one with room, creating a track when there is none.
+       */
+      audioTrack?: string;
     }
   | {
       op: 'move_clip';
@@ -470,6 +483,9 @@ export type EditOp =
       in?: RationalTime;
       /** Overrides the mark-derived duration. */
       dur?: RationalTime;
+      /** Split an A/V source into a linked pair; see add_clip.linkAudio. */
+      linkAudio?: boolean;
+      audioTrack?: string;
     }
   | {
       /**
@@ -605,6 +621,9 @@ export type EditOp =
       media: string;
       in?: RationalTime;
       dur?: RationalTime;
+      /** Split an A/V source into a linked pair; see add_clip.linkAudio. */
+      linkAudio?: boolean;
+      audioTrack?: string;
     };
 
 export interface OpResult {
@@ -1024,6 +1043,139 @@ function laneKindForMedia(kind: string): 'video' | 'audio' {
   return kind === 'audio' ? 'audio' : 'video';
 }
 
+/** A new lane at the bottom of its kind's stack (video tracks precede audio). */
+function createTrack(seq: Sequence, kind: 'video' | 'audio', name?: string): Track {
+  const id = newTrackId();
+  const count = seq.tracks.filter((t) => t.kind === kind).length + 1;
+  const track: Track = {
+    id,
+    kind,
+    name: name ?? (kind === 'video' ? `V${count}` : `A${count}`),
+    clips: [],
+    muted: false,
+    locked: false,
+  };
+  if (kind === 'video') {
+    // Video tracks stack bottom-up before all audio tracks.
+    const firstAudio = seq.tracks.findIndex((t) => t.kind === 'audio');
+    if (firstAudio === -1) seq.tracks.push(track);
+    else seq.tracks.splice(firstAudio, 0, track);
+  } else {
+    seq.tracks.push(track);
+  }
+  return track;
+}
+
+/** Non-throwing form of assertNoOverlap, for choosing a lane rather than rejecting one. */
+function hasRoom(doc: SangamDocument, track: Track, start: RationalTime, dur: RationalTime): boolean {
+  const end = add(start, dur);
+  return !trackClipsSorted(doc, track).some((other) => lt(start, clipEnd(other)) && lt(other.start, end));
+}
+
+/**
+ * Split an A/V source across two tracks: the picture clip stays where it was
+ * placed, its sound becomes a second clip on an audio track, and the two are
+ * LINKED so every later move, trim, split and delete keeps them together
+ * (Doc 01 §4.12). This is what "a file with both streams arrives as a pair"
+ * means, and it is the thing that finally calls the link ops for you.
+ *
+ * WHY IT IS OPT-IN (`linkAudio: true`) rather than what every add_clip does:
+ *
+ *  1. It touches a track the op never named. It can CREATE one, and — with an
+ *     explicit `audioTrack` — it can fail for a reason (locked, occupied) that
+ *     has nothing to do with the placement the caller asked for. A transactional
+ *     batch that fails because some other lane was busy is a worse default than
+ *     an opt-in that says "and put the sound on A1 too".
+ *  2. It is not a bug fix, it is a different edit. Turning it on by default
+ *     would silently change what `add_clip` has always meant for every existing
+ *     project, template, script and test — including ones written by people who
+ *     deliberately want one clip carrying both streams (which still plays its
+ *     sound: nothing is lost by not splitting, only editability is).
+ *  3. It composes the other way round for free: two clips can always be joined
+ *     afterwards with `link_clips`. There is no undo for a default that fires.
+ *
+ * Every reason it declines is REPORTED in the op's warnings — a source with no
+ * audio, an audio source (nothing to split), and a nest (it carries its own
+ * mix; placing it twice would play the inner timeline's sound twice).
+ */
+function placeLinkedAudio(
+  doc: SangamDocument,
+  picture: Clip,
+  media: MediaItem,
+  ref: string | undefined,
+  result: OpResult,
+): void {
+  if (media.kind === 'audio') {
+    result.warnings.push(`${media.id} is audio already — nothing to split off`);
+    return;
+  }
+  if (media.kind === 'sequence') {
+    result.warnings.push(
+      `${media.id} is a nest and carries its own mix — placing it twice would play its audio twice`,
+    );
+    return;
+  }
+  if (!media.hasAudio) {
+    result.warnings.push(`${media.id} has no audio stream — placed the picture only`);
+    return;
+  }
+
+  const seq = sequenceOf(doc, getTrack(doc, picture.track));
+  let track: Track;
+  if (ref !== undefined) {
+    // The caller named the lane, so a problem with it is an error, not a
+    // silent relocation: they asked for the sound to land THERE.
+    track = getTrack(doc, ref);
+    if (track.kind !== 'audio') {
+      fail('edit.kind_mismatch', `/tracks/${track.id}`, `${track.id} is not an audio track`);
+    }
+    if (sequenceOf(doc, track).id !== seq.id) {
+      fail(
+        'av.cross_sequence',
+        `/tracks/${track.id}`,
+        `audio track ${track.id} is in a different sequence from ${picture.track}`,
+      );
+    }
+    assertUnlocked(track);
+    assertNoOverlap(doc, track, picture.start, picture.dur);
+  } else {
+    const found = audioTracks(seq).find((t) => !t.locked && hasRoom(doc, t, picture.start, picture.dur));
+    if (found) {
+      track = found;
+    } else {
+      // No usable lane: make one rather than overwriting somebody's music or
+      // refusing the whole placement. Premiere drops onto the patched track
+      // and overwrites; we never destroy what we were not asked to touch.
+      track = createTrack(seq, 'audio');
+      result.created.push(track.id);
+      result.warnings.push(`added audio track ${track.name} for the linked sound`);
+    }
+  }
+
+  const id = newClipId();
+  const group = newLinkId();
+  doc.clips[id] = {
+    id,
+    track: track.id,
+    media: media.id,
+    in: picture.in,
+    dur: picture.dur,
+    start: picture.start,
+    fx: [],
+    speed: picture.speed,
+    volume: picture.volume,
+    // The halves read one stream each, so the take is mixed exactly once —
+    // see Clip.streams in formats/src/types.ts.
+    streams: 'audio',
+    link: group,
+  };
+  picture.streams = 'video';
+  picture.link = group;
+  track.clips.push(id);
+  resortTrack(doc, track);
+  result.created.push(id);
+}
+
 /**
  * Refuse a nest that would make the graph illegal — AT THE OP, before anything
  * is written, with a coded error naming the chain. Detecting this at render
@@ -1110,7 +1262,14 @@ function ensureNestMedia(doc: SangamDocument, seqId: string, result: OpResult): 
  */
 function threePointEdit(
   doc: SangamDocument,
-  op: { track: string; media: string; in?: RationalTime; dur?: RationalTime },
+  op: {
+    track: string;
+    media: string;
+    in?: RationalTime;
+    dur?: RationalTime;
+    linkAudio?: boolean;
+    audioTrack?: string;
+  },
   mode: 'insert' | 'overwrite',
   result: OpResult,
 ): void {
@@ -1186,6 +1345,11 @@ function threePointEdit(
   track.clips.push(id);
   resortTrack(doc, track);
   result.created.push(id);
+  // An insert has already rippled every targeted track, so the audio lane the
+  // pair lands on has the room the ripple opened. An overwrite consumed only
+  // the destination track's range, so the sound goes to a lane that is free —
+  // it never overwrites a second track the caller did not name.
+  if (op.linkAudio === true) placeLinkedAudio(doc, doc.clips[id]!, media, op.audioTrack, result);
 }
 
 /**
@@ -1378,19 +1542,8 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_track': {
       const seq = getSequence(doc, op.sequence);
-      const id = newTrackId();
-      const count = seq.tracks.filter((t) => t.kind === op.kind).length + 1;
-      const name = op.name ?? (op.kind === 'video' ? `V${count}` : `A${count}`);
-      const track: Track = { id, kind: op.kind, name, clips: [], muted: false, locked: false };
-      if (op.kind === 'video') {
-        // Video tracks stack bottom-up before all audio tracks.
-        const firstAudio = seq.tracks.findIndex((t) => t.kind === 'audio');
-        if (firstAudio === -1) seq.tracks.push(track);
-        else seq.tracks.splice(firstAudio, 0, track);
-      } else {
-        seq.tracks.push(track);
-      }
-      result.created.push(id);
+      const track = createTrack(seq, op.kind, op.name);
+      result.created.push(track.id);
       return result;
     }
 
@@ -1466,6 +1619,9 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       track.clips.push(id);
       resortTrack(doc, track);
       result.created.push(id);
+      // The picture clip is created[0] whatever else this op does, so a batch
+      // that reads back "the clip I just added" keeps working.
+      if (op.linkAudio === true) placeLinkedAudio(doc, doc.clips[id]!, media, op.audioTrack, result);
       return result;
     }
 

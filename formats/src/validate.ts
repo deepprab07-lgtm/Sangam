@@ -223,6 +223,23 @@ export function validateDocument(doc: unknown): ValidationResult {
       }
     }
     const media = d.media[clip.media];
+    // A stream-restricted clip must be able to read the stream it claims:
+    // 'audio' on a silent file and 'video' on a .wav are both clips that
+    // render nothing, and the reason is invisible on the timeline.
+    if (media && clip.streams === 'audio' && !media.hasAudio) {
+      issues.push({
+        code: 'clip.no_such_stream',
+        path: `/clips/${clip.id}`,
+        message: `clip ${clip.id} reads the audio of media ${clip.media}, which has no audio stream`,
+      });
+    }
+    if (media && clip.streams === 'video' && media.kind === 'audio') {
+      issues.push({
+        code: 'clip.no_such_stream',
+        path: `/clips/${clip.id}`,
+        message: `clip ${clip.id} reads the picture of media ${clip.media}, which is audio-only`,
+      });
+    }
     if (media && media.kind !== 'image') {
       // Source range must fit inside the media (image clips stretch freely).
       const sourceEnd = add(clip.in, clip.dur);

@@ -65,6 +65,8 @@ import {
 } from '@sangam/formats';
 import {
   clipAt,
+  clipHasPicture,
+  clipHasSound,
   sequenceDuration,
   sourceTimeAt,
   trackAudible,
@@ -1025,8 +1027,9 @@ function activeVideoClipsAt(doc: SangamDocument, seq: Sequence, at: RationalTime
     const clip = clipAt(doc, track, at);
     if (!clip) continue;
     const media = doc.media[clip.media];
-    // Audio media has no picture to composite.
-    if (!media || media.kind === 'audio') continue;
+    // Audio media has no picture to composite, and neither does the sound half
+    // of a split A/V pair (clip.streams === 'audio').
+    if (!media || !clipHasPicture(clip, media)) continue;
     active.push({ clip, media });
   }
   return active;
@@ -1167,7 +1170,8 @@ export class FfmpegRenderer implements Renderer {
       if (clip.crop && clip.crop.zoom !== true && cropCutsEdges(clip.crop)) return null;
       const media = doc.media[clip.media];
       if (!media) continue;
-      if (media.kind === 'audio') continue;
+      // No picture here: audio media, or the sound half of a split A/V pair.
+      if (!clipHasPicture(clip, media)) continue;
       if (media.kind !== 'video') return null; // stills/adjustment: ffmpeg path
       const path = req.quality === 'draft' && media.proxy ? media.proxy : media.path;
       const layer: ComposeLayer = { path, at: toSeconds(sourceTimeAt(clip, req.at)) };
@@ -1346,7 +1350,7 @@ export class FfmpegRenderer implements Renderer {
         const clip = clipAt(doc, track, req.at);
         if (!clip) continue;
         const media = doc.media[clip.media];
-        if (!media || media.kind === 'audio') continue;
+        if (!media || !clipHasPicture(clip, media)) continue;
         if (media.kind === 'adjustment') {
           // Adjustment layer: apply this clip's fx to everything already
           // composited below it — no source input of its own. Labels use a
@@ -1639,8 +1643,11 @@ export class FfmpegRenderer implements Renderer {
       if (!trackAudible(seq, track)) continue;
       for (const clip of clipsByStart(doc, track)) {
         const media = doc.media[clip.media];
-        if (!media || !media.hasAudio || clip.volume <= 0) continue;
-        audioEntries.push({ clip, media });
+        // clipHasSound is what stops a SPLIT A/V pair mixing one take twice:
+        // the picture half is marked streams:'video' and contributes nothing
+        // here, its partner on the audio track carries the sound.
+        if (!clipHasSound(clip, media) || clip.volume <= 0) continue;
+        audioEntries.push({ clip, media: media! });
       }
     }
 
@@ -1726,10 +1733,9 @@ export class FfmpegRenderer implements Renderer {
 
       for (const track of videoTracksBottomUp(seq)) {
         if (!trackVisible(seq, track)) continue;
-        const trackClips = clipsByStart(doc, track).filter((c) => {
-          const media = doc.media[c.media];
-          return media !== undefined && media.kind !== 'audio';
-        });
+        const trackClips = clipsByStart(doc, track).filter((c) =>
+          clipHasPicture(c, doc.media[c.media]),
+        );
 
         for (const run of groupRuns(doc, track, trackClips)) {
           const hasTransition = run.transitions.some((t) => t !== undefined);

@@ -247,4 +247,28 @@ describe('markers and sequence marks (additive v1)', () => {
     expect(result.issues[0]?.code).toBe('marker.duplicate_time');
     expect(result.issues[0]?.message).toContain('on clip c_1');
   });
+  it('accepts a split A/V pair and rejects a clip claiming a stream its media lacks', () => {
+    const doc = baseDoc();
+    // The picture half on V1 and the sound half on A1 — one take, two lanes.
+    activeSequence(doc).tracks.push({
+      id: 't_a1', kind: 'audio', name: 'A1', clips: ['c_2'], muted: false, locked: false,
+    });
+    doc.clips['c_1']!.streams = 'video';
+    doc.clips['c_1']!.link = 'lk_1';
+    doc.clips['c_2'] = {
+      ...structuredClone(doc.clips['c_1']!),
+      id: 'c_2',
+      track: 't_a1',
+      streams: 'audio',
+      link: 'lk_1',
+    };
+    expect(validateDocument(doc).issues).toEqual([]);
+
+    // A silent source has no sound half to read.
+    const silent = structuredClone(doc);
+    silent.media['m_a']!.hasAudio = false;
+    const result = validateDocument(silent);
+    expect(result.ok).toBe(false);
+    expect(result.issues.map((i) => i.code)).toContain('clip.no_such_stream');
+  });
 });

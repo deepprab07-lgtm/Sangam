@@ -11,6 +11,8 @@ export {
   audioTracks,
   trackAudible,
   trackVisible,
+  clipHasPicture,
+  clipHasSound,
   remapWordsToTimeline,
 } from './timeline.js';
 export type { TimelineSummary, SequenceBrief, SourceWord } from './timeline.js';

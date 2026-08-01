@@ -49,6 +49,14 @@ import { useMediaList } from '../hooks/useMediaList.ts';
 import { useEditorKeys } from '../hooks/useEditorKeys.ts';
 import { useShortcutsEnabled } from '../keyboardShortcuts.ts';
 import { snapClipStart, snapPoint, type SnapContext } from '../hooks/snapping.ts';
+import {
+  clipsInMarquee,
+  marqueeRect,
+  marqueeSelection,
+  type MarqueeRect,
+  type MarqueeRow,
+} from '../hooks/marquee.ts';
+import { planMultiTrim, trimDeltaBounds, type TrimTarget } from '../hooks/trimOps.ts';
 import { useTrackHeights } from '../hooks/trackHeights.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
@@ -123,6 +131,16 @@ interface DragState {
   /** Delta clamp computed at drag start (slip: source handles; slide: neighbor room). */
   minDelta: number;
   maxDelta: number;
+  /**
+   * Every clip whose matching edge travels with the one being dragged (a trim
+   * of a multi-selection). One entry — the grabbed clip — for an ordinary
+   * single-clip trim; empty for the other modes.
+   */
+  trimTargets: TrimTarget[];
+  /** The drag asked for more delta than the whole set could take. */
+  limited: boolean;
+  /** Break linked A/V for this gesture only (Alt), captured at drag start. */
+  unlinked: boolean;
 }
 
 interface RulerTick {
@@ -188,6 +206,9 @@ export function Timeline() {
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  /** Row elements, for the marquee's vertical hit test (measured at drag start). */
+  const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const [marquee, setMarquee] = useState<MarqueeRect | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const suppressClickRef = useRef(false);
   const [drag, setDrag] = useState<DragState | null>(null);
@@ -588,6 +609,15 @@ export function Timeline() {
     setMediaDrop({ trackId: track.id, start: dropStartAt(e.clientX), dur: payload.durationSeconds });
   };
 
+  /**
+   * Dragging a file out of the bin is the "import into the timeline" gesture,
+   * so a source with BOTH streams arrives as a linked pair — picture on the
+   * video lane you dropped on, sound on an audio lane (created if there is
+   * none). `linkAudio` is an ordinary op parameter, not a UI-only behaviour:
+   * `apply_edits { op: 'add_clip', linkAudio: true }` does exactly this from
+   * Claude, from a script and from the MCP server. Placing an already-audio
+   * source, or one with no audio, ignores it (and says so in the warnings).
+   */
   const laneDrop = (track: SummaryTrack) => (e: ReactDragEvent<HTMLDivElement>): void => {
     const raw = e.dataTransfer.getData('application/x-sangam-media');
     setMediaDrop(null);
@@ -597,7 +627,15 @@ export function Timeline() {
     if (track.kind !== laneKindFor(payload.kind)) return;
     const start = dropStartAt(e.clientX);
     void applyOps(
-      [{ op: 'add_clip', track: track.id, media: payload.mediaId, start }],
+      [
+        {
+          op: 'add_clip',
+          track: track.id,
+          media: payload.mediaId,
+          start,
+          ...(track.kind === 'video' ? { linkAudio: true } : {}),
+        },
+      ],
       `drop ${payload.name} at ${start}s`,
     );
   };
@@ -649,7 +687,20 @@ export function Timeline() {
         setIssue('add_track reported no new track id');
         return;
       }
-      await applyOps([{ op: 'add_clip', track: trackId, media: payload.mediaId, start: 0 }], `drop ${payload.name}`);
+      await applyOps(
+        [
+          {
+            op: 'add_clip',
+            track: trackId,
+            media: payload.mediaId,
+            start: 0,
+            // Same rule as a drop onto an existing lane: the sound gets its
+            // own (freshly created) audio track, linked to the picture.
+            ...(kind === 'video' ? { linkAudio: true } : {}),
+          },
+        ],
+        `drop ${payload.name}`,
+      );
     } catch (err) {
       setIssue(describeError(err));
     }
@@ -701,6 +752,139 @@ export function Timeline() {
     return { min, max };
   };
 
+  /**
+   * What a trim gesture will move: the whole selection when the grabbed clip
+   * is part of it, otherwise just the clip whose edge was grabbed. Neighbour
+   * edges and source lengths come from the summary + the media list — the same
+   * numbers the slip and slide gestures clamp against.
+   */
+  const trimTargetsFor = useCallback(
+    (clipIds: string[]): TrimTarget[] => {
+      if (summary === null) return [];
+      const wanted = new Set(clipIds);
+      const targets: TrimTarget[] = [];
+      for (const track of summary.tracks) {
+        const ordered = [...track.clips].sort((a, b) => a.startSeconds - b.startSeconds);
+        ordered.forEach((clip, i) => {
+          if (!wanted.has(clip.id)) return;
+          const prev = i > 0 ? ordered[i - 1] : undefined;
+          const next = ordered[i + 1];
+          const media = mediaById.get(clip.media);
+          const [num, den] = clip.speed.split('/').map(Number);
+          const speed = num !== undefined && den !== undefined && den !== 0 ? num / den : 1;
+          targets.push({
+            clipId: clip.id,
+            trackId: track.id,
+            startSeconds: clip.startSeconds,
+            durationSeconds: clip.durationSeconds,
+            inSeconds: clip.inSeconds,
+            speed,
+            // Stills and the virtual layer kinds stretch freely, and a media
+            // item the bin has not listed is one we cannot bound — the engine
+            // stays the authority either way.
+            mediaDurationSeconds:
+              media === undefined || media.kind === 'image' ? null : media.durationSeconds,
+            prevEndSeconds: prev ? prev.startSeconds + prev.durationSeconds : null,
+            nextStartSeconds: next ? next.startSeconds : null,
+            ...(clip.link !== undefined ? { link: clip.link } : {}),
+          });
+        });
+      }
+      return targets;
+    },
+    [summary, mediaById],
+  );
+
+  /* ---------- marquee selection ---------- */
+
+  /**
+   * Rubber-band selection. It lives on EMPTY LANE SPACE — the one surface in
+   * the timeline no gesture already owns — so it steals nothing: a chip's own
+   * pointerdown handles body drags and edge trims and stops propagating, the
+   * ruler owns scrubbing, and the razor/slip/slide tools keep their meaning
+   * (the marquee is the SELECT tool's empty-space drag, and only that).
+   *
+   * Shift adds to the existing selection; a plain drag replaces it. A click on
+   * empty space with no drag CLEARS the selection, which is what clicking the
+   * background means everywhere else.
+   */
+  const beginMarquee = (e: ReactPointerEvent<HTMLDivElement>): void => {
+    if (e.button !== 0 || tool !== 'select') return;
+    // A pointerdown that reached the lane from a chip (a locked clip's chip
+    // returns early without stopping propagation) is not a marquee.
+    if ((e.target as HTMLElement).closest('.tl-clip, .tl-transition') !== null) return;
+    const canvas = canvasRef.current;
+    if (canvas === null || summary === null) return;
+    const canvasRect = canvas.getBoundingClientRect();
+    const rows: MarqueeRow[] = [];
+    for (const track of summary.tracks) {
+      const el = rowRefs.current.get(track.id);
+      if (el === undefined) continue;
+      const box = el.getBoundingClientRect();
+      rows.push({
+        trackId: track.id,
+        top: box.top - canvasRect.top,
+        bottom: box.bottom - canvasRect.top,
+        locked: track.locked === true,
+        clips: track.clips.map((c) => ({
+          id: c.id,
+          startSeconds: c.startSeconds,
+          durationSeconds: c.durationSeconds,
+        })),
+      });
+    }
+    const additive = e.shiftKey;
+    const base = selectedClipIds;
+    const originX = e.clientX;
+    const originY = e.clientY;
+    const origin = { seconds: timeAtClientX(originX), y: originY - canvasRect.top };
+    setSelectedTransitionId(null);
+    setIssue(null);
+    let moved = false;
+
+    const onMove = (ev: PointerEvent): void => {
+      if (
+        !moved &&
+        Math.abs(ev.clientX - originX) < DRAG_START_PX &&
+        Math.abs(ev.clientY - originY) < DRAG_START_PX
+      ) {
+        return;
+      }
+      moved = true;
+      const rect = marqueeRect(origin, {
+        seconds: timeAtClientX(ev.clientX),
+        y: ev.clientY - canvasRect.top,
+      });
+      const caught = clipsInMarquee(rect, rows);
+      setMarquee(rect);
+      setSelectedClipIds(marqueeSelection(base, caught.ids, additive));
+      // A locked lane keeps its clips OUT of the set: every batch op the
+      // selection feeds would be rejected wholesale by track.locked.
+      setIssue(
+        caught.skippedLocked > 0
+          ? `${caught.skippedLocked} clip${caught.skippedLocked === 1 ? '' : 's'} on locked tracks were not selected.`
+          : null,
+      );
+    };
+    const onUp = (): void => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      setMarquee(null);
+      if (moved) {
+        // Swallow the click this pointerup produces so the lane below does
+        // not immediately clear what the marquee just selected.
+        suppressClickRef.current = true;
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      } else if (!additive) {
+        setSelectedClipId(null);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const beginClipDrag = (
     e: ReactPointerEvent<HTMLDivElement>,
     clip: SummaryClip,
@@ -717,18 +901,35 @@ export function Timeline() {
     e.stopPropagation();
     // Dragging a clip that is already part of a multi-selection moves the
     // whole set; dragging anything else selects it first, as a click would.
+    //
+    // ...unless a SELECTION MODIFIER is held. Shift-click and Cmd/Ctrl-click
+    // are the click handler's business (extend / toggle), and replacing the
+    // selection here first broke both: the pointerdown made the clicked clip
+    // the whole selection, so the Cmd-click that followed toggled off the clip
+    // it had just selected (net effect: nothing selected) and Shift-click
+    // extended from the clip you just clicked instead of from the anchor.
+    // Invisible to jsdom, where a click carries no pointerdown at all — found
+    // by driving the real browser, which is why the regression test below
+    // dispatches pointerdown, pointerup AND click.
+    const selectionModifier = e.shiftKey || e.metaKey || e.ctrlKey;
     const movingSet = selectedClipIds.includes(clip.id) ? selectedClipIds : [clip.id];
-    if (!selectedClipIds.includes(clip.id)) setSelectedClipId(clip.id);
+    if (!selectionModifier && !selectedClipIds.includes(clip.id)) setSelectedClipId(clip.id);
     // Alt (Premiere's Alt-drag) breaks a linked pair for this gesture only.
     const unlinked = e.altKey;
 
     const minDurEarly = Math.max(frameSec, 0.001);
+    // A trim of a multi-selection moves EVERY selected clip's matching edge by
+    // the same delta, clamped to what the whole set can take (trimOps.ts).
+    const trimming = mode === 'trim-in' || mode === 'trim-out';
+    const trimTargets = trimming ? trimTargetsFor(movingSet) : [];
     const bounds =
       mode === 'slip'
         ? slipBounds(clip)
         : mode === 'slide'
           ? slideBounds(clip, trackId, minDurEarly)
-          : { min: -Infinity, max: Infinity };
+          : trimming
+            ? trimDeltaBounds(trimTargets, mode === 'trim-in' ? 'in' : 'out', minDurEarly)
+            : { min: -Infinity, max: Infinity };
     const initial: DragState = {
       mode,
       clipId: clip.id,
@@ -742,6 +943,9 @@ export function Timeline() {
       deltaSec: 0,
       minDelta: bounds.min,
       maxDelta: bounds.max,
+      trimTargets,
+      limited: false,
+      unlinked,
     };
     setSelectedTransitionId(null);
     dragRef.current = initial;
@@ -758,17 +962,23 @@ export function Timeline() {
       let ghostStart = d.startSec;
       let ghostDur = d.durSec;
       let clamped = deltaSec;
+      let limited = false;
       if (d.mode === 'move') {
         let next = Math.max(0, d.startSec + deltaSec);
         if (snap) next = Math.max(0, snapClipStart(next, d.durSec, ctx).time);
         ghostStart = next;
-      } else if (d.mode === 'trim-in') {
-        const to = Math.min(Math.max(0, d.startSec + deltaSec), d.startSec + d.durSec - minDur);
-        ghostStart = to;
-        ghostDur = d.startSec + d.durSec - to;
-      } else if (d.mode === 'trim-out') {
-        const to = Math.max(d.startSec + minDur, d.startSec + d.durSec + deltaSec);
-        ghostDur = to - d.startSec;
+      } else if (d.mode === 'trim-in' || d.mode === 'trim-out') {
+        // One clamp for one clip and for twenty: the delta every member of
+        // the set can take, with the shortfall REPORTED in the readout rather
+        // than trimmed as far as it happens to go.
+        clamped = Math.min(Math.max(deltaSec, d.minDelta), d.maxDelta);
+        limited = Math.abs(clamped - deltaSec) > 1e-6;
+        if (d.mode === 'trim-in') {
+          ghostStart = d.startSec + clamped;
+          ghostDur = d.durSec - clamped;
+        } else {
+          ghostDur = d.durSec + clamped;
+        }
       } else if (d.mode === 'slip') {
         // The clip doesn't move — the ghost overlays it while the delta reads
         // out in the toolbar; the engine bounds are pre-clamped here.
@@ -778,7 +988,7 @@ export function Timeline() {
         ghostStart = Math.max(0, d.startSec + clamped);
         clamped = ghostStart - d.startSec;
       }
-      const next: DragState = { ...d, moved: true, ghostStart, ghostDur, deltaSec: clamped };
+      const next: DragState = { ...d, moved: true, ghostStart, ghostDur, deltaSec: clamped, limited };
       dragRef.current = next;
       setDrag(next);
     };
@@ -827,34 +1037,22 @@ export function Timeline() {
         if (Math.abs(d.deltaSec) > 1e-6) {
           void applyOps([{ op: 'slide_clip', clip: d.clipId, delta: round3(d.deltaSec) }], 'slide clip');
         }
-      } else if (d.mode === 'trim-in') {
-        void applyOps(
-          [
-            {
-              op: 'trim_clip',
-              clip: d.clipId,
-              edge: 'in',
-              to: round3(d.ghostStart),
-              ripple: false,
-              ...(unlinked ? { unlinked: true } : {}),
-            },
-          ],
-          'trim clip head',
-        );
       } else {
-        void applyOps(
-          [
-            {
-              op: 'trim_clip',
-              clip: d.clipId,
-              edge: 'out',
-              to: round3(d.ghostStart + d.ghostDur),
-              ripple: false,
-              ...(unlinked ? { unlinked: true } : {}),
-            },
-          ],
-          'trim clip tail',
-        );
+        // ONE transactional batch, one op per selected clip (link partners
+        // follow inside the engine, so a pair contributes a single op).
+        const edge = d.mode === 'trim-in' ? 'in' : 'out';
+        const plan = planMultiTrim(d.trimTargets, edge, d.deltaSec, {
+          minDurSeconds: minDur,
+          unlinked,
+        });
+        if (plan.ops.length > 0 && Math.abs(plan.deltaSeconds) > 1e-6) {
+          void applyOps(
+            plan.ops,
+            plan.clipCount > 1
+              ? `trim ${plan.clipCount} clips (${edge})`
+              : `trim clip ${edge === 'in' ? 'head' : 'tail'}`,
+          );
+        }
       }
     };
     window.addEventListener('pointermove', onMove);
@@ -1092,6 +1290,27 @@ export function Timeline() {
       </span>
     );
   };
+
+  /**
+   * The dashed-red outlines a drag draws. A trim of a multi-selection draws
+   * one per participating clip, on its own track — otherwise the other five
+   * clips move on drop with nothing having shown where they were going.
+   */
+  const dragGhosts = useMemo<Array<{ key: string; trackId: string; start: number; dur: number }>>(() => {
+    if (drag === null || !drag.moved) return [];
+    if (drag.mode === 'trim-in' || drag.mode === 'trim-out') {
+      return drag.trimTargets.map((t) => ({
+        key: t.clipId,
+        trackId: t.trackId,
+        start: drag.mode === 'trim-in' ? t.startSeconds + drag.deltaSec : t.startSeconds,
+        dur:
+          drag.mode === 'trim-in'
+            ? t.durationSeconds - drag.deltaSec
+            : t.durationSeconds + drag.deltaSec,
+      }));
+    }
+    return [{ key: drag.clipId, trackId: drag.trackId, start: drag.ghostStart, dur: drag.ghostDur }];
+  }, [drag]);
 
   const hasRows = summary !== null && (displayTracks.length > 0 || summary.captionTracks.length > 0);
 
@@ -1336,6 +1555,15 @@ export function Timeline() {
             {drag.deltaSec.toFixed(2)}s
           </span>
         )}
+        {drag !== null && drag.moved && (drag.mode === 'trim-in' || drag.mode === 'trim-out') && (
+          <span className="tl-issue timecode" aria-live="polite" data-testid="trim-readout">
+            Trim {drag.deltaSec >= 0 ? '+' : ''}
+            {drag.deltaSec.toFixed(2)}s
+            {drag.trimTargets.length > 1 ? ` · ${drag.trimTargets.length} clips` : ''}
+            {/* Honest, not silent: the set could not take what was dragged. */}
+            {drag.limited ? ' · limited' : ''}
+          </span>
+        )}
         {issue !== null && (
           <span className="tl-issue muted">
             <AlertTriangle size={12} style={{ flex: 'none' }} />
@@ -1430,6 +1658,10 @@ export function Timeline() {
               <div
                 className={`tl-row ${track.kind}`}
                 key={track.id}
+                ref={(el) => {
+                  if (el === null) rowRefs.current.delete(track.id);
+                  else rowRefs.current.set(track.id, el);
+                }}
                 style={{ height: trackHeights.pxOf(track.id, track.kind === 'audio' ? 'audio' : 'video') }}
               >
                 <TrackHeader
@@ -1449,18 +1681,24 @@ export function Timeline() {
                 />
                 <div
                   className="tl-lane"
+                  data-testid={`lane-${track.id}`}
+                  onPointerDown={beginMarquee}
                   onDragOver={laneDragOver(track)}
                   onDragLeave={() => setMediaDrop((d) => (d?.trackId === track.id ? null : d))}
                   onDrop={laneDrop(track)}
                 >
                   {track.clips.map((clip) => renderClip(track, clip))}
                   {(summary?.transitions ?? []).filter((tr) => tr.track === track.id).map(renderTransition)}
-                  {drag !== null && drag.trackId === track.id && drag.moved && (
-                    <div
-                      className="tl-ghost"
-                      style={{ left: drag.ghostStart * zoom, width: Math.max(4, drag.ghostDur * zoom) }}
-                    />
-                  )}
+                  {dragGhosts
+                    .filter((g) => g.trackId === track.id)
+                    .map((g) => (
+                      <div
+                        key={g.key}
+                        className="tl-ghost"
+                        data-testid={`ghost-${g.key}`}
+                        style={{ left: g.start * zoom, width: Math.max(4, g.dur * zoom) }}
+                      />
+                    ))}
                   {mediaDrop !== null && mediaDrop.trackId === track.id && (
                     <div
                       className="tl-ghost"
@@ -1470,6 +1708,18 @@ export function Timeline() {
                 </div>
               </div>
             ))}
+            {marquee !== null && (
+              <div
+                className="tl-marquee"
+                data-testid="marquee"
+                style={{
+                  left: HEADER_W + marquee.startSeconds * zoom,
+                  width: Math.max(1, (marquee.endSeconds - marquee.startSeconds) * zoom),
+                  top: marquee.top,
+                  height: Math.max(1, marquee.bottom - marquee.top),
+                }}
+              />
+            )}
             <div
               className="tl-playhead"
               style={{ left: HEADER_W + playhead * zoom - 1, top: MARKERS_H + RULER_H }}

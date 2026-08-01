@@ -417,3 +417,22 @@ describe('track state, links and clip markers', () => {
     expect(parse({ op: 'add_marker', time: 1 })).toEqual({ op: 'add_marker', time: { num: 1, den: 1 } });
   });
 });
+
+describe('linked A/V at placement', () => {
+  it('carries linkAudio and audioTrack through add_clip and both three-point edits', () => {
+    for (const op of ['add_clip', 'insert_edit', 'overwrite_edit'] as const) {
+      const base =
+        op === 'add_clip'
+          ? { op, track: 't_v1', media: 'm_a', start: 2 }
+          : { op, track: 't_v1', media: 'm_a' };
+      const parsed = parse({ ...base, linkAudio: true, audioTrack: 't_a1' });
+      expect(parsed).toMatchObject({ op, linkAudio: true, audioTrack: 't_a1' });
+    }
+  });
+
+  it('OMITS them when they were not asked for, so the engine owns the default', () => {
+    const op = parse({ op: 'add_clip', track: 't_v1', media: 'm_a', start: 0 });
+    expect('linkAudio' in op).toBe(false);
+    expect('audioTrack' in op).toBe(false);
+  });
+});

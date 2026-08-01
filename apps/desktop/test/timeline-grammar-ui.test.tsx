@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 /**
  * The second Doc 01 §4.12 wave in the panel: track targeting and solo,
- * multi-select, clip markers, linked A/V and track-height presets. Every
- * assertion is on the ops the timeline sends — the same wire shapes the engine
- * host validates — except the heights, which are deliberately NOT ops.
+ * multi-select, clip markers, linked A/V and track-height presets — plus the
+ * third wave's three gestures (marquee selection, multi-clip trimming, and the
+ * A/V split a bin drop asks for). Every assertion is on the ops the timeline
+ * sends — the same wire shapes the engine host validates — except the heights
+ * and the marquee, which are deliberately NOT ops (a selection is host state,
+ * reported through set_selection).
  */
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -133,6 +136,50 @@ async function dragChip(chipId: string, dxPx: number, init: MouseEventInit = {})
   );
   window.dispatchEvent(new MouseEvent('pointermove', { clientX: 400 + dxPx }));
   window.dispatchEvent(new MouseEvent('pointerup'));
+}
+
+/**
+ * jsdom lays nothing out, so the marquee's vertical hit test needs a geometry
+ * to work against: canvas at the origin, V1 rows 0-60px, A1 60-120px. The
+ * rectangle maths itself is covered in marquee-trim.test.ts.
+ */
+function layoutRows(): void {
+  const box = (top: number, bottom: number): DOMRect =>
+    ({
+      top, bottom, left: 0, right: 4000, width: 4000, height: bottom - top, x: 0, y: top,
+      toJSON: () => ({}),
+    }) as DOMRect;
+  const canvas = document.querySelector<HTMLElement>('.tl-canvas')!;
+  canvas.getBoundingClientRect = () => box(0, 400);
+  document.querySelectorAll<HTMLElement>('.tl-row.video, .tl-row.audio').forEach((row, i) => {
+    row.getBoundingClientRect = () => box(i * 60, i * 60 + 60);
+  });
+}
+
+/** Rubber-band from (x0,y0) to (x1,y1) on a lane, in client pixels. */
+function marquee(
+  laneTestId: string,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  init: MouseEventInit = {},
+): void {
+  const lane = screen.getByTestId(laneTestId);
+  lane.dispatchEvent(
+    new MouseEvent('pointerdown', {
+      bubbles: true, cancelable: true, button: 0, clientX: from.x, clientY: from.y, ...init,
+    }),
+  );
+  window.dispatchEvent(new MouseEvent('pointermove', { clientX: to.x, clientY: to.y }));
+  window.dispatchEvent(new MouseEvent('pointerup'));
+}
+
+/** Grab a chip's trim handle and drag it, leaving the pointer DOWN. */
+function beginTrim(chipId: string, edge: 'in' | 'out', dxPx: number, init: MouseEventInit = {}): void {
+  const handle = screen.getByTestId(chipId).querySelector(`.tl-trim.${edge}`)!;
+  handle.dispatchEvent(
+    new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 400, ...init }),
+  );
+  window.dispatchEvent(new MouseEvent('pointermove', { clientX: 400 + dxPx }));
 }
 
 beforeEach(() => {
@@ -377,5 +424,196 @@ describe('track height presets', () => {
       expect(readTrackHeights('proj_grammar')).toEqual({ trk_a1: 'large' });
     });
     expect(readTrackHeights('proj_other')).toEqual({});
+  });
+});
+
+describe('modifier clicks survive a REAL pointer sequence', () => {
+  /**
+   * A browser click is pointerdown + pointerup + click; jsdom's fireEvent.click
+   * is only the last of the three, which is exactly why this bug shipped. The
+   * pointerdown handler used to replace the selection, so a Cmd-click toggled
+   * off the clip it had just selected — found by driving Chromium.
+   */
+  function realClick(chipId: string, init: MouseEventInit = {}): void {
+    const chip = screen.getByTestId(chipId);
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      chip.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init }));
+    }
+    window.dispatchEvent(new MouseEvent('pointerup'));
+  }
+
+  it('Cmd/Ctrl-click ADDS to the set instead of cancelling itself out', async () => {
+    await renderTimeline();
+    realClick('clip-c1');
+    await waitFor(() => expect(screen.getByTestId('clip-c1').className).toContain('selected'));
+    realClick('clip-c2', { metaKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('clip-c1').className).toContain('selected');
+      expect(screen.getByTestId('clip-c2').className).toContain('selected');
+    });
+  });
+
+  it('Shift-click extends from the ANCHOR, not from the clip just pressed', async () => {
+    await renderTimeline();
+    realClick('clip-c1'); // 0-4s is the anchor
+    await waitFor(() => expect(screen.getByTestId('clip-c1').className).toContain('selected'));
+    realClick('clip-c2', { shiftKey: true }); // 4-8s
+    await waitFor(() => {
+      // The 0-8s audio clip overlaps the anchor→target range, so it joins too.
+      for (const id of ['clip-c1', 'clip-c2', 'clip-a1c']) {
+        expect(screen.getByTestId(id).className).toContain('selected');
+      }
+    });
+  });
+});
+
+describe('marquee selection', () => {
+  it('rubber-bands over the lanes and selects every clip it touches', async () => {
+    await renderTimeline();
+    layoutRows();
+    // 0s -> 6s across both rows: c1 (0-4), c2 (4-8) and the audio clip.
+    marquee('lane-trk_v1', { x: 132, y: 5 }, { x: 132 + 6 * ZOOM, y: 100 });
+    await waitFor(() => {
+      for (const id of ['clip-c1', 'clip-c2', 'clip-a1c']) {
+        expect(screen.getByTestId(id).className).toContain('selected');
+      }
+    });
+    // A selection is not a document change: nothing was sent to apply_edits.
+    expect(harness.sent.filter((s) => s.cmd === 'apply_edits')).toHaveLength(0);
+  });
+
+  it('is a rectangle in both axes, and shift ADDS to what was selected', async () => {
+    await renderTimeline();
+    layoutRows();
+    // Band over the audio row only.
+    marquee('lane-trk_a1', { x: 132, y: 70 }, { x: 132 + 6 * ZOOM, y: 110 });
+    await waitFor(() => {
+      expect(screen.getByTestId('clip-a1c').className).toContain('selected');
+      expect(screen.getByTestId('clip-c1').className).not.toContain('selected');
+    });
+    marquee('lane-trk_v1', { x: 132, y: 5 }, { x: 132 + 2 * ZOOM, y: 50 }, { shiftKey: true });
+    await waitFor(() => {
+      expect(screen.getByTestId('clip-c1').className).toContain('selected');
+      expect(screen.getByTestId('clip-a1c').className).toContain('selected');
+    });
+  });
+
+  it('leaves LOCKED clips out of the set and says how many', async () => {
+    const summary = makeSummary();
+    summary.tracks[0]!.locked = true;
+    harness.state.summary = summary;
+    await renderTimeline();
+    layoutRows();
+    marquee('lane-trk_a1', { x: 132, y: 5 }, { x: 132 + 8 * ZOOM, y: 110 });
+    await waitFor(() => {
+      expect(screen.getByTestId('clip-a1c').className).toContain('selected');
+      expect(screen.getByTestId('clip-c1').className).not.toContain('selected');
+      expect(screen.getByText('2 clips on locked tracks were not selected.')).toBeTruthy();
+    });
+  });
+
+  it('a click on empty lane space with no drag clears the selection', async () => {
+    await renderTimeline();
+    layoutRows();
+    fireEvent.click(await screen.findByTestId('clip-c1'));
+    await waitFor(() => expect(screen.getByTestId('clip-c1').className).toContain('selected'));
+    marquee('lane-trk_v1', { x: 900, y: 20 }, { x: 900, y: 20 });
+    await waitFor(() => {
+      expect(screen.getByTestId('clip-c1').className).not.toContain('selected');
+    });
+  });
+});
+
+describe('multi-clip trimming', () => {
+  it('trims every selected clip by the same delta in ONE batch', async () => {
+    await renderTimeline();
+    fireEvent.click(await screen.findByTestId('clip-c1'));
+    fireEvent.click(screen.getByTestId('clip-c2'), { metaKey: true });
+    harness.sent.length = 0;
+    beginTrim('clip-c2', 'out', -1 * ZOOM);
+    window.dispatchEvent(new MouseEvent('pointerup'));
+    await waitFor(() => {
+      const trims = appliedOps().filter((op) => op['op'] === 'trim_clip');
+      expect(trims).toHaveLength(2);
+      // c1 ends at 4 and c2 at 8; both edges move by exactly -1s.
+      expect(trims).toContainEqual({ op: 'trim_clip', clip: 'c1', edge: 'out', to: 3, ripple: false });
+      expect(trims).toContainEqual({ op: 'trim_clip', clip: 'c2', edge: 'out', to: 7, ripple: false });
+    });
+    // One apply_edits call: the batch is all-or-nothing.
+    expect(harness.sent.filter((s) => s.cmd === 'apply_edits')).toHaveLength(1);
+  });
+
+  it('clamps to what the whole set can take, and the readout says "limited"', async () => {
+    await renderTimeline();
+    fireEvent.click(await screen.findByTestId('clip-c1'));
+    fireEvent.click(screen.getByTestId('clip-c2'), { metaKey: true });
+    harness.sent.length = 0;
+    // c1 cannot grow: c2 sits against its out edge and does not move.
+    beginTrim('clip-c2', 'out', 2 * ZOOM);
+    await waitFor(() => {
+      const readout = screen.getByTestId('trim-readout').textContent ?? '';
+      expect(readout).toContain('2 clips');
+      expect(readout).toContain('limited');
+      expect(readout).toContain('+0.00s');
+    });
+    window.dispatchEvent(new MouseEvent('pointerup'));
+    await waitFor(() => {
+      expect(appliedOps().filter((op) => op['op'] === 'trim_clip')).toHaveLength(0);
+    });
+  });
+
+  it('draws a ghost per participating clip, not just the one being dragged', async () => {
+    await renderTimeline();
+    fireEvent.click(await screen.findByTestId('clip-c1'));
+    fireEvent.click(screen.getByTestId('clip-c2'), { metaKey: true });
+    beginTrim('clip-c2', 'out', -1 * ZOOM);
+    await waitFor(() => {
+      expect(screen.getByTestId('ghost-c1').style.width).toBe(`${3 * ZOOM}px`);
+      expect(screen.getByTestId('ghost-c2').style.width).toBe(`${3 * ZOOM}px`);
+    });
+    window.dispatchEvent(new MouseEvent('pointerup'));
+  });
+
+  it('still trims one clip when only one is selected', async () => {
+    await renderTimeline();
+    fireEvent.click(await screen.findByTestId('clip-c2'));
+    harness.sent.length = 0;
+    beginTrim('clip-c2', 'out', -1 * ZOOM);
+    window.dispatchEvent(new MouseEvent('pointerup'));
+    await waitFor(() => {
+      expect(appliedOps().filter((op) => op['op'] === 'trim_clip')).toEqual([
+        { op: 'trim_clip', clip: 'c2', edge: 'out', to: 7, ripple: false },
+      ]);
+    });
+  });
+});
+
+describe('A/V split on a bin drop', () => {
+  it('asks for the linked pair on a video lane, through the ordinary add_clip op', async () => {
+    await renderTimeline();
+    const payload = JSON.stringify({ mediaId: 'm1', kind: 'video', name: 'intro.mp4' });
+    fireEvent.drop(screen.getByTestId('lane-trk_v1'), {
+      clientX: 132,
+      dataTransfer: { getData: () => payload },
+    });
+    await waitFor(() => {
+      expect(appliedOps()).toContainEqual(
+        expect.objectContaining({ op: 'add_clip', track: 'trk_v1', media: 'm1', linkAudio: true }),
+      );
+    });
+  });
+
+  it('does NOT ask for it when the drop lands on an audio lane', async () => {
+    await renderTimeline();
+    const payload = JSON.stringify({ mediaId: 'm2', kind: 'audio', name: 'music.wav' });
+    fireEvent.drop(screen.getByTestId('lane-trk_a1'), {
+      clientX: 132,
+      dataTransfer: { getData: () => payload },
+    });
+    await waitFor(() => {
+      const adds = appliedOps().filter((op) => op['op'] === 'add_clip');
+      expect(adds).toHaveLength(1);
+      expect('linkAudio' in adds[0]!).toBe(false);
+    });
   });
 });

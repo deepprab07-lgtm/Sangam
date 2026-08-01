@@ -665,6 +665,22 @@
   transition: none !important;
 }
 
+/*
+ * Marquee (rubber-band) selection. Same dashed red as the drag ghost — it is
+ * the same kind of object, a preview of an edit that has not happened yet —
+ * with a barely-there tint so the clips under it stay readable. Never
+ * animated: nothing on this timeline is except the playhead (Doc 04 §3.1).
+ */
+.tl-marquee {
+  position: absolute;
+  border: 1px dashed var(--red);
+  background: rgba(229, 72, 77, 0.08);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 4;
+  transition: none !important;
+}
+
 /* The one red vertical: the playhead. */
 .tl-playhead {
   position: absolute;

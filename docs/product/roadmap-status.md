@@ -149,8 +149,23 @@ distinct nested sequence (plus a generation of re-encode per level) on export.
 It is correct and it is slow; the Rust compositor turns a nest into an
 offscreen sub-graph and both costs disappear.
 
-Still open in §4.12: **marquee selection** (the one multi-select gesture that
-needs its own pointer surface over the lanes), **multi-clip trimming** (the
-set moves and deletes together, but a trim still applies to the edge you
-grabbed), and **automatic A/V linking at import** (a file with both streams
-still arrives as one clip — the link ops exist, nothing calls them for you).
+Also on 1 August 2026 (same file, wave 4): **§4.12 is CLOSED**. Marquee
+selection is the SELECT tool's empty-space drag — the one surface no gesture
+owned — additive with shift, clearing on a click, and it leaves a locked
+track's clips out of the set because every batch op a selection feeds would be
+rejected wholesale by `track.locked`. Multi-clip trimming moves every selected
+clip's matching edge by the same **delta** in one transactional batch, clamped
+to what every member can take with the shortfall REPORTED in the readout
+(`Trim +8.50s · 2 clips · limited`) rather than trimmed as far as it happens to
+go; one op per link group lets the engine's same-instant partner rule stand.
+And a file with both streams can now arrive as a linked **pair** —
+`add_clip { linkAudio: true }`, which a bin drop sends and Claude can send
+too — with the new optional `Clip.streams` marking which half reads which
+stream, because the renderer mixes a video-track clip's sound and without it
+the take would play **twice** (measured: exactly +6 dB).
+
+Driving those gestures in a real browser also found a shipped wave-2 bug:
+**Cmd/Ctrl-click did not multi-select at all** (the chip's pointerdown replaced
+the selection, so the click toggled off what it had just selected) and
+Shift-click extended from the wrong anchor. jsdom's `fireEvent.click` sends no
+pointerdown, which is why no test had seen it.

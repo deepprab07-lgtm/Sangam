@@ -85,6 +85,26 @@ export function trackAudible(seq: Sequence, track: Track): boolean {
   return !soloed || track.solo === true;
 }
 
+/**
+ * Does this clip put a picture on screen / sound in the mix?
+ *
+ * `clip.streams` is absent on an ordinary clip and means BOTH; a SPLIT A/V
+ * placement (add_clip { linkAudio: true }) marks the picture half 'video' and
+ * the sound half 'audio'. The rule lives here, in one place, because the
+ * renderer asks it from five different walks and getting it wrong in one of
+ * them means the same take is mixed twice — audible, and invisible in the
+ * document.
+ */
+export function clipHasPicture(clip: Clip, media: { kind: string } | undefined): boolean {
+  if (!media || media.kind === 'audio') return false;
+  return clip.streams !== 'audio';
+}
+
+export function clipHasSound(clip: Clip, media: { hasAudio: boolean } | undefined): boolean {
+  if (!media || !media.hasAudio) return false;
+  return clip.streams !== 'video';
+}
+
 /** The clip active on a track at time T, if any. */
 export function clipAt(doc: SangamDocument, track: Track, t: RationalTime): Clip | undefined {
   for (const cid of track.clips) {
@@ -245,6 +265,13 @@ export interface TimelineSummary {
       /** Linked A/V group id; clips sharing it edit as one unit. */
       link?: string;
       /**
+       * Present only on the halves of a SPLIT A/V pair: 'video' reads the
+       * picture, 'audio' reads the sound. Absent means the clip reads both,
+       * which is the ordinary case. Worth knowing before setting `volume` on
+       * the picture half — it carries no sound to turn down.
+       */
+      streams?: 'video' | 'audio';
+      /**
        * Set when this clip is a NEST: the sequence it plays. An agent that
        * sees it knows the picture here is another timeline and can ask for
        * that timeline by id instead of guessing from a frame.
@@ -378,6 +405,7 @@ export function summarizeTimeline(
           ...(clip.crop !== undefined ? { crop: clip.crop } : {}),
           fxCount: clip.fx.length,
           ...(clip.link !== undefined ? { link: clip.link } : {}),
+          ...(clip.streams !== undefined ? { streams: clip.streams } : {}),
           ...(() => {
             const nested = nestedSequenceOfClip(doc, clip);
             return nested !== undefined ? { nestOf: nested as string } : {};

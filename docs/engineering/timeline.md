@@ -9,7 +9,9 @@ mutating op now routes through.
 
 **Wave 2** (track targeting, solo, multi-select, clip markers, linked A/V,
 track heights) is the second half of the same list and is written up from
-["Track targeting"](#track-targeting) onward. It interlocks the same way: a
+["Track targeting"](#track-targeting) onward; **wave 3** is nesting and
+**wave 4** closes §4.12 with the marquee, multi-clip trimming and A/V at
+placement. It interlocks the same way: a
 ripple is only correct once it knows which tracks travel with it, and a
 clip marker is only safe once it is stored the way animations are.
 
@@ -352,12 +354,12 @@ of the set it is.
   the same delta, ordered by direction (moving right, the rightmost goes
   first) so no intermediate step of the batch overlaps and trips
   `track.overlap`.
-- Trimming still applies to the clip whose edge you grabbed. A multi-clip trim
-  has to decide between "same delta" and "same instant" per clip and is worth
-  its own pass.
-- **Marquee is not built.** It is the one gesture here that needs a new
-  pointer surface over the lanes rather than a modifier on an existing one,
-  and the lanes already own drop targeting and body drags.
+- Trimming applies to every selected clip's matching edge, by the same
+  **delta** — that pass happened; see
+  [Multi-clip trimming](#multi-clip-trimming) for why a set shares a delta
+  while a linked pair shares an instant.
+- **Marquee** landed in wave 4 as the SELECT tool's empty-space drag — see
+  [Marquee selection](#marquee-selection).
 
 `get_selection` needed no change — it has always reported an array, and
 `store.tsx` now sends the whole set through `set_selection`.
@@ -442,11 +444,11 @@ field.
   link, and rejecting the batch instead would make ordinary edits impossible
   on linked clips.
 
-**What is NOT built: automatic linking at import.** A file with both streams
-still arrives as one clip on one track; nothing splits it into a V/A pair, so
-today linking is something you (or Claude) do to two existing clips. That is
-an import-path change in files this session did not own, and it is the obvious
-next step.
+**Automatic linking at placement landed in wave 4**, not here: `add_clip`,
+`insert_edit` and `overwrite_edit` take `linkAudio`, which puts the sound on an
+audio track and links the pair. See
+[Automatic A/V at placement](#automatic-av-at-placement) — including why it is
+opt-in, and the `Clip.streams` field that stops the pair mixing its take twice.
 
 ## Track height presets
 
@@ -798,3 +800,233 @@ event carries its own count.
   right and no structural test can see: the inner timeline is composited (not
   just its first source decoded), outer time maps to inner time through the
   clip, and the nest is an ordinary layer afterwards.
+
+---
+
+# Wave 4 — marquee, multi-clip trimming, A/V at placement
+
+The three items Doc 01 §4.12 still had open after wave 2, and they close it.
+Two are gestures (no document change at all); the third needed one optional
+field, additive as ever.
+
+## Marquee selection
+
+The last multi-select verb, and the only one that could not be a modifier on an
+existing gesture: it starts on **empty lane space**, the one surface in the
+timeline nothing owned. That is the whole placement argument — a marquee can
+only begin where no other gesture can, so it steals none of them:
+
+| already on the lanes | still theirs |
+|---|---|
+| scrub | the ruler strip, not the lanes |
+| body drag / edge trim / slip / slide | a clip chip's own pointerdown, which stops propagation |
+| razor | a click on a chip |
+| bin → timeline drop | HTML5 drag events, a different channel from pointer events |
+
+**It is the SELECT tool's empty-space drag, and only that.** With the razor,
+slip or slide tool active an empty-space drag still does nothing, exactly as
+before — those tools mean "this gesture is now a razor / a slip", and a marquee
+that fired anyway would make the tool a lie. (Slip and slide do nothing on empty
+space; there is no clip there to slip.)
+
+- **Plain drag replaces** the selection · **Shift-drag adds** to it (After
+  Effects and Premiere both read shift as "and also these") · **click with no
+  drag clears** it, which is what clicking the background means everywhere.
+- **Touching is enough**, not containing: a box clipping the ends of three
+  clips selects three clips.
+- Shift keeps the previous **primary** primary — `marqueeSelection` appends the
+  base after the catch, and the primary is the last id — so the Color and
+  Motion panels do not jump to a clip the box merely brushed.
+
+**A locked track's clips do NOT join the selection**, and the panel says how
+many it left out. The reason is the transactional rule: every op a selection
+exists to feed (delete, move, trim) is rejected *wholesale* with `track.locked`
+if one member sits on a locked lane, so a marquee that swept them in would turn
+"box these six clips and delete" into a hard failure instead of the obvious
+edit. Clicking a locked clip still selects it — a click is one clip you asked
+for by name; a marquee is a region, and a locked lane is precisely the region
+you said not to touch.
+
+**No new op, and no violation of the one-command-API rule.** A marquee produces
+a *selection*, which is host state, not document state (`HostSelection`, argued
+in `apps/desktop/src/host/handlers.ts`): the store already reports the whole set
+through `set_selection`, and any client reads it back with `get_selection`.
+There is nothing here an agent cannot already do — `get_selection` has always
+returned an array.
+
+Geometry lives in `apps/desktop/src/ui/hooks/marquee.ts`, pure: the panel
+measures the rows once at drag start and hands them over. The rectangle is
+drawn as the same dashed red as the drag ghost (it is the same kind of thing —
+a preview of an edit that has not happened) over a 8% tint.
+
+## Multi-clip trimming
+
+Dragging an edge with several clips selected trims **every selected clip's
+matching edge**, in one `apply_edits` batch.
+
+**A set shares a DELTA, not an instant.** Clips at 0s and at 12s cannot both put
+their out-edge on one timeline position. Linked A/V is the deliberate exception
+in the other direction — the engine lands a partner's edge on the same *instant*,
+because a pair trimmed to 4.0s is a pair that both end at 4.0s — and the two
+rules never collide, because the plan **emits one op per link group** and lets
+the engine carry the partner. (Emitting an op for each half would trim the pair
+twice and let the second op's instant overwrite the first's. `unlinked` — Alt —
+turns propagation off, so it turns the dedupe off too.)
+
+**When one member cannot take the delta, the delta is CLAMPED to what every
+member can take, and the readout says so.** The alternatives were considered and
+rejected in writing:
+
+- *trim what fits, skip the rest* — silently different from what the user
+  dragged, which is the one thing the honesty rule forbids;
+- *refuse with a coded error* — correct, and useless: you drag 200 px and get a
+  red message instead of an edit.
+
+Clamping is what the slip and slide gestures already do, for the same reason,
+with the same live ±delta readout — now reading e.g. `Trim +8.50s · 2 clips ·
+limited`. The clamp accounts for the source handle each clip still has, the room
+its neighbour leaves, the sequence start and a one-frame minimum.
+
+**The clamp is not a substitute for the engine's checks.** Every op carries an
+absolute `to` computed from the pre-drag summary, so no op in the batch refers to
+a position an earlier op created, and the batch stays all-or-nothing: if the
+clamp was computed from a stale summary (another client edited between the drag
+and the drop) the engine refuses the whole thing with `trim.past_media_end`,
+`trim.inverted`, `track.overlap` or `track.locked`. **Nothing can produce a
+half-trimmed timeline.**
+
+**Honest limit, and it is the correct behaviour rather than a shortfall:** a
+contiguous run of selected clips cannot be extended into itself. A trim moves
+the edge you grabbed and nothing else, so the clip next door — selected or not —
+really is in the way, and the whole set clamps to 0. Making room is what a
+ripple trim is for: `planMultiTrim` takes `ripple` and orders the batch **right
+to left** for it (a ripple starting to the right of a clip cannot move that
+clip, so every remaining op's `to` stays true — the same ordering rule the set
+delete uses). The panel's edge drags are non-ripple, as they have always been.
+
+A single-clip trim goes through the same path, which is a small win: it used to
+send an out-of-range `to` and let the engine reject it, and now it clamps and
+says "limited" like everything else.
+
+Pure half in `apps/desktop/src/ui/hooks/trimOps.ts`; a ghost is drawn per
+participating clip on its own track, because otherwise five clips would move on
+drop with nothing having shown where they were going.
+
+### A real bug this found
+
+Driving the gestures in a real browser (not jsdom) turned up a **pre-existing
+wave-2 bug**: `Cmd/Ctrl-click did not multi-select at all`, and Shift-click
+extended from the wrong anchor. The clip chip's *pointerdown* handler replaced
+the selection with the clip under the cursor, so the click that followed toggled
+off the clip it had just selected (net effect: an empty selection), and a
+shift-click extended from the clip you had just pressed instead of from the
+anchor. It was invisible to the existing tests because **jsdom's `fireEvent.click`
+dispatches a click and no pointerdown**, while a browser sends pointerdown,
+pointerup and click. Fixed by leaving the selection alone on pointerdown when a
+selection modifier is held; the regression test dispatches all three events.
+
+## Automatic A/V at placement
+
+> A file with both streams used to arrive as ONE clip on ONE track. It still
+> played its sound — the renderer mixes a video-track clip's audio — but the
+> sound could not be edited, ducked, muted or silence-trimmed on its own.
+
+`add_clip`, `insert_edit` and `overwrite_edit` gained **`linkAudio?: boolean`**
+(plus an optional `audioTrack`): the picture goes where the op said, the sound
+becomes a second clip on an audio track, and the two are **linked**, so every
+later move, trim, split and delete keeps them together. This is the thing that
+finally calls the link ops for you.
+
+**Where it lives: an option on the placement ops, not a new op and not a UI
+behaviour.** Dragging a file out of the bin sends `linkAudio: true`, and so can
+Claude, a script or the MCP server — one command API, one code path, identical
+results. A separate `add_av_clip` op was rejected: it would be `add_clip` with
+one extra behaviour, and every later caller would have to guess which of the two
+to use.
+
+**Why it is OPT-IN rather than what every `add_clip` does** — three reasons, in
+order of weight:
+
+1. **It touches a track the op never named.** It can create one, and with an
+   explicit `audioTrack` it can fail (locked, occupied) for a reason that has
+   nothing to do with the placement the caller asked for. In an all-or-nothing
+   batch, "add this clip" failing because some *other* lane was busy is a worse
+   default than an opt-in that says "and put the sound on A1 too".
+2. **It is not a bug fix, it is a different edit.** Flipping the default would
+   silently change what `add_clip` has always meant for every existing project,
+   template, script and test — including for people who deliberately want one
+   clip carrying both streams. Nothing is lost by not splitting; only
+   editability is.
+3. **It composes the other way for free.** Two clips can always be joined with
+   `link_clips` afterwards. There is no undo for a default that fires.
+
+The honest cost of that choice, stated rather than hidden: **an agent that does
+not pass `linkAudio` gets one clip where a drag would have given a pair.** The
+mitigation is the wire schema's own description, which says what the flag is for
+in the words an agent reads.
+
+**Choosing the lane, without ever overwriting anything:** an explicit
+`audioTrack` is honoured or it *fails* (the caller named it, so its problems are
+errors, not a silent relocation); otherwise the first unlocked audio track with
+room takes it, and if there is none a new one is created and the warning says
+so. Premiere would drop onto the patched track and overwrite; we never destroy
+what we were not asked to touch.
+
+**Every reason it declines is reported** in the op's warnings, never silently
+skipped: a source with no audio stream, a source that is already audio, and a
+**nest** — a nested sequence carries its own mix, so placing it twice would play
+the inner timeline's sound twice.
+
+### `Clip.streams` — the field that makes the pair sound right
+
+```jsonc
+"c_pic": { …, "streams": "video", "link": "lk_3Ka9" },
+"c_snd": { …, "streams": "audio", "link": "lk_3Ka9" }
+```
+
+Absent means BOTH, which is what every clip written before this means and what a
+plain placement still means. It exists because the renderer's audio walk covers
+**video tracks too** (a camera clip's sound plays from the video track it sits
+on), so without it a split pair would mix one take **twice**. Measured, not
+assumed: with the guard removed the export comes back **exactly +6.0 dB**, and
+`engine/test/av-link.test.ts` pins the difference at under 0.5 dB.
+
+Setting `volume: 0` on the picture half was the obvious alternative and is a
+lie — the user sees a volume slider at zero, raises it, and hears the take
+doubled. `unlink_clips` deliberately leaves `streams` alone: breaking the link
+says "edit these separately", not "and now play the audio twice".
+
+The rule is read through two helpers in `engine/src/timeline.ts`
+(`clipHasPicture` / `clipHasSound`) that all five renderer walks call, the same
+extraction `trackVisible`/`trackAudible` got for solo — a walk that reads the
+raw field in four places out of five is a walk that will be wrong in the fifth.
+`validateDocument` rejects a clip claiming a stream its media does not have
+(`clip.no_such_stream`), and the summary reports `streams` per clip so an agent
+knows the picture half has no volume to turn down.
+
+## Test coverage
+
+- `engine/test/av-link.test.ts` — 12 cases: the pair and its ids, lane choice
+  (reuse, skip an occupied one, create), an explicit `audioTrack` and its three
+  refusals, every decline warning, off-by-default, the pair editing as one, what
+  the summary carries, both three-point edits, the two stream helpers — and two
+  RENDER cases: the encoded file is the same level split as unsplit (the +6 dB
+  counterfactual was rendered), and the picture still composites.
+- `formats/test/validate.test.ts` — a split pair validates; a silent source with
+  an `audio` half does not.
+- `mcp/test/ops-schema.test.ts` — `linkAudio` / `audioTrack` round-trip on all
+  three ops, and are omitted when not asked for so the engine owns the default.
+- `apps/desktop/test/marquee-trim.test.ts` — 16 pure cases: touch-not-contain,
+  both axes, locked exclusion and its count, additive selection and the primary;
+  trim bounds per clip (source, neighbour, speed, unbounded stills), the set
+  intersection, same-delta ops, the clamp, link dedupe, ripple ordering.
+- `apps/desktop/test/timeline-grammar-ui.test.tsx` — 12 more panel cases: the
+  marquee gesture end to end (including "not an op"), the locked message, the
+  clearing click, the multi-trim batch, the `limited` readout, a ghost per clip,
+  the single-clip path, `linkAudio` on a bin drop (and its absence on an audio
+  lane), and the modifier-click regression driven with real pointer events.
+- Verified in the REAL app (Playwright/Chromium against `dev:host`): a marquee
+  mid-drag catching a linked V/A pair across two rows, a two-clip trim showing
+  two ghosts and `Trim -1.50s · 2 clips`, a clamped drag reading `+8.50s ·
+  2 clips · limited` with the ghost stopping exactly at the next clip, and
+  `add_clip { linkAudio: true }` over HTTP producing the pair (frame inspected).

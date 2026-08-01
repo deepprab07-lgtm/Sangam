@@ -213,6 +213,8 @@ export const SANGAM_SCHEMA_V2 = {
           },
           speed: positiveRationalTime,
           volume: { type: 'number', minimum: 0, maximum: 2 },
+          /** Which streams this clip reads; absent = both (see types.ts). */
+          streams: { enum: ['video', 'audio'] },
           /** Linked A/V group: clips sharing this id edit as one unit. */
           link: { type: 'string', pattern: '^lk_[A-Za-z0-9]+$' },
         },
