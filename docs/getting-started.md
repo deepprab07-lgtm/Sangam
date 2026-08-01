@@ -7,10 +7,16 @@ problems people actually hit (each one here has bitten a real setup).
 
 | Need | Why | Check it |
 |---|---|---|
-| **Node 20+** | the app, engine and MCP server | `node --version` |
-| **pnpm 9+** | workspace package manager | `npm i -g pnpm` then `pnpm --version` |
+| **Node 22+** | the app, engine and MCP server | `node --version` |
+| **pnpm 10+** | workspace package manager | `npm i -g pnpm` then `pnpm --version` |
 | **ffmpeg + ffprobe on PATH** | all rendering and export | `ffmpeg -version` |
 | **Python 3.10+** (optional) | AI features (captions, background removal…) | `python --version` |
+
+**Node 22 is a hard floor, not a preference.** The engine host runs TypeScript
+directly in development via `--experimental-strip-types`, which arrived in
+Node 22. On Node 20 the host exits with a syntax error the moment it loads a
+`.ts` file, and the UI then shows "engine host is not running" — a confusing
+symptom for a version problem.
 
 Windows note: if PowerShell refuses to run `pnpm` with a
 `PSSecurityException`, allow local scripts once:
@@ -62,6 +68,36 @@ pnpm -C apps/desktop dev:all --project /path/to/MyProject
    playhead and change the value to add the next key.
 6. **Export** — open **Export**, pick format/encoder/quality, watch the
    estimated size, and click Export.
+
+## 3b. Running it as a desktop app
+
+`dev:all` runs Sangam in your browser, which is the fastest loop and is what
+most of the development uses. To run the real Electron window instead:
+
+```bash
+pnpm -C apps/desktop build       # writes dist/ui and dist/host
+pnpm -C apps/desktop electron
+```
+
+Same engine, same command API — the window talks to it over IPC instead of
+HTTP, and it still serves HTTP on 5175 so Claude Desktop can attach.
+
+To produce an installer for your platform:
+
+```bash
+pnpm -C apps/desktop package     # → apps/desktop/release/
+```
+
+**Honest state of that, as of 1 August 2026:** the Linux target has been built
+and the packed app verified by starting it. The Windows (`nsis`) and macOS
+(`dmg`) targets are written from the documented option set and **have never
+been executed** — the first person to run them is doing so for the first time.
+Nothing is signed, so Windows will show SmartScreen and macOS will refuse to
+open the app until it is. `docs/engineering/release.md` has the full procedure
+and marks every step run or not-run.
+
+If `package` gives you trouble, `pnpm -C apps/desktop electron` needs no
+packaging at all and exercises exactly the same code.
 
 ## 4. Using Claude with it
 
