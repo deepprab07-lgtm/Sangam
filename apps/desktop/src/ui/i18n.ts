@@ -125,6 +125,8 @@ const en = {
   'mcp.install.keptOne': 'Your other MCP server was left alone.',
   'mcp.install.keptMany': 'Your {count} other MCP servers were left alone.',
   'mcp.install.restart': 'Quit and reopen Claude Desktop for it to take effect.',
+  'mcp.install.done': 'Already set up',
+  'mcp.install.upToDate': 'This entry is already in the file — there is nothing to write.',
 
   // Keyboard card
   'keymap.title': 'Keyboard',
@@ -1109,6 +1111,8 @@ const hi: Catalogue = {
   'mcp.install.keptOne': 'आपका दूसरा MCP server जैसा था वैसा ही है।',
   'mcp.install.keptMany': 'आपके बाकी {count} MCP servers जैसे थे वैसे ही हैं।',
   'mcp.install.restart': 'असर दिखने के लिए Claude Desktop बंद करके दोबारा खोलिए।',
+  'mcp.install.done': 'पहले से लगा हुआ है',
+  'mcp.install.upToDate': 'यह entry file में पहले से है — कुछ लिखने की ज़रूरत नहीं।',
 
   'keymap.title': 'कीबोर्ड',
   'keymap.disabled': 'सेटिंग्स में एडिटर कीमैप बंद है, इसलिए इनमें से कोई भी अभी काम नहीं करेगा।',
@@ -2055,6 +2059,8 @@ const hiLatn: Catalogue = {
   'mcp.install.keptOne': 'Aapka doosra MCP server jaisa tha waisa hi hai.',
   'mcp.install.keptMany': 'Aapke baaki {count} MCP servers jaise the waise hi hain.',
   'mcp.install.restart': 'Asar dikhne ke liye Claude Desktop band karke dobara kholiye.',
+  'mcp.install.done': 'Pehle se laga hua hai',
+  'mcp.install.upToDate': 'Yeh entry file mein pehle se hai — kuch likhne ki zaroorat nahi.',
 
   'keymap.title': 'Keyboard',
   'keymap.disabled': 'Settings mein editor keymap band hai, isliye inmein se koi abhi kaam nahi karega.',
