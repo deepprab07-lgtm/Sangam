@@ -52,6 +52,7 @@ The second gate is the one that catches a clip drawn in the wrong place.
 | `09-blend-modes` | blend operand ORDER — the bug that shipped once |
 | `10-transition` | a transition is centred on the cut and really mixes two shots |
 | `11-color-grade` | a slider moves the picture in the direction it claims |
+| `12-transform` | scale and rotation actually reach the layer — the second bug that shipped |
 
 Uncovered, and worth adding when someone touches them: speed ramps,
 adjustment layers, shape layers, and the Ultra Key.

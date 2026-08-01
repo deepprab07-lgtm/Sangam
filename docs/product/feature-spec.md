@@ -1461,7 +1461,10 @@ at a time · Media workspace with thumbnails.
 
 Keyframes on **every effect param** with clip-relative times, so animation
 survives moves, ripples, slips and trims · six easings including
-author-supplied bezier handles, solved correctly · `transform` ·
+author-supplied bezier handles, solved correctly · `transform` — x, y, scale,
+rotation, opacity, and as of the fix in `docs/engineering/rendering.md` the
+scale and rotation are **actually applied** (they ran before the fit, which
+undid them) ·
 `text.basic` · `text.animator` (AE-style range selectors) · `shape.basic`
 (rect, ellipse, polygon, star, per-corner radii) · **39 blend modes** ·
 rect/ellipse masks with feather and invert · adjustment layers · speed ramps

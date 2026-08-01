@@ -297,6 +297,17 @@ and its §6 recommended additions, Doc 02's `.sangam` format and MCP surface,
 Doc 03's phase goals through Phase 3, Doc 04's design system, workspaces,
 keyboard map and the Hindi/Hinglish UI.
 
+**"Built" means the plan, not the market.** Measured against After Effects and
+Premiere, `docs/product/feature-spec.md` finds ~110 unbuilt AE capabilities and
+a Premiere half that is barely started. The counts that matter: **14 effect
+types** where Doc 01 §4.10 promised ~60, so blur/glow/shadow/distort/grain do
+not exist at all; no colour management (blending happens in YUV, no bit depth,
+no working space) which is a FORMAT decision and the only unretrofittable one;
+nothing stabilises anything; export is x264/NVENC/VP9 with no ProRes and no
+alpha. **Appendix A of that file is the verified inventory of what ships** —
+read it before calling anything a gap, because the first external review listed
+fifteen shipping features as missing simply because no document named them.
+
 What remains, and what each waits on:
 
 | | waits on |
@@ -329,7 +340,12 @@ Hard-won, and not obvious from the code:
   a blank window, Devanagari drawn as tofu, Cmd-click that never multi-selected,
   a "vertical Short" that came back 16:9, live mode rejecting the URL its own
   manifest told you to paste, an installed app hunting the Python worker
-  inside its own asar.
+  inside its own asar, `transform.scale` doing nothing whatsoever.
+- **A test that samples two points cannot measure a size.** The transform test
+  asserted "red here, black there" and passed for months while scale was dead,
+  because both assertions held either way. Measure the thing that changed —
+  count the run, compare the area — or the test only pins that the render did
+  not crash.
 - **A path computed at MODULE LOAD from `import.meta.url` is a packaging bug
   waiting to happen.** It is right in a checkout and inside the asar once
   packed. ffmpeg, the fonts and the ai-worker each shipped this bug; the
@@ -347,6 +363,11 @@ Hard-won, and not obvious from the code:
 - **Report what you cannot do; never approximate silently.** Coded errors and
   warning lists are part of the deliverable, not decoration — `export_otio`'s
   drop list and `import_captions`' estimate warning are the pattern.
+- **A capability no document names does not exist.** Not to a reader, and not
+  to Claude. An external review listed fifteen shipping features as gaps —
+  ripple trim, marker CRUD, LUTs, proxies, `.sgt` templates — because nothing
+  said they were there. Land a feature and name it in `feature-spec.md`
+  Appendix A in the same commit.
 
 ## Known-wrong things, filed rather than hidden
 

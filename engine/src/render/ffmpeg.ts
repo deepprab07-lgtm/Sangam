@@ -1506,6 +1506,8 @@ export class FfmpegRenderer implements Renderer {
           if (!effect) continue;
           // Animators are drawn WITH the text.basic they modify, not on their own.
           if (effect.type === 'text.animator') continue;
+          // `transform` is emitted AFTER the fit — see transformSteps().
+          if (effect.type === 'transform') continue;
           if (effect.type === 'text.basic' && animators.length > 0) {
             steps.push(...textLayerStatic(doc, effect, animators, tInClip).steps);
             continue;
@@ -1514,6 +1516,52 @@ export class FfmpegRenderer implements Renderer {
         }
         return steps;
       };
+
+      /**
+       * The `transform` effect's filters, which must run AFTER the fit.
+       *
+       * THE BUG THIS FIXES. These used to sit in `clipSteps` with every other
+       * effect, so the chain read
+       *
+       *   …, scale=iw*f:ih*f, rotate=θ, fit(seqW, seqH), …
+       *
+       * and `fitFilter` is `force_original_aspect_ratio=decrease`, which
+       * rescales whatever it is handed to touch the sequence box. It therefore
+       * UNDID the scale completely and corrupted the rotation. Measured on a
+       * 320×180 sequence with a full-frame layer, counting the run of layer
+       * pixels across the middle row: 320 at every scale from 25% to 200%
+       * (scale was entirely dead), and 232 at 15° / 130 at 45° — the rotation
+       * turned the layer and then the fit shrank its grown bounding box, so a
+       * rotated layer got SMALLER instead of just turning.
+       *
+       * Only `x`/`y` (which ride the compositing overlay, not this chain) and
+       * `opacity` (`colorchannelmixer`, which does not change dimensions)
+       * survived. The test that claimed to cover this passed vacuously.
+       *
+       * Running after the fit also matches After Effects, where the layer
+       * transform applies after the effect stack — which is exactly why AE
+       * ships a separate Transform EFFECT as the ordering escape hatch.
+       */
+      const transformSteps = (clip: (typeof doc.clips)[string]): string[] => {
+        const tInClip = toSeconds(req.at) - toSeconds(clip.start);
+        const steps: string[] = [];
+        for (const fxId of clip.fx) {
+          const effect = doc.effects[fxId];
+          if (!effect || effect.type !== 'transform') continue;
+          steps.push(...luts.steps(effectAt(doc, effect, tInClip), clip.id));
+        }
+        return steps;
+      };
+
+      /**
+       * Restore the sequence canvas after a transform changed the layer's
+       * size. Grow-then-crop rather than a plain `pad`, because `pad` to a
+       * SMALLER size is an ffmpeg error and a scale above 100% makes the layer
+       * bigger than the sequence — the same pattern the blend path uses.
+       */
+      const padToSequence = (): string =>
+        `pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):x=(ow-iw)/2:y=(oh-ih)/2:color=black@0,` +
+        `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2`;
 
       /**
        * A NEST in the frame server: render one frame of the inner sequence at
@@ -1589,10 +1637,20 @@ export class FfmpegRenderer implements Renderer {
           if (!fromMedia || !toMedia || fromMedia.kind === 'audio' || toMedia.kind === 'audio') continue;
           const a = await addClipInput(fromClip, fromMedia, windowStart, req.at);
           const b = await addClipInput(toClip, toMedia, windowStart, req.at);
-          const pad = `,pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black,fps=${fps.num}/${fps.den},format=yuv420p`;
+          // Grow-then-crop, not a plain `pad`: a transform above 100% makes
+          // the layer BIGGER than the sequence, and `pad` to a smaller size is
+          // an ffmpeg error. Same reasoning as the blend path.
+          const pad = `,${padToSequence()},fps=${fps.num}/${fps.den},format=yuv420p`;
+          // xfade needs both sides at EXACTLY the sequence size, so a
+          // transform inside a transition window is scaled/rotated and then
+          // padded (or cropped) straight back onto the canvas.
           const tail = (clip: Clip): string => {
-            const after = cropAfterFit(clip.crop);
-            return `${fitFilter(seqW, seqH, flags)}${after.length > 0 ? `,${after.join(',')}` : ''}${pad}`;
+            const steps = [
+              fitFilter(seqW, seqH, flags),
+              ...cropAfterFit(clip.crop),
+              ...transformSteps(clip),
+            ];
+            return `${steps.join(',')}${pad}`;
           };
           filters.push(`[${a}:v]${clipSteps(fromClip).join(',')},${tail(fromClip)}[ta${inputIndex}]`);
           filters.push(`[${b}:v]${clipSteps(toClip).join(',')},${tail(toClip)}[tb${inputIndex}]`);
@@ -1635,8 +1693,17 @@ export class FfmpegRenderer implements Renderer {
           ...cropAfterFit(clip.crop),
           ...(clip.mask ? maskSteps(clip.mask) : []),
         ];
-        const maskTail = mask.length > 0 ? `,${mask.join(',')}` : '';
-        filters.push(`[${k}:v]${clipSteps(clip).join(',')},${fitFilter(seqW, seqH, flags)}${maskTail}[s${k}]`);
+        // fit -> crop/mask -> TRANSFORM. The mask and crop are stored in
+        // fractions of the clip's RENDERED frame, so cutting before the
+        // transform is what makes them travel with the layer when it scales
+        // or rotates — which is the After Effects behaviour.
+        const post = transformSteps(clip);
+        const tail = [
+          fitFilter(seqW, seqH, flags),
+          ...mask,
+          ...post,
+        ].join(',');
+        filters.push(`[${k}:v]${clipSteps(clip).join(',')},${tail}[s${k}]`);
         // transform x/y ride on the compositing overlay, not the clip chain.
         const off = transformOffset(doc, clip, toSeconds(req.at) - toSeconds(clip.start));
         const blendMode = clip.blend && clip.blend !== 'normal' ? FFMPEG_BLEND_BY_MODE[clip.blend] : undefined;
@@ -2048,6 +2115,8 @@ export class FfmpegRenderer implements Renderer {
                 keyframes: readonly Keyframe[];
               }> = [];
               const effectSteps: string[] = [];
+              /** `transform`'s filters, emitted after the fit (see transformSteps). */
+              const postFitSteps: string[] = [];
               const animators = clipEffects(doc, clip).filter((e) => e.type === 'text.animator');
               for (const fxId of clip.fx) {
                 const effect = doc.effects[fxId];
@@ -2124,7 +2193,11 @@ export class FfmpegRenderer implements Renderer {
                 }
 
                 if (anims.length === 0) {
-                  effectSteps.push(...luts.steps(effect, clip.id));
+                  // `transform` runs after the fit — see the frame server's
+                  // transformSteps() for the measurement that forced this.
+                  (effect.type === 'transform' ? postFitSteps : effectSteps).push(
+                    ...luts.steps(effect, clip.id),
+                  );
                   continue;
                 }
                 // text.basic animates through drawtext expressions, which
@@ -2152,7 +2225,7 @@ export class FfmpegRenderer implements Renderer {
                   },
                   luts.options(clip.id),
                 );
-                effectSteps.push(...plan.filters);
+                (effect.type === 'transform' ? postFitSteps : effectSteps).push(...plan.filters);
                 luts.take(plan.luts);
                 luts.takeAssets(plan.assets);
                 for (const cmd of plan.commands) {
@@ -2181,6 +2254,9 @@ export class FfmpegRenderer implements Renderer {
               steps.push(fitFilter(seqW, seqH, 'bicubic'));
               steps.push(...cropAfterFit(clip.crop));
               if (clip.mask) steps.push(...maskSteps(clip.mask));
+              // AFTER the fit, and after the crop and mask that travel with
+              // the layer. See the frame server's transformSteps().
+              steps.push(...postFitSteps);
               steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
               const i = plainClipIdx++;
               filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);

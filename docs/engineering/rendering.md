@@ -140,3 +140,55 @@ the error carries the tail of the command line.
 `SANGAM_FFMPEG` overrides the binary that is executed. It exists so the
 timeout can be tested against a process that really does hang, rather than
 against a mock.
+
+## `transform` ran before the fit, so scale did nothing
+
+Found by rendering a layer at several scales and **counting pixels**, not by a
+test. On a 320×180 sequence with a full-frame layer, the run of layer pixels
+across the middle row:
+
+| | before | after |
+|---|---|---|
+| no transform | 320 | 320 |
+| scale 100 | 320 | 320 |
+| scale 50 | **320** | 160 |
+| scale 25 | **320** | 80 |
+| scale 200 | 320 | 320 (fills the frame) |
+| rotation 15° | **232** | 320 |
+| rotation 45° | **130** | 256 |
+
+`clipSteps` emitted the `transform` effect's `scale=` and `rotate=` into the
+CLIP's own filter chain, and `fitFilter` — `force_original_aspect_ratio=
+decrease` — ran immediately afterwards and rescaled whatever it was handed to
+touch the sequence box. So **scale was entirely dead**, and rotation turned the
+layer and then had its grown bounding box shrunk to fit, meaning a rotated
+layer came out SMALLER instead of just turned.
+
+Only `x`/`y` survived, because they ride the compositing overlay rather than
+this chain, and `opacity`, because `colorchannelmixer` does not change
+dimensions. Those two working is most of why nobody noticed: `transform`
+demonstrably *did something*.
+
+**The fix** is ordering: `fit → crop → mask → transform → overlay`, in the
+frame server, the transition path and the export lane. Crop and mask stay
+before the transform deliberately — their geometry is stored in fractions of
+the clip's rendered frame, so cutting first is what makes them travel with the
+layer when it scales or rotates, which is the After Effects behaviour. Running
+the transform last also matches AE, where the layer transform applies after the
+effect stack; that is precisely why AE ships a separate Transform *effect* as
+the ordering escape hatch.
+
+The transition path's `pad` back to the sequence became grow-then-crop at the
+same time, because a scale above 100% makes the layer bigger than the sequence
+and `pad` to a smaller size is an ffmpeg error.
+
+**What let it live so long.** Every structural signal was green. The document
+was right, the frame was not black, the effect appeared in the filter graph,
+and the unit test named "transform scales, offsets and fades a layer" passed —
+*vacuously*. It asserted red at x=240 and black at x=20 with scale 50 and
+x+80, and both hold whether or not the scale does anything, because a
+full-width layer shifted +80px also leaves x=20 black. Two sample points cannot
+measure a size. The replacement counts the run, and `goldens/cases/12-transform.mjs`
+records four frames — including **scale 200**, the direction nobody tests,
+where a fit running afterwards produces a *plausible* picture rather than an
+obviously broken one.

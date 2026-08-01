@@ -852,7 +852,79 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(lr - lg).toBeGreaterThan(80); // strongly red again
   }, 60_000);
 
-  it('transform scales, offsets and fades a layer', async () => {
+  /**
+   * MEASURE the layer instead of sampling two points.
+   *
+   * The version of this test that shipped first asserted "red at 240, black at
+   * 20" with scale 50 and x +80 — and those two assertions hold whether or not
+   * `scale` does ANYTHING, because a full-width layer shifted +80px also
+   * leaves x=20 black. It passed for months while `transform.scale` was
+   * completely dead: the filters ran in the clip's own chain and `fitFilter`
+   * (`force_original_aspect_ratio=decrease`) rescaled the layer straight back
+   * to the sequence box afterwards. Counting the run of layer pixels is what
+   * makes the test able to fail.
+   */
+  const redRunAcrossMiddle = (raw: Buffer): number => {
+    let count = 0;
+    for (let x = 0; x < 320; x++) {
+      const [r, g] = px(raw, 320, x, 90);
+      if (r! > 120 && g! < 100) count++;
+    }
+    return count;
+  };
+
+  it('transform scale really changes the rendered size of the layer', async () => {
+    const widthAt = async (scale: number): Promise<number> => {
+      const doc = makeDoc({
+        width: 320,
+        height: 180,
+        clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+      });
+      doc.effects['fx_tr'] = {
+        id: 'fx_tr', type: 'transform',
+        params: { scale, x: 0, y: 0, rotation: 0, opacity: 100 },
+      };
+      doc.clips['c_1']!.fx = ['fx_tr'];
+      return redRunAcrossMiddle(
+        await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png),
+      );
+    };
+
+    // A full-frame layer fills the row; half and quarter scale halve and
+    // quarter it. Exact numbers, with a pixel of slack for the resampler.
+    expect(await widthAt(100)).toBeGreaterThan(316);
+    expect(await widthAt(50)).toBeGreaterThan(156);
+    expect(await widthAt(50)).toBeLessThan(166);
+    expect(await widthAt(25)).toBeGreaterThan(76);
+    expect(await widthAt(25)).toBeLessThan(86);
+    // Above 100% the layer is larger than the frame and simply fills it —
+    // the fit must NOT pull it back down.
+    expect(await widthAt(200)).toBeGreaterThan(316);
+  }, 180_000);
+
+  it('transform rotation turns the layer without shrinking it', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_tr'] = {
+      id: 'fx_tr', type: 'transform',
+      params: { scale: 100, x: 0, y: 0, rotation: 45, opacity: 100 },
+    };
+    doc.clips['c_1']!.fx = ['fx_tr'];
+    const run = redRunAcrossMiddle(
+      await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png),
+    );
+    // Geometry, not a recorded number: the horizontal chord through the centre
+    // of a 320x180 rectangle turned 45 degrees is min(320/cos45, 180/sin45)
+    // = 254.6px. Before the fix this measured 130 — the fit had shrunk the
+    // rotated bounding box, so rotating a layer made it SMALLER.
+    expect(run).toBeGreaterThan(244);
+    expect(run).toBeLessThan(266);
+  }, 60_000);
+
+  it('transform offsets and fades a layer', async () => {
     const doc = makeDoc({
       width: 320,
       height: 180,
