@@ -120,11 +120,39 @@ async function main() {
   const state = { session: null };
   const handlers = createHandlers(state);
 
+  // SANGAM_PROJECT_DIR: open it, or CREATE it when the folder holds no project
+  // yet. The HTTP dev host has always done both — its comment says it best, "a
+  // fresh directory is what 'start me a project here' looks like" — and this
+  // shell only opened, so pointing an installed app at a new folder started it
+  // empty with the reason buried in a terminal the user does not have.
+  //
+  // The two shells must not differ here: it is the same environment variable
+  // and the same promise. Defaults match the dev host's (1080x1920 @ 30, the
+  // vertical Short the wedge starts from) and the folder name becomes the
+  // project name.
   const projectDir = process.env.SANGAM_PROJECT_DIR;
   if (projectDir) {
     const opened = await dispatchCommand(handlers, 'open_project', { directory: projectDir });
     if (opened && typeof opened === 'object' && 'error' in opened) {
-      console.error(`sangam: could not open SANGAM_PROJECT_DIR (${projectDir}): ${opened.error.message}`);
+      const name = path.basename(path.resolve(projectDir)) || 'Untitled';
+      const created = await dispatchCommand(handlers, 'create_project', {
+        directory: projectDir,
+        name,
+        width: 1080,
+        height: 1920,
+        fps: 30,
+      });
+      if (created && typeof created === 'object' && 'error' in created) {
+        // Both failed: report BOTH reasons. "could not create" alone sends
+        // people hunting a permissions problem when the real cause was a
+        // corrupt project.sangam that open_project already diagnosed.
+        console.error(
+          `sangam: could not open SANGAM_PROJECT_DIR (${projectDir}): ${opened.error.message}\n` +
+            `sangam: and could not create one there either: ${created.error.message}`,
+        );
+      } else {
+        console.error(`sangam: created a new project "${name}" at ${projectDir}`);
+      }
     }
   }
 
