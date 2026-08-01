@@ -91,6 +91,19 @@ const en = {
   'setup.language.subtitle':
     'The default for new transcriptions. Every caption track can override it later.',
   'setup.next.title': 'Three things worth doing first',
+  'setup.verdict.local': 'Everything runs locally on this machine.',
+  'setup.verdict.cpu':
+    'Captions, clip detection and reframing run on the CPU here — slower, but they work. Enhancement and background removal will want a GPU or a cloud run.',
+  'setup.verdict.noWorker':
+    'Editing, colour and export work now. Install the Python worker to unlock captions and the AI tools.',
+  'setup.step.import.title': 'Drop footage into Media.',
+  'setup.step.import.body': 'Drag files anywhere in the panel, then double-click one to drop it on the timeline.',
+  'setup.step.caption.title': 'Caption it.',
+  'setup.step.caption.body':
+    'Open Captions, pick a clip and a style, and hit Generate — Hinglish comes out romanized with English left alone.',
+  'setup.step.claude.title': 'Ask Claude for a teaser.',
+  'setup.step.claude.body':
+    'The panel on the right of Edit can cut, caption and reframe, and it looks at the rendered frames to check its own work.',
   'setup.skip': 'Skip setup',
   'setup.next': 'Next',
   'setup.back': 'Back',
@@ -176,6 +189,19 @@ const hi: Catalogue = {
   'setup.language.title': 'कैप्शन की भाषा',
   'setup.language.subtitle': 'नए ट्रांसक्रिप्शन के लिए डिफ़ॉल्ट। हर कैप्शन ट्रैक इसे बाद में बदल सकता है।',
   'setup.next.title': 'सबसे पहले ये तीन चीज़ें',
+  'setup.verdict.local': 'सब कुछ इसी मशीन पर लोकल चलेगा।',
+  'setup.verdict.cpu':
+    'कैप्शन, क्लिप डिटेक्शन और रीफ़्रेम यहाँ CPU पर चलेंगे — धीमे, पर चलेंगे। एन्हांसमेंट और बैकग्राउंड हटाने के लिए GPU या क्लाउड चाहिए।',
+  'setup.verdict.noWorker':
+    'एडिटिंग, कलर और एक्सपोर्ट अभी काम करेंगे। कैप्शन और AI टूल्स के लिए Python वर्कर इंस्टॉल कीजिए।',
+  'setup.step.import.title': 'मीडिया में फ़ुटेज डालिए।',
+  'setup.step.import.body': 'फ़ाइलें पैनल में कहीं भी खींच लाइए, फिर किसी पर डबल-क्लिक करके टाइमलाइन पर डाल दीजिए।',
+  'setup.step.caption.title': 'कैप्शन बनाइए।',
+  'setup.step.caption.body':
+    'Captions खोलिए, क्लिप और स्टाइल चुनिए, और Generate दबाइए — Hinglish रोमन में आएगा और अंग्रेज़ी अंग्रेज़ी ही रहेगी।',
+  'setup.step.claude.title': 'Claude से टीज़र बनवाइए।',
+  'setup.step.claude.body':
+    'Edit के दाईं ओर का पैनल काट सकता है, कैप्शन लगा सकता है और रीफ़्रेम कर सकता है — और अपना काम जाँचने के लिए रेंडर किए फ़्रेम देखता है।',
   'setup.skip': 'सेटअप छोड़ें',
   'setup.next': 'आगे',
   'setup.back': 'पीछे',
@@ -256,6 +282,19 @@ const hiLatn: Catalogue = {
   'setup.language.title': 'Caption ki bhasha',
   'setup.language.subtitle': 'Naye transcription ke liye default. Har caption track ise baad mein badal sakta hai.',
   'setup.next.title': 'Sabse pehle yeh teen cheezein',
+  'setup.verdict.local': 'Sab kuch isi machine par local chalega.',
+  'setup.verdict.cpu':
+    'Captions, clip detection aur reframe yahan CPU par chalenge — dheeme, par chalenge. Enhancement aur background removal ke liye GPU ya cloud chahiye.',
+  'setup.verdict.noWorker':
+    'Editing, color aur export abhi kaam karenge. Captions aur AI tools ke liye Python worker install kijiye.',
+  'setup.step.import.title': 'Media mein footage daaliye.',
+  'setup.step.import.body': 'Files panel mein kahin bhi kheench laiye, phir kisi par double-click karke timeline par daal dijiye.',
+  'setup.step.caption.title': 'Caption banaiye.',
+  'setup.step.caption.body':
+    'Captions kholiye, clip aur style chuniye, aur Generate dabaiye — Hinglish roman mein aayega aur English English hi rahegi.',
+  'setup.step.claude.title': 'Claude se teaser banwaiye.',
+  'setup.step.claude.body':
+    'Edit ke daayin taraf ka panel kaat sakta hai, caption laga sakta hai aur reframe kar sakta hai — aur apna kaam jaanchne ke liye render kiye frame dekhta hai.',
   'setup.skip': 'Setup chhodein',
   'setup.next': 'Aage',
   'setup.back': 'Peeche',

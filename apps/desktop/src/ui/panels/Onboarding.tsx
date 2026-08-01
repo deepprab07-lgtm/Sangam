@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { Check, ChevronRight, CircleAlert, Cpu, Languages, Sparkles, X } from 'lucide-react';
 import { invoke } from '../api.ts';
 import { LANG_PAIRS, getLangMode, markOnboarded, setLangMode } from '../prefs.ts';
+import { useT, type StringKey } from '../i18n.ts';
 import './onboarding.css';
 
 interface Capability {
@@ -25,17 +26,15 @@ interface Capability {
 }
 
 /** The honest capability read-out Doc 04 §6 asks for. */
-function summarize(caps: Capability[]): string {
+function verdictKey(caps: Capability[]): StringKey {
   const gpu = caps.find((c) => c.label === 'GPU');
   const worker = caps.find((c) => c.label === 'AI worker');
-  if (gpu?.ok === true) return 'Everything runs locally on this machine.';
-  if (worker?.ok === true) {
-    return 'Captions, clip detection and reframing run on the CPU here — slower, but they work. Enhancement and background removal will want a GPU or a cloud run.';
-  }
-  return 'Editing, colour and export work now. Install the Python worker to unlock captions and the AI tools.';
+  if (gpu?.ok === true) return 'setup.verdict.local';
+  return worker?.ok === true ? 'setup.verdict.cpu' : 'setup.verdict.noWorker';
 }
 
 export function Onboarding({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const [screen, setScreen] = useState(0);
   const [caps, setCaps] = useState<Capability[] | null>(null);
   const [lang, setLang] = useState(() => getLangMode());
@@ -92,9 +91,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="onboarding-scrim" role="dialog" aria-modal="true" aria-label="Sangam setup">
+    <div className="onboarding-scrim" role="dialog" aria-modal="true" aria-label={t('setup.title')}>
       <div className="onboarding-card">
-        <button className="ghost onboarding-close" aria-label="Skip setup" onClick={finish}>
+        <button className="ghost onboarding-close" aria-label={t('setup.skip')} onClick={finish}>
           <X size={14} />
         </button>
 
@@ -102,13 +101,11 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           <>
             <div className="onboarding-head">
               <Cpu size={16} />
-              <h2>What this machine can do</h2>
+              <h2>{t('setup.capability.title')}</h2>
             </div>
-            <p className="muted">
-              Checked just now — no promises, only what actually responded.
-            </p>
+            <p className="muted">{t('setup.capability.subtitle')}</p>
             {caps === null ? (
-              <p className="muted">Checking…</p>
+              <p className="muted">{t('setup.capability.checking')}</p>
             ) : (
               <>
                 <ul className="onboarding-caps">
@@ -122,7 +119,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
                     </li>
                   ))}
                 </ul>
-                <p className="onboarding-verdict">{summarize(caps)}</p>
+                <p className="onboarding-verdict">{t(verdictKey(caps))}</p>
               </>
             )}
           </>
@@ -132,11 +129,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           <>
             <div className="onboarding-head">
               <Languages size={16} />
-              <h2>Caption language</h2>
+              <h2>{t('setup.language.title')}</h2>
             </div>
-            <p className="muted">
-              The default for new transcriptions. Every caption track can override it later.
-            </p>
+            <p className="muted">{t('setup.language.subtitle')}</p>
             <div className="onboarding-langs">
               {LANG_PAIRS.map((p) => (
                 <button
@@ -157,21 +152,15 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           <>
             <div className="onboarding-head">
               <Sparkles size={16} />
-              <h2>Three things worth doing first</h2>
+              <h2>{t('setup.next.title')}</h2>
             </div>
             <ol className="onboarding-steps">
-              <li>
-                <strong>Drop footage into Media.</strong> Drag files anywhere in the panel, then
-                double-click one to drop it on the timeline.
-              </li>
-              <li>
-                <strong>Caption it.</strong> Open Captions, pick a clip and a style, and hit
-                Generate — Hinglish comes out romanized with English left alone.
-              </li>
-              <li>
-                <strong>Ask Claude for a teaser.</strong> The panel on the right of Edit can cut,
-                caption and reframe, and it looks at the rendered frames to check its own work.
-              </li>
+              {(['import', 'caption', 'claude'] as const).map((step) => (
+                <li key={step}>
+                  <strong>{t(`setup.step.${step}.title` as StringKey)}</strong>{' '}
+                  {t(`setup.step.${step}.body` as StringKey)}
+                </li>
+              ))}
             </ol>
           </>
         )}
@@ -184,17 +173,17 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
           </span>
           {screen > 0 && (
             <button className="ghost" onClick={() => setScreen(screen - 1)}>
-              Back
+              {t('setup.back')}
             </button>
           )}
           {screen < 2 ? (
             <button className="primary" onClick={() => setScreen(screen + 1)}>
-              Next
+              {t('setup.next')}
               <ChevronRight size={14} />
             </button>
           ) : (
             <button className="primary" onClick={finish}>
-              Start editing
+              {t('setup.start')}
             </button>
           )}
         </div>
