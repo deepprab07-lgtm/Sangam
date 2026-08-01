@@ -791,7 +791,12 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
       // a line here. Unknown types still fall through to empty(), which is the
       // forward-compatibility rule a document from a newer build relies on.
       const manifest = sgfxById(effect.type);
-      if (manifest !== undefined) return { steps: compileSgfx(manifest, effect), luts: [] };
+      if (manifest !== undefined) {
+        // opts.scope, for the same reason every branching effect takes it: a
+        // manifest with a `branch` step mints filter labels, and two clips
+        // carrying the same effect id would collide in one filter_complex.
+        return { steps: compileSgfx(manifest, effect, opts.scope), luts: [] };
+      }
       return empty();
     }
   }
@@ -949,6 +954,17 @@ export function exportLane(effectType: string, param: string): 'sendcmd' | 'expr
     return 'expression';
   }
   return 'baked';
+}
+
+/**
+ * Where in the layer pipeline an effect runs (see SgfxManifest.stage).
+ *
+ * Only `.sgfx` manifests can ask for `post_geometry` today; every
+ * hand-written effect is a clip effect, and `transform` is its own separate
+ * stage handled by name because it existed first.
+ */
+export function effectStage(effectType: string): 'clip' | 'post_geometry' {
+  return sgfxById(effectType)?.stage ?? 'clip';
 }
 
 /** True when this effect param can be driven by sendcmd during export. */

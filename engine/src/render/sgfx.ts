@@ -55,11 +55,57 @@ export interface SgfxGuard {
   eq?: number | string;
 }
 
+/**
+ * ffmpeg's `blend` modes, as an allow-list.
+ *
+ * A merge mode reaches the filter string as text, so it is the one place a
+ * manifest could otherwise write anything it liked. Enumerated rather than
+ * pattern-matched: the list is short, it is exactly what `blend` accepts, and
+ * a typo becomes a load-time error naming the manifest instead of an ffmpeg
+ * failure three layers down.
+ */
+export const SGFX_BLEND_MODES = [
+  'addition', 'and', 'average', 'darken', 'difference', 'divide', 'dodge',
+  'exclusion', 'freeze', 'glow', 'hardlight', 'hardmix', 'heat', 'lighten',
+  'linearlight', 'multiply', 'negation', 'normal', 'or', 'overlay',
+  'phoenix', 'pinlight', 'reflect', 'screen', 'softlight', 'subtract',
+  'vividlight', 'xor',
+] as const;
+
+/** How a branched copy comes back together with the stream it came from. */
+export type SgfxMerge =
+  | {
+      kind: 'blend';
+      /** One of SGFX_BLEND_MODES. */
+      mode: string;
+      /** Template for `all_opacity` (0..1); defaults to fully applied. */
+      opacity?: string;
+    }
+  | {
+      kind: 'overlay';
+      /**
+       * Put the BRANCH underneath the original instead of on top. This is what
+       * a drop shadow is: the copy becomes the base and the untouched layer
+       * composites over it.
+       */
+      under?: boolean;
+    };
+
 export interface SgfxStep {
   /** Emitted only when this holds. Absent means always. */
   when?: SgfxGuard;
   /** A filter chain fragment; `${param}` is substituted by type. */
-  filter: string;
+  filter?: string;
+  /**
+   * A GRAPH step: these filters run on a COPY of the stream, and `merge` says
+   * how the copy comes back. Glow, drop shadow and every soft-focus look are
+   * this shape and cannot be written as a linear chain — they need the
+   * original AND a processed version of it at the same time.
+   *
+   * Exactly one of `filter` / `branch` per step. `branch` requires `merge`.
+   */
+  branch?: string;
+  merge?: SgfxMerge;
 }
 
 export interface SgfxManifest {
@@ -68,6 +114,20 @@ export interface SgfxManifest {
   category: string;
   purpose: string;
   params: readonly ParamSpec[];
+  /**
+   * WHERE in the layer pipeline this runs.
+   *
+   * `'clip'` (the default) is where every ordinary effect goes: on the source,
+   * before the fit, the crop and the mask. A grade belongs there — it is a
+   * property of the footage.
+   *
+   * `'post_geometry'` runs AFTER the fit, crop and mask and before the
+   * transform, which is where After Effects puts layer styles. A drop shadow
+   * has to be here or it is useless: at `'clip'` it sees a full-frame opaque
+   * picture with no silhouette to cast, and the crop that WOULD have given it
+   * one has not happened yet.
+   */
+  stage?: 'clip' | 'post_geometry';
   /** The ffmpeg lane's implementation. */
   ffmpeg: readonly SgfxStep[];
   /**
@@ -188,17 +248,49 @@ export function validateManifest(m: SgfxManifest): void {
     throw new SgfxError('sgfx.no_implementation', `${where}: no ffmpeg steps`);
   }
   for (const step of m.ffmpeg) {
-    for (const ref of step.filter.matchAll(/\$\{([^}]*)\}/g)) {
-      const id = ref[1] ?? '';
-      if (!ids.has(id)) {
-        throw new SgfxError('sgfx.unknown_param', `${where}: filter references unknown param "${id}"`);
+    // Exactly one implementation per step. A step with both would silently
+    // run one of them; a step with neither renders nothing and looks like a
+    // working effect that does not work.
+    const bodies = [step.filter, step.branch].filter((v) => v !== undefined);
+    if (bodies.length !== 1) {
+      throw new SgfxError(
+        'sgfx.bad_step',
+        `${where}: a step needs exactly one of filter/branch, found ${bodies.length}`,
+      );
+    }
+    if (step.branch !== undefined && step.merge === undefined) {
+      throw new SgfxError('sgfx.no_merge', `${where}: a branch step needs a merge`);
+    }
+    if (step.filter !== undefined && step.merge !== undefined) {
+      throw new SgfxError('sgfx.stray_merge', `${where}: a linear step cannot carry a merge`);
+    }
+    if (step.merge !== undefined) {
+      if (step.merge.kind === 'blend') {
+        if (!(SGFX_BLEND_MODES as readonly string[]).includes(step.merge.mode)) {
+          throw new SgfxError(
+            'sgfx.bad_blend_mode',
+            `${where}: "${step.merge.mode}" is not one of ${SGFX_BLEND_MODES.join(', ')}`,
+          );
+        }
       }
-      const spec = m.params.find((p) => p.id === id)!;
-      if (spec.type === 'string' || spec.type === 'path') {
-        throw new SgfxError(
-          'sgfx.unsafe_param_type',
-          `${where}: param "${id}" is type "${spec.type}" and cannot be interpolated`,
-        );
+    }
+    // Every template on the step, not just the body: `opacity` is
+    // interpolated too, so it is exactly as much of an injection surface.
+    const templates = [step.filter, step.branch, step.merge?.kind === 'blend' ? step.merge.opacity : undefined]
+      .filter((v): v is string => v !== undefined);
+    for (const template of templates) {
+      for (const ref of template.matchAll(/\$\{([^}]*)\}/g)) {
+        const id = ref[1] ?? '';
+        if (!ids.has(id)) {
+          throw new SgfxError('sgfx.unknown_param', `${where}: filter references unknown param "${id}"`);
+        }
+        const spec = m.params.find((p) => p.id === id)!;
+        if (spec.type === 'string' || spec.type === 'path') {
+          throw new SgfxError(
+            'sgfx.unsafe_param_type',
+            `${where}: param "${id}" is type "${spec.type}" and cannot be interpolated`,
+          );
+        }
       }
     }
     if (step.when !== undefined) {
@@ -221,17 +313,18 @@ export function validateManifest(m: SgfxManifest): void {
   }
 }
 
-/** Compile a manifest plus an effect's params into filter chain steps. */
-export function compileSgfx(m: SgfxManifest, effect: Effect): string[] {
+/**
+ * Compile a manifest plus an effect's params into filter chain steps.
+ *
+ * `scope` makes branch labels unique. Two clips carrying the same effect id
+ * land in one `filter_complex`, so a label built from the effect alone would
+ * collide and ffmpeg would reject the whole graph — the same reason
+ * `EffectBuildOptions.scope` exists for the hand-written branching effects.
+ */
+export function compileSgfx(m: SgfxManifest, effect: Effect, scope = 'g'): string[] {
   const specById = new Map(m.params.map((p) => [p.id, p]));
-  const out: string[] = [];
-  for (const step of m.ffmpeg) {
-    if (step.when !== undefined) {
-      const spec = specById.get(step.when.param);
-      if (spec === undefined) continue;
-      if (!guardHolds(step.when, spec, effect.params[step.when.param])) continue;
-    }
-    const filter = step.filter.replace(/\$\{([^}]*)\}/g, (_all, id: string) => {
+  const interpolate = (template: string): string =>
+    template.replace(/\$\{([^}]*)\}/g, (_all, id: string) => {
       const spec = specById.get(id);
       if (spec === undefined) {
         throw new SgfxError('sgfx.unknown_param', `${m.id}: unknown param "${id}"`);
@@ -246,7 +339,42 @@ export function compileSgfx(m: SgfxManifest, effect: Effect): string[] {
       }
       return rendered;
     });
-    out.push(filter);
+
+  const out: string[] = [];
+  let branchIndex = 0;
+  for (const step of m.ffmpeg) {
+    if (step.when !== undefined) {
+      const spec = specById.get(step.when.param);
+      if (spec === undefined) continue;
+      if (!guardHolds(step.when, spec, effect.params[step.when.param])) continue;
+    }
+    if (step.filter !== undefined) {
+      out.push(interpolate(step.filter));
+      continue;
+    }
+    if (step.branch === undefined || step.merge === undefined) continue;
+
+    /*
+     * The graph shape, which is the same one `hslSecondaryBuild` and the Ultra
+     * Key already emit by hand: `;` opens a new chain inside the clip's own
+     * chain, and the LAST chain here has no output label, so whatever the
+     * caller appends (`,nextFilter…[out]`) continues from it. That is why a
+     * branch step is still just a string in `steps[]` and nothing upstream had
+     * to learn a new shape.
+     */
+    const L = `sx_${effect.id}_${scope}_${branchIndex++}`;
+    const merged =
+      step.merge.kind === 'blend'
+        ? `[${L}a][${L}p]blend=all_mode=${step.merge.mode}` +
+          (step.merge.opacity !== undefined
+            ? `:all_opacity=${interpolate(step.merge.opacity)}`
+            : '')
+        : step.merge.under === true
+          ? `[${L}p][${L}a]overlay=x=0:y=0`
+          : `[${L}a][${L}p]overlay=x=0:y=0`;
+    out.push(
+      `split=2[${L}a][${L}c];[${L}c]${interpolate(step.branch)}[${L}p];${merged}`,
+    );
   }
   return out;
 }

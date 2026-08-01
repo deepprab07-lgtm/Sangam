@@ -299,11 +299,13 @@ keyboard map and the Hindi/Hinglish UI.
 
 **"Built" means the plan, not the market.** Measured against After Effects and
 Premiere, `docs/product/feature-spec.md` finds ~110 unbuilt AE capabilities and
-a Premiere half that is barely started. Chipped at since: **30 effect types**
-(15 hand-written + 15 `.sgfx` manifests) against Doc 01 §4.10's ~60, so blur,
-sharpen, mosaic, distort and grain exist and glow/drop-shadow/compound-blur —
-which need a graph-shaped `.sgfx` step — do not; anchor point, non-uniform
-scale, solid layers and **track mattes** are in; the colour fields are
+a Premiere half that is barely started. Chipped at since: **33 effect types**
+(15 hand-written + 18 `.sgfx` manifests) against Doc 01 §4.10's ~60, so blur,
+sharpen, mosaic, distort, grain and — since the graph-shaped `.sgfx` step —
+**glow, drop shadow and soft focus** exist; compound blur and displacement map
+still do not, because a branch copies its own stream and cannot pull in a
+second layer. Anchor point, non-uniform scale, solid layers and **track
+mattes** are in; the colour fields are
 reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
 none of them. Still open and structural: **colour management is a FORMAT
 decision and the only unretrofittable one**; nothing stabilises anything;
@@ -436,6 +438,7 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 | `docs/product/pricing.md` | The pricing spec |
 | `docs/engineering/mcp.md` | Tool surface, the two modes, the `.mcpb` |
 | `docs/engineering/rendering.md` | The frame-server contract and the bugs that shipped |
+| `docs/engineering/effects.md` | `.sgfx`: the format, its safety rules, the graph step, the three stages |
 | `docs/engineering/timeline.md` | Timeline grammar, markers, three-point, nesting |
 | `docs/engineering/animation.md` · `motion.md` | Keyframes, shape layers, text animators |
 | `docs/engineering/color.md` | Lumetri sections and Ultra Key, deviation by deviation |

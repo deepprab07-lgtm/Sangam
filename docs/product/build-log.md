@@ -1083,3 +1083,44 @@ changelog written from commit subjects would lose.
   - 1201 TS tests (89 formats + 522 engine + 129 mcp + 461 desktop, 1 skipped)
     + 14 golden cases. New: `engine/test/track-matte.test.ts`,
     `apps/desktop/test/matte-ui.test.tsx`, `mcp/test/capabilities.test.ts`.
+
+- **2026-08-01 (graph effects): `.sgfx` learns to BRANCH, and glow, drop shadow
+  and soft focus ship.** The effect library's own header said the missing
+  effects were all the same shape — the layer split, a copy processed, the two
+  recombined — and named glow as the most-requested of them. A step is now
+  either linear (`filter`) or a graph (`branch` + `merge`), where merge is
+  `blend` (mode from an enumerated list, plus an opacity template) or `overlay`
+  (with the branch optionally UNDERNEATH, which is exactly what a drop shadow
+  is). Effect types 30 → 33. Full account in `docs/engineering/effects.md`.
+  - The emitted graph is the shape `hslSecondaryBuild` and the Ultra Key
+    already used by hand — `;` opens a chain inside the clip's chain and the
+    last one carries no output label — so it is still one string in `steps[]`
+    and **nothing upstream had to learn a new shape**. Labels are scoped by
+    clip; two clips with the same effect id in one `filter_complex` would
+    otherwise collide.
+  - **A third pipeline STAGE**, `post_geometry`, because a drop shadow at
+    ordinary clip stage is useless: it sees a full-frame opaque picture with no
+    silhouette to cast, and the rounded crop that would give it one has not
+    happened yet — so it rendered nothing and the crop discarded the nothing.
+    It now runs after fit/crop/mask and before the transform, where After
+    Effects puts layer styles, in both the frame server and the export.
+  - **The magenta glow.** The bright pass was `lutyuv` on the luma plane, which
+    zeroes a dark pixel's brightness and leaves its CHROMA at full strength;
+    screened back, the night scene came out violently magenta — mean per-pixel
+    chroma up **122**. Over `testsrc2` bars the identical filter looked like a
+    perfectly reasonable bloom. Caught by rendering the sample clip and looking
+    at it, fixed with a per-channel `lutrgb` gate, and pinned by a test that
+    fails at 122.6 against the reverted code. This is the case for the real
+    test video in one bug.
+  - **The pad that outlived its size.** The shadow's offset is an `iw`-relative
+    pad/crop pair, and `pad` evaluates its geometry at CONFIG time. With a
+    buffering `gblur` between the branch head and the pad, a graph reinit — the
+    1916-wide sample's fitted size lands a pixel differently once a real frame
+    arrives — left the pad configured for the old size and ffmpeg refused the
+    frame. Moving the shift BEFORE the blur fixes it and costs nothing, because
+    a blur is translation-invariant.
+  - Golden case `15-graph-effects` records all three on real footage beside the
+    untouched frame: a graph effect that silently did nothing would make one
+    panel identical to the reference, which no per-effect threshold catches.
+  - 1211 TS tests (89 formats + 532 engine + 129 mcp + 461 desktop, 1 skipped)
+    + 15 golden cases. `docs/engineering/effects.md` is new.

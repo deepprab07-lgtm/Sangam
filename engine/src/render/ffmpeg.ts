@@ -81,6 +81,7 @@ import {
   animatedEffectPlan,
   buildEffect,
   buildTextLayerSteps,
+  effectStage,
   fixedDraw,
   filterPath,
   shapeFiltersAnimated,
@@ -1524,6 +1525,8 @@ export class FfmpegRenderer implements Renderer {
           if (effect.type === 'text.animator') continue;
           // `transform` is emitted AFTER the fit — see transformSteps().
           if (effect.type === 'transform') continue;
+          // …and so are layer styles, for a different reason — see styleSteps().
+          if (effectStage(effect.type) === 'post_geometry') continue;
           if (effect.type === 'text.basic' && animators.length > 0) {
             steps.push(...textLayerStatic(doc, effect, animators, tInClip).steps);
             continue;
@@ -1531,6 +1534,29 @@ export class FfmpegRenderer implements Renderer {
           steps.push(...luts.steps(effectAt(doc, effect, tInClip), clip.id));
         }
         return steps;
+      };
+
+      /**
+       * Effects that run AFTER the fit, crop and mask, and before the
+       * transform: After Effects' layer styles.
+       *
+       * A drop shadow is the case that forces this. At clip stage it sees a
+       * full-frame opaque picture — no silhouette to cast — and the rounded
+       * crop that WOULD give it one has not happened yet, so the effect
+       * rendered nothing and the crop then threw the nothing away. Placed
+       * here it sees exactly what the layer looks like, and because it is
+       * still before the transform, the shadow scales and rotates with the
+       * layer rather than sliding around underneath it.
+       */
+      const styleSteps = (clip: (typeof doc.clips)[string]): string[] => {
+        const out: string[] = [];
+        const tInClip = toSeconds(req.at) - toSeconds(clip.start);
+        for (const fxId of clip.fx) {
+          const effect = doc.effects[fxId];
+          if (!effect || effectStage(effect.type) !== 'post_geometry') continue;
+          out.push(...luts.steps(effectAt(doc, effect, tInClip), clip.id));
+        }
+        return out;
       };
 
       /**
@@ -1747,6 +1773,7 @@ export class FfmpegRenderer implements Renderer {
         const tail = [
           fitFilter(seqW, seqH, flags),
           ...mask,
+          ...styleSteps(clip),
           ...post,
         ].join(',');
         filters.push(`[${k}:v]${clipSteps(clip).join(',')},${tail}[s${k}]`);
@@ -2235,6 +2262,14 @@ export class FfmpegRenderer implements Renderer {
               const effectSteps: string[] = [];
               /** `transform`'s filters, emitted after the fit (see transformSteps). */
               const postFitSteps: string[] = [];
+              const layerStyleSteps: string[] = [];
+              /** Which of the three stages an effect's filters belong to. */
+              const bucketFor = (type: string): string[] =>
+                type === 'transform'
+                  ? postFitSteps
+                  : effectStage(type) === 'post_geometry'
+                    ? layerStyleSteps
+                    : effectSteps;
               const animators = clipEffects(doc, clip).filter((e) => e.type === 'text.animator');
               for (const fxId of clip.fx) {
                 const effect = doc.effects[fxId];
@@ -2311,11 +2346,12 @@ export class FfmpegRenderer implements Renderer {
                 }
 
                 if (anims.length === 0) {
-                  // `transform` runs after the fit — see the frame server's
-                  // transformSteps() for the measurement that forced this.
-                  (effect.type === 'transform' ? postFitSteps : effectSteps).push(
-                    ...luts.steps(effect, clip.id),
-                  );
+                  // Three buckets, not two. `transform` runs after the fit (see
+                  // the frame server's transformSteps()); layer styles run
+                  // after the crop and mask but BEFORE the transform, so a drop
+                  // shadow has a silhouette to cast and still travels with the
+                  // layer (see styleSteps()).
+                  bucketFor(effect.type).push(...luts.steps(effect, clip.id));
                   continue;
                 }
                 // text.basic animates through drawtext expressions, which
@@ -2343,7 +2379,7 @@ export class FfmpegRenderer implements Renderer {
                   },
                   luts.options(clip.id),
                 );
-                (effect.type === 'transform' ? postFitSteps : effectSteps).push(...plan.filters);
+                bucketFor(effect.type).push(...plan.filters);
                 luts.take(plan.luts);
                 luts.takeAssets(plan.assets);
                 for (const cmd of plan.commands) {
@@ -2374,6 +2410,7 @@ export class FfmpegRenderer implements Renderer {
               if (clip.mask) steps.push(...maskSteps(clip.mask));
               // AFTER the fit, and after the crop and mask that travel with
               // the layer. See the frame server's transformSteps().
+              steps.push(...layerStyleSteps);
               steps.push(...postFitSteps);
               steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
               const i = plainClipIdx++;

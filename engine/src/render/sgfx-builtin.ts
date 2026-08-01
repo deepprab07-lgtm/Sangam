@@ -1,25 +1,25 @@
 /**
  * The built-in `.sgfx` effects.
  *
- * The first batch of the library Doc 01 §4.10 promised and this project has
- * never had: fourteen effects, none of which needed a new op, a new tool, or a
- * line of renderer code — that is the whole argument for the format.
+ * The library Doc 01 §4.10 promised and this project has never had: seventeen
+ * effects, none of which needed a new op, a new tool, or a line of renderer
+ * code — that is the whole argument for the format.
  *
  * ── WHAT IS AND IS NOT HERE, and why ─────────────────────────────────────
  *
- * Every effect below is a LINEAR FILTER CHAIN, because that is what a clip's
- * chain is. That rules out an entire class of effect on this lane, and the
- * missing ones are the obvious ones:
+ * Most effects below are a LINEAR FILTER CHAIN, because that is what a clip's
+ * chain is. The last three are not: `stylize.glow`, `stylize.drop_shadow` and
+ * `blur.soft_focus` are GRAPH steps — the layer is split, one copy is
+ * processed, and the two are recombined with `blend` or `overlay`. That whole
+ * class was named here as missing until the `branch`/`merge` step type landed;
+ * glow in particular is the single most-requested effect in kinetic type, and
+ * it is done properly rather than faked with a blur.
  *
- *   glow · drop shadow · outer stroke · compound blur · displacement map
- *
- * All of those need the layer SPLIT, one copy processed, and the two recombined
- * — `split` + `blend`/`overlay` — which is a graph, not a chain. They are not
- * approximated here and they are not listed as "coming soon" in a way that
- * reads as shipped: they need either a graph-shaped `.sgfx` step type or the
- * wgpu compositor, and glow in particular is the single most-requested effect
- * in kinetic type, so it is worth doing properly rather than faking with a
- * blur.
+ * Still out of reach on this lane, and still not faked: outer stroke,
+ * displacement map, and anything driven by a SECOND layer (compound blur, set
+ * matte). A `.sgfx` branch copies the stream it is applied to; it cannot pull
+ * in another clip. That needs the wgpu compositor, or `trackMatte`'s machinery
+ * generalised.
  *
  * What IS here is chosen so every entry is a real ffmpeg filter doing the real
  * thing, not a near-miss with the right name. `blur.directional`, for instance,
@@ -275,5 +275,129 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
           'gr=${gr}:gg=${gg}:gb=${gb}:br=${br}:bg=${bg}:bb=${bb}',
       },
     ],
+  },
+
+  /* ---------------------------------------------------------------------- */
+  /* GRAPH effects: the layer split, one copy processed, the two recombined. */
+  /* ---------------------------------------------------------------------- */
+
+  {
+    id: 'stylize.glow',
+    name: 'Glow',
+    category: 'stylize',
+    purpose:
+      'Bloom: the bright parts of the picture bleed light into what is around them. ' +
+      'The effect kinetic type is built on — a caption with a glow reads on any footage.',
+    params: [
+      spec('threshold', 'number', 'How bright a pixel must be to glow. Lower catches more of the picture', {
+        min: 0, max: 255, default: 140,
+      }),
+      spec('radius', 'number', 'How far the light bleeds', { min: 0, max: 100, default: 12, unit: 'px' }),
+      spec('intensity', 'number', 'How strong the bloom is. 0 is off', { min: 0, max: 100, default: 70, unit: '%' }),
+    ],
+    ffmpeg: [
+      {
+        // Guarded on intensity, not radius: a radius-0 glow with intensity is
+        // still a (very tight) bloom, but intensity 0 is genuinely nothing and
+        // must not cost a split, a blur and a blend per frame.
+        when: { param: 'intensity', gt: 0 },
+        /*
+         * The bright pass gates each RGB CHANNEL against itself, not luma.
+         *
+         * The first cut used `lutyuv` on Y alone, which zeroes the brightness
+         * of a dark pixel and leaves its CHROMA untouched — so every shadow
+         * became a fully saturated colour at luma 0, and screening that back
+         * turned a night scene magenta. Rendered on the sample clip it was
+         * unmistakable; on colour bars it looked plausible, which is the whole
+         * argument for testing effects against real footage.
+         */
+        branch:
+          'format=gbrp,' +
+          'lutrgb=r=if(gt(val\\,${threshold})\\,val\\,0):' +
+          'g=if(gt(val\\,${threshold})\\,val\\,0):' +
+          'b=if(gt(val\\,${threshold})\\,val\\,0),' +
+          'gblur=sigma=${radius}:steps=2',
+        merge: { kind: 'blend', mode: 'screen', opacity: '${intensity}/100' },
+      },
+    ],
+    ffmpegNote:
+      'The bright pass gates each RGB channel against itself, which is not the same as a ' +
+      'luminance threshold: a saturated pure red at 200 glows on its red channel alone. Screening ' +
+      'happens in 8-bit gamma space like everything else on this lane, so the bloom is softer than ' +
+      'a linear-light compositor would give you.',
+  },
+  {
+    id: 'stylize.drop_shadow',
+    name: 'Drop Shadow',
+    category: 'stylize',
+    // AFTER the crop and mask: a shadow needs the layer's SILHOUETTE, and at
+    // clip stage the picture is still full-frame and opaque.
+    stage: 'post_geometry',
+    purpose:
+      'A soft dark copy of the layer, offset behind it. What makes a title, a logo or a rounded ' +
+      'crop sit ON the footage instead of floating in it.',
+    params: [
+      spec('offsetX', 'number', 'How far right the shadow falls (negative is left)', {
+        min: -200, max: 200, default: 12, unit: 'px',
+      }),
+      spec('offsetY', 'number', 'How far down the shadow falls (negative is up)', {
+        min: -200, max: 200, default: 12, unit: 'px',
+      }),
+      spec('softness', 'number', 'Blur of the shadow edge. 0 is a hard silhouette', {
+        min: 0, max: 100, default: 8, unit: 'px',
+      }),
+      spec('opacity', 'number', 'How dark the shadow is', { min: 0, max: 100, default: 60, unit: '%' }),
+    ],
+    ffmpeg: [
+      {
+        when: { param: 'opacity', gt: 0 },
+        /*
+         * The copy becomes BLACK at `opacity` while keeping the layer's own
+         * alpha — `colorchannelmixer` with a zero matrix and `aa` — then blurs
+         * and shifts. The shift is a pad-then-crop pair rather than an overlay
+         * offset, because the shadow is the BASE of the merge: moving it with
+         * overlay's x/y would move the layer instead. `abs()` and `max()` are
+         * ffmpeg expression functions, so one pair of filters handles all four
+         * offset directions without four guarded steps.
+         */
+        branch:
+          'format=rgba,' +
+          'colorchannelmixer=rr=0:rg=0:rb=0:gr=0:gg=0:gb=0:br=0:bg=0:bb=0:aa=${opacity}/100,' +
+          'pad=w=iw+abs(${offsetX}):h=ih+abs(${offsetY}):' +
+          'x=max(${offsetX}\\,0):y=max(${offsetY}\\,0):color=black@0,' +
+          'crop=w=iw-abs(${offsetX}):h=ih-abs(${offsetY}):' +
+          'x=max(-1*${offsetX}\\,0):y=max(-1*${offsetY}\\,0),' +
+          'gblur=sigma=${softness}:steps=2',
+        merge: { kind: 'overlay', under: true },
+      },
+    ],
+    ffmpegNote:
+      'The shadow is BLACK. A coloured shadow needs a constant-colour source, and a .sgfx branch ' +
+      'copies the stream it is applied to — it cannot introduce a second one; that arrives with ' +
+      'the GPU path. It also needs a layer with ALPHA (text, shapes, a keyed or rounded-crop clip): ' +
+      'on a full-frame opaque clip the silhouette is the whole frame, so the shadow shows only as ' +
+      'a dark band along two edges.',
+  },
+  {
+    id: 'blur.soft_focus',
+    name: 'Soft Focus',
+    category: 'blur',
+    purpose:
+      'The Orton look: a blurred copy laid back over the original with soft light. Keeps the ' +
+      'detail and adds glow to the whole picture rather than only its highlights.',
+    params: [
+      spec('radius', 'number', 'How soft the diffused copy is', { min: 0, max: 100, default: 14, unit: 'px' }),
+      spec('amount', 'number', 'How much of it comes back. 0 is off', { min: 0, max: 100, default: 60, unit: '%' }),
+    ],
+    ffmpeg: [
+      {
+        when: { param: 'amount', gt: 0 },
+        branch: 'gblur=sigma=${radius}:steps=2',
+        merge: { kind: 'blend', mode: 'softlight', opacity: '${amount}/100' },
+      },
+    ],
+    ffmpegNote:
+      'Distinct from stylize.glow: no bright-pass threshold, and soft light rather than screen, so ' +
+      'it lifts the midtones instead of blooming the highlights.',
   },
 ];

@@ -54,6 +54,7 @@ export {
   buildTextLayerSteps,
   effectFilters,
   exportLane,
+  effectStage,
   filterPath,
   isUltraKeyV2,
   shapeRasterParams,

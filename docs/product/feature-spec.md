@@ -352,26 +352,41 @@ that layer. This belongs on the Rust path; the ffmpeg lane should render it
 with `tmix` over a temporally supersampled chain and **report the
 approximation** rather than pretend parity.
 
-## 1.8 Layer styles `[none]`
+## 1.8 Layer styles `[partial]` — Drop Shadow and Glow SHIP
 
 **What it is.** Photoshop-style per-layer decorations: Drop Shadow, Inner
 Shadow, Outer/Inner Glow, Stroke, Colour Overlay, Gradient Overlay, Bevel &
 Emboss.
 
 **What it does.** These do 80% of what people reach for when they say "make the
-text pop." Today a drop shadow on a title requires duplicating the layer,
-offsetting it, blurring it (impossible — no blur effect) and darkening it.
+text pop."
 
-**How to use it.** A **Layer Styles** section in the Motion workspace with
-checkboxes, exactly like Photoshop. Every parameter keyframable.
-
-**How Claude drives it.** These are effects, so no new op:
+**What SHIPS.** `stylize.drop_shadow` and `stylize.glow`, plus
+`blur.soft_focus` — the three graph-shaped `.sgfx` effects (§3.1). They are
+ordinary effects, so they are keyframable, they appear in
+`describe_capabilities`, and no new op or tool was needed:
 
 ```json
-{ "op": "add_effect", "clip": "clip_title", "type": "style.drop_shadow",
-  "params": { "distance": 8, "angle": 135, "softness": 12,
-              "color": "#000000", "opacity": 60 } }
+{ "op": "add_effect", "clip": "clip_title", "type": "stylize.drop_shadow",
+  "params": { "offsetX": 12, "offsetY": 12, "softness": 8, "opacity": 60 } }
 ```
+
+The drop shadow declares `stage: 'post_geometry'`, which is a real addition to
+the renderer rather than a manifest detail: it runs AFTER the fit, crop and
+mask and before the transform, the way After Effects orders layer styles. At
+ordinary clip stage it sees a full-frame opaque picture with no silhouette to
+cast, and the rounded crop that WOULD give it one has not happened yet — so it
+rendered nothing and the crop then threw the nothing away.
+
+**What is still missing.** Inner Shadow and Inner Glow (they need the layer's
+alpha inverted and then re-clipped to it — two merges, where a `.sgfx` branch
+does one), Stroke, Colour/Gradient Overlay and Bevel & Emboss. The drop shadow
+is BLACK: a coloured one needs a constant-colour source, and a branch copies
+the stream it is applied to rather than introducing a second one.
+
+**How to use it.** A **Layer Styles** section in the Motion workspace with
+checkboxes, exactly like Photoshop, is still the UI to build; today they are
+added like any other effect.
 
 ---
 
@@ -528,6 +543,15 @@ Small, unglamorous, used constantly:
 > for the wgpu program. That ordering is deliberate: effects became data on the
 > lane that actually renders, and the shader half arrives without the format
 > changing. Loading `.sgfx` from a user's folder is the next step and is small.
+>
+> A step is either LINEAR (`filter`) or a GRAPH (`branch` + `merge`): the graph
+> form splits the layer, runs the branch on a copy, and recombines with
+> `blend` (one of an enumerated mode list, with an opacity template) or
+> `overlay` (with the branch optionally UNDERNEATH, which is what a drop shadow
+> is). Branch labels are scoped by clip, because two clips carrying the same
+> effect id land in one `filter_complex`. A manifest may also declare
+> `stage: 'post_geometry'` to run after the fit, crop and mask — where After
+> Effects puts layer styles.
 >
 > The design constraint worth knowing: a manifest becomes a filtergraph string,
 > so interpolation is **not** templating. Values are rendered by their declared
@@ -1437,7 +1461,7 @@ stated user, in order:
 |---|---|---|
 | 1 | **Colour: working space + bit depth + linear blending** | A format decision that cannot be retrofitted. Reserve the fields now even if nothing reads them |
 | 2 | **Warp stabilisation** | The target user shoots handheld. Nothing here stabilises anything |
-| 3 | **The effect library + `.sgfx`** | Still the largest single gap (Part 3) |
+| 3 | **The effect library + `.sgfx`** | The format ships and 18 manifests with it, including the graph-shaped glow, drop shadow and soft focus. Still the largest single gap by COUNT (33 of ~60) — and loading `.sgfx` from a user folder, which is what makes it a plugin story rather than a build-time list |
 | ~~4~~ | ~~**Track mattes** (§1.5)~~ **DONE** | Unlocked more real compositing than any other single item, as expected. What is left is CHAINS and the AE gesture for reusing one matte across layers |
 | 5 | **Mastering codec + alpha export** | Without ProRes and alpha, output cannot enter a professional pipeline |
 | 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |
@@ -1461,8 +1485,8 @@ maintenance problem.
 
 Verified against `engine/src/ops.ts`, `apps/desktop/src/shared/commands.ts`,
 `engine/src/render/effects.ts` and `formats/src/types.ts`. **45 ops · 54 host
-commands · 41 MCP tools (36 in live mode) · 30 effect types** — 15 hand-written
-and 15 `.sgfx` manifests, all of them in `describe_capabilities`.
+commands · 41 MCP tools (36 in live mode) · 33 effect types** — 15 hand-written
+and 18 `.sgfx` manifests, all of them in `describe_capabilities`.
 
 ## A.1 Editorial verbs — nearly complete
 
@@ -1549,6 +1573,13 @@ are refused with `matte.chained`, and partial coverage warns by name) ·
 adjustment layers · speed ramps
 (`ramp_speed`) · ~19 transitions with beat-snap · 8 kinetic caption styles
 driven by real per-word text layers.
+
+**Effects: 33 types** — 15 hand-written plus 18 `.sgfx` manifests, of which
+three are GRAPH effects (`stylize.glow`, `stylize.drop_shadow`,
+`blur.soft_focus`): the layer split, a copy processed, the two recombined with
+`blend` or `overlay`. The drop shadow runs at `stage: 'post_geometry'` — after
+the fit, crop and mask, before the transform — which is where After Effects
+puts layer styles and the only place a shadow has a silhouette to cast.
 
 **`describe_capabilities`** — the effect catalogue as data: every type, its
 category and purpose, and every param with type, range, default, unit and
