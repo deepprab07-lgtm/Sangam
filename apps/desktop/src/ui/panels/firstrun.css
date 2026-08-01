@@ -69,6 +69,10 @@
   white-space: nowrap;
 }
 
+/* Plain ltr with an end ellipsis. `direction: rtl` keeps the tail of a long
+   path visible, which is tempting here — and it MOVES THE LEADING SLASH TO
+   THE END: /home/me/x rendered as home/me/x/. Caught by looking at it. The
+   project's own name is on the line above, so losing the tail costs little. */
 .firstrun-path {
   grid-area: path;
   font-family: var(--font-mono, monospace);
@@ -76,8 +80,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  direction: rtl; /* keep the tail of a long path visible, not its root */
-  text-align: left;
 }
 
 .firstrun-when {

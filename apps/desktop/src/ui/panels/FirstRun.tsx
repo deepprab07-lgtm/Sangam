@@ -108,7 +108,10 @@ export function FirstRun({
   const [probes, setProbes] = useState<Map<string, Probe> | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(reopenError ?? null);
+  // NOT seeded from `reopenError`: that already has its own line, which names
+  // the directory as well as the reason. Seeding it here printed the same
+  // sentence twice — visible only by looking at the panel.
+  const [error, setError] = useState<string | null>(null);
 
   // New-project form.
   const [directory, setDirectory] = useState('');

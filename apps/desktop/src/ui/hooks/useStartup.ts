@@ -18,9 +18,17 @@
  *      an error the user can act on from a dialog — it degrades to the
  *      first-run panel with the reason attached and the dead entry marked.
  *
- * Runs AT MOST ONCE per window. The guard is module-level rather than a ref
- * because React 18's StrictMode mounts every effect twice in development, and
- * "reopen the last project" is not something to do twice.
+ * Runs AT MOST ONCE per window, as a module-level PROMISE that every mount
+ * subscribes to.
+ *
+ * The obvious shape — a module boolean plus a `cancelled` flag in the effect —
+ * is wrong here, and looked right until the panel was photographed: React 18's
+ * StrictMode mounts each effect, tears it down, and mounts it again, so the
+ * first run's cleanup sets `cancelled` and THROWS AWAY the result the second
+ * run then declines to recompute. In the browser that showed up as a
+ * first-run panel that never mentioned the project it had just failed to
+ * reopen. A promise everyone awaits has neither problem: the work happens
+ * once, and every mount — first, second, later — gets the same answer.
  */
 
 import { useEffect, useState } from 'react';
@@ -40,82 +48,74 @@ export interface StartupState {
 
 const INITIAL: StartupState = { settled: false, reopenDirectory: null, reopenError: null };
 
-let started = false;
+let boot: Promise<StartupState> | null = null;
+/** Kept so a later mount settles synchronously instead of flashing the panel. */
+let settled: StartupState | null = null;
 
 /** Test seam: a fresh window is a fresh boot. */
 export function resetStartupForTests(): void {
-  started = false;
+  boot = null;
+  settled = null;
+}
+
+async function runBoot(onOpened: () => void | Promise<void>): Promise<StartupState> {
+  const done = (patch: Partial<StartupState> = {}): StartupState => ({
+    ...INITIAL,
+    ...patch,
+    settled: true,
+  });
+  try {
+    // 1. Already open — by SANGAM_PROJECT_DIR, or because this window is
+    //    reattaching to a host that has been running.
+    const live = await invoke('poll_state', {});
+    if (live.project !== null) return done();
+
+    // 2. The environment named one and it did not open. Stop here.
+    const shell = await loadShellInfo();
+    if (shell.envProjectDir !== null) return done();
+
+    // 3. Reopen the newest recent.
+    const recent = lastProject();
+    if (recent === null) return done();
+    try {
+      const opened = await invoke('open_project', { directory: recent.directory });
+      // Re-remember: this refreshes `openedAt`, and stores the path the HOST
+      // resolved rather than the one we happened to have saved.
+      rememberProject({ directory: opened.directory, name: recent.name });
+      await onOpened();
+      return done();
+    } catch (err) {
+      // Moved, deleted, or corrupt. The first-run panel takes it from here —
+      // the entry stays in the list, marked, so the user can see what happened
+      // and remove it themselves.
+      return done({ reopenDirectory: recent.directory, reopenError: describeError(err) });
+    }
+  } catch {
+    // The host is not answering at all; the down banner is the honest surface
+    // for that, not a project error. Settle so the UI stops waiting on us.
+    return done();
+  }
 }
 
 export function useStartup(onOpened: () => void | Promise<void>): StartupState {
-  const [state, setState] = useState<StartupState>(INITIAL);
+  const [state, setState] = useState<StartupState>(() => settled ?? INITIAL);
 
   useEffect(() => {
-    if (started) {
-      // A second mount (StrictMode, or a re-render of the shell) must not
-      // re-run the sequence, but it must not leave the UI waiting either.
-      setState((s) => (s.settled ? s : { ...s, settled: true }));
-      return;
-    }
-    started = true;
-    let cancelled = false;
-    const settle = (patch: Partial<StartupState> = {}): void => {
-      if (!cancelled) setState({ ...INITIAL, ...patch, settled: true });
-    };
-
-    void (async () => {
-      try {
-        // 1. Already open — by SANGAM_PROJECT_DIR, or because this window is
-        //    reattaching to a host that has been running.
-        const live = await invoke('poll_state', {});
-        if (live.project !== null) {
-          settle();
-          return;
-        }
-
-        // 2. The environment named one and it did not open. Stop here.
-        const shell = await loadShellInfo();
-        if (shell.envProjectDir !== null) {
-          settle();
-          return;
-        }
-
-        // 3. Reopen the newest recent.
-        const recent = lastProject();
-        if (recent === null) {
-          settle();
-          return;
-        }
-        try {
-          const opened = await invoke('open_project', { directory: recent.directory });
-          // Re-remember: this refreshes `openedAt`, and stores the path the
-          // HOST resolved rather than the one we happened to have saved.
-          rememberProject({ directory: opened.directory, name: recent.name });
-          await onOpened();
-          settle();
-        } catch (err) {
-          // Moved, deleted, or corrupt. The first-run panel takes it from
-          // here — the entry stays in the list, marked, so the user can see
-          // what happened and remove it themselves.
-          settle({ reopenDirectory: recent.directory, reopenError: describeError(err) });
-        }
-      } catch (err) {
-        // The host is not answering at all; the down banner is the honest
-        // surface for that, not a project error. Settle so the UI stops
-        // waiting on us.
-        void err;
-        settle();
-      }
-    })();
-
+    if (state.settled) return;
+    let live = true;
+    boot ??= runBoot(onOpened).then((result) => {
+      settled = result;
+      return result;
+    });
+    void boot.then((result) => {
+      if (live) setState(result);
+    });
     return () => {
-      cancelled = true;
+      // Only stops THIS mount writing state; the promise itself is untouched,
+      // which is the whole point (see the header).
+      live = false;
     };
-    // onOpened is the store's `refresh`, which is stable (useCallback). Listing
-    // it would still be safe — the module guard makes a re-run a no-op — but
-    // an empty list says plainly that this is a once-per-window sequence.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onOpened, state.settled]);
 
   return state;
 }

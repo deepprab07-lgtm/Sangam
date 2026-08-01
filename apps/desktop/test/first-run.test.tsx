@@ -18,6 +18,7 @@
  *     environment's directory failed to open.
  */
 
+import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FirstRun } from '../src/ui/panels/FirstRun.tsx';
@@ -329,5 +330,24 @@ describe('boot sequence', () => {
     await waitFor(() => expect(screen.getByTestId('settled').textContent).toBe('true'));
     expect(screen.getByTestId('reopen').textContent).toBe('/moved');
     expect(screen.getByTestId('error').textContent).toContain('ENOENT');
+  });
+
+  it('survives StrictMode: runs once, and does not lose the result', async () => {
+    // src/ui/main.tsx renders under StrictMode, which mounts every effect,
+    // tears it down and mounts it again. The first version of this hook used
+    // a module flag plus a `cancelled` guard: the teardown discarded the
+    // result and the second mount declined to recompute it, so the panel came
+    // up with no mention of the project it had just failed to reopen. Found by
+    // photographing the browser, not by a test — hence this one.
+    rememberProject({ directory: '/moved', name: 'Moved' });
+    harness.state.openThrows = 'ENOENT: /moved/project.sangam';
+    render(
+      <StrictMode>
+        <StartupProbe onOpened={() => {}} />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(screen.getByTestId('settled').textContent).toBe('true'));
+    expect(screen.getByTestId('error').textContent).toContain('ENOENT');
+    expect(harness.sent.filter((s) => s.cmd === 'open_project')).toHaveLength(1);
   });
 });
