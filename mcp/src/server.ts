@@ -16,6 +16,8 @@ import {
   ColorMatchError,
   DocumentError,
   TemplateError,
+  ffmpegBin,
+  ffprobeBin,
   matchClipColor,
   otioDurationSeconds,
   remapWordsToTimeline,
@@ -1175,8 +1177,8 @@ export function createServer(): McpServer {
     },
     guarded(async () => {
       const [ffmpeg, ffprobe, python, aiWorker] = await Promise.all([
-        commandFirstLine('ffmpeg', ['-version']),
-        commandFirstLine('ffprobe', ['-version']),
+        commandFirstLine(ffmpegBin(), ['-version']),
+        commandFirstLine(ffprobeBin(), ['-version']),
         commandFirstLine(PYTHON, ['--version']),
         aiWorkerAvailable(),
       ]);

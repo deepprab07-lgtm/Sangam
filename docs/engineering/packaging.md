@@ -84,14 +84,22 @@ half-bundle silently falling back to PATH for `ffprobe` would mean imports and
 renders came from two different ffmpeg builds.
 
 `applyFfmpegRuntime()` runs once at boot in both shells and does two things.
-It sets `SANGAM_FFMPEG`/`SANGAM_FFPROBE` to absolute paths (the engine's
-renderer already reads `SANGAM_FFMPEG` at call time), and it **prepends the
-bundle directory to `PATH`**. The second is the load-bearing one: several call
-sites still spawn the bare names — `engine/src/probe.ts`, `mcp/src/ffmpeg.ts`,
-the Python worker's modules — and they belong to other packages. Prepending
-the directory redirects all of them, plus the Python sidecar we spawn, with no
-edit outside this file. It is idempotent, so the Electron shell and the HTTP
-server calling it in turn is harmless.
+It sets `SANGAM_FFMPEG`/`SANGAM_FFPROBE` to absolute paths, and it **prepends
+the bundle directory to `PATH`**.
+
+The first is the load-bearing one. Every TypeScript spawn — the renderer, the
+prober, colour match, the MCP server's helpers, the host's thumbnailer — goes
+through `ffmpegBin()` / `ffprobeBin()` in `engine/src/render/bin.ts`, which
+read those two variables at **call** time (never captured in a module
+constant: tests point them at a stub, and the host may resolve its runtime
+after the module is imported). Resolution is therefore explicit, and a caller
+cannot end up on a different build from the one this file reported.
+
+The `PATH` prepend remains for the one consumer that cannot read our helper:
+the Python ai-worker, which we spawn as a child process and which has its own
+idea of where ffmpeg lives. It is also the fallback for anything spawned
+before resolution finishes. It is idempotent, so the Electron shell and the
+HTTP server calling it in turn is harmless.
 
 **The licence rule is enforced against the binary, not a build recipe.**
 `inspectFfmpeg()` runs `-version` and reads the `configuration:` line ffmpeg

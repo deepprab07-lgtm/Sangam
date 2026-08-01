@@ -31,6 +31,7 @@ import {
   DocumentError,
   TemplateError,
   createTemplate,
+  ffmpegBin,
   matchClipColor,
   remapWordsToTimeline,
   summarizeTimeline,
@@ -287,8 +288,16 @@ export function createHandlers(state: HostState): CommandHandlers {
       return { projectId: state.session.store.doc.id, directory: state.session.directory };
     }),
 
-    get_summary: guarded(async (_args: Args<'get_summary'>) => {
-      return summarizeTimeline(requireSession(state).store.doc);
+    /**
+     * `sequence` DESCRIBES another timeline without switching to it. Opening
+     * one is a visible act in live mode (the app follows `set_active_sequence`
+     * and the user's workspace changes under them); reading one must not be.
+     */
+    get_summary: guarded(async (args: Args<'get_summary'>) => {
+      return summarizeTimeline(
+        requireSession(state).store.doc,
+        args.sequence !== undefined ? { sequence: args.sequence } : undefined,
+      );
     }),
 
     list_media: guarded(async (_args: Args<'list_media'>) => {
@@ -387,6 +396,7 @@ export function createHandlers(state: HostState): CommandHandlers {
       const req: FrameRequest = { at: parseTime(args.at, 'at'), width: args.width ?? 960 };
       if (args.quality !== undefined) req.quality = args.quality;
       if (args.includeCaptions !== undefined) req.includeCaptions = args.includeCaptions;
+      if (args.sequence !== undefined) req.sequence = args.sequence;
       const frame = await s.renderer.renderFrame(s.store.doc, req);
       return {
         pngBase64: frame.png.toString('base64'),
@@ -402,6 +412,7 @@ export function createHandlers(state: HostState): CommandHandlers {
         at: parseTime(args.at, 'at'),
         kind: args.kind,
         ...(args.width !== undefined ? { width: args.width } : {}),
+        ...(args.sequence !== undefined ? { sequence: args.sequence } : {}),
       });
       return {
         pngBase64: scope.png.toString('base64'),
@@ -456,7 +467,7 @@ export function createHandlers(state: HostState): CommandHandlers {
         await mkdir(cacheDir, { recursive: true });
         // -ss before -i is the fast (keyframe) seek; a poster frame does not
         // need frame-exactness, and this keeps a 60-item bin responsive.
-        await execFileAsync('ffmpeg', [
+        await execFileAsync(ffmpegBin(), [
           '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
           ...(media.kind === 'image' ? [] : ['-ss', String(at)]),
           '-i', media.path,
@@ -602,6 +613,7 @@ export function createHandlers(state: HostState): CommandHandlers {
       const req: ContactSheetRequest = { count: args.count ?? 9 };
       if (args.columns !== undefined) req.columns = args.columns;
       if (args.tileWidth !== undefined) req.tileWidth = args.tileWidth;
+      if (args.sequence !== undefined) req.sequence = args.sequence;
       const sheet = await s.renderer.renderContactSheet(s.store.doc, req);
       return { pngBase64: sheet.png.toString('base64'), widthPx: sheet.widthPx, heightPx: sheet.heightPx };
     }),
@@ -708,6 +720,7 @@ export function createHandlers(state: HostState): CommandHandlers {
         parseTime(args.start, 'start'),
         parseTime(args.end, 'end'),
         args.width,
+        args.sequence,
       );
       return { path: preview.path, durationSeconds: preview.durationSeconds };
     }),
@@ -738,6 +751,7 @@ export function createHandlers(state: HostState): CommandHandlers {
         'writeSrt',
         'burnCaptions',
         'overwrite',
+        'sequence',
       ] as const) {
         if (args[key] !== undefined) (options as Record<string, unknown>)[key] = args[key];
       }
@@ -760,6 +774,7 @@ export function createHandlers(state: HostState): CommandHandlers {
       return requireSession(state).exportOtio({
         ...(args.fileName !== undefined ? { fileName: args.fileName } : {}),
         ...(args.rate !== undefined ? { rate: args.rate } : {}),
+        ...(args.sequence !== undefined ? { sequence: args.sequence } : {}),
       });
     }),
 
@@ -961,7 +976,7 @@ export function createHandlers(state: HostState): CommandHandlers {
 
     check_health: guarded(async (_args: Args<'check_health'>) => {
       const [ffmpeg, aiWorker] = await Promise.all([
-        commandFirstLine('ffmpeg', ['-version']),
+        commandFirstLine(ffmpegBin(), ['-version']),
         aiWorkerAvailable(),
       ]);
       return {

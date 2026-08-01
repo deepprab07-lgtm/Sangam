@@ -139,6 +139,40 @@ describe('engine host handlers', () => {
     expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
   }, 30_000);
 
+  /**
+   * The whole point of the passthrough: in live mode the app and Claude share
+   * one document, so OPENING a sequence moves the user's workspace under them.
+   * Reading or rendering another one must therefore be possible WITHOUT
+   * opening it — otherwise "how long is the 9:16 version?" costs the user
+   * their place.
+   */
+  it('describes, renders and hands off another sequence without opening it', async () => {
+    const made = await call('apply_edits', {
+      ops: [{ op: 'create_sequence', name: 'Short', width: 360, height: 640, activate: false }],
+      description: 'add a 9:16 sequence',
+    });
+    expect(made.ok).toBe(true);
+    const before = await call('get_summary', {});
+
+    const other = await call('get_summary', { sequence: 'Short' });
+    expect(other.sequenceName).toBe('Short');
+    expect(other.settings.width).toBe(360);
+    expect(other.tracks).toHaveLength(0);
+
+    // 360x640 asked for, 320 wide requested → the OTHER sequence's aspect.
+    const frame = await call('get_frame', { at: 0, width: 320, sequence: 'Short' });
+    expect(frame.heightPx).toBeGreaterThan(frame.widthPx);
+    expect(Buffer.from(frame.pngBase64, 'base64').subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+
+    const otio = await call('export_otio', { fileName: 'short.otio', sequence: 'Short' });
+    expect(otio.fileName).toBe('short.otio');
+
+    // Nothing switched: the open timeline is still the one the user was on.
+    const after = await call('get_summary', {});
+    expect(after.sequenceId).toBe(before.sequenceId);
+    expect(after.tracks[0]!.clips[0]!.id).toBe(clipId);
+  }, 60_000);
+
   it('returns {error: {code: "bad_op"}} for an invalid wire op', async () => {
     const res = await dispatchCommand(handlers, 'apply_edits', {
       ops: [{ op: 'explode_timeline' }],

@@ -16,6 +16,7 @@ import {
   type MediaKind,
   type SangamDocument,
 } from '@sangam/formats';
+import { ffprobeBin } from './render/bin.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -61,7 +62,7 @@ export async function probeMedia(path: string): Promise<Omit<MediaItem, 'id'>> {
     );
   }
 
-  const { stdout } = await execFileAsync('ffprobe', [
+  const { stdout } = await execFileAsync(ffprobeBin(), [
     '-v',
     'error',
     '-print_format',

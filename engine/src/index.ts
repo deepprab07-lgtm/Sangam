@@ -27,6 +27,7 @@ export type {
   ScopeKind,
   ScopeRequest,
 } from './render/types.js';
+export { ffmpegBin, ffprobeBin } from './render/bin.js';
 export { FfmpegRenderer, buildEncodeArgs, roundedMaskSteps } from './render/ffmpeg.js';
 export {
   animatableCommand,

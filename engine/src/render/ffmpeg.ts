@@ -86,6 +86,7 @@ import {
 } from './effects.js';
 import type { GeneratedLut } from './luts.js';
 import type { GeneratedAsset } from './shapes.js';
+import { ffmpegBin } from './bin.js';
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
@@ -166,7 +167,7 @@ function commandTail(argv: readonly string[]): string {
 
 async function runFfmpeg(args: string[], kind: FfmpegJobKind = 'frame'): Promise<void> {
   const full = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args];
-  const bin = process.env['SANGAM_FFMPEG'] ?? 'ffmpeg';
+  const bin = ffmpegBin();
   const timeout = timeoutMsFor(kind);
   try {
     await execFileAsync(bin, full, {

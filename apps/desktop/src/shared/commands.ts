@@ -100,7 +100,15 @@ export interface CommandMap {
     result: { projectId: string; directory: string };
   };
   get_summary: {
-    args: Record<string, never>;
+    args: {
+      /**
+       * Which timeline to describe (sequence id or exact name). Omit for the
+       * one currently open. Reading another sequence must not SWITCH to it —
+       * the UI and the agent share one document, so opening a timeline is a
+       * visible act (`set_active_sequence`) and describing one is not.
+       */
+      sequence?: string;
+    };
     result: TimelineSummary;
   };
   list_media: {
@@ -178,11 +186,20 @@ export interface CommandMap {
       includeCaptions?: boolean;
       /** 'ui' = the app's own viewer (does not count as agent vision). */
       source?: 'ui' | 'agent';
+      /** Render another sequence without opening it (id or exact name). */
+      sequence?: string;
     };
     result: { pngBase64: string; widthPx: number; heightPx: number; atSeconds: number };
   };
   get_contact_sheet: {
-    args: { count?: number; columns?: number; tileWidth?: number; source?: 'ui' | 'agent' };
+    args: {
+      count?: number;
+      columns?: number;
+      tileWidth?: number;
+      source?: 'ui' | 'agent';
+      /** Render another sequence without opening it (id or exact name). */
+      sequence?: string;
+    };
     result: { pngBase64: string; widthPx: number; heightPx: number };
   };
   /** Lumetri-class scopes: analyze the composed frame at a time. */
@@ -192,6 +209,8 @@ export interface CommandMap {
       kind: 'waveform' | 'vectorscope' | 'histogram';
       width?: number;
       source?: 'ui' | 'agent';
+      /** Analyze another sequence without opening it (id or exact name). */
+      sequence?: string;
     };
     result: { pngBase64: string; widthPx: number; heightPx: number; atSeconds: number };
   };
@@ -373,7 +392,13 @@ export interface CommandMap {
     result: { ok: boolean };
   };
   render_preview: {
-    args: { start: WireTime; end: WireTime; width?: number };
+    args: {
+      start: WireTime;
+      end: WireTime;
+      width?: number;
+      /** Preview another sequence without opening it (id or exact name). */
+      sequence?: string;
+    };
     result: { path: string; durationSeconds: number };
   };
   start_export: {
@@ -405,6 +430,8 @@ export interface CommandMap {
       writeSrt?: boolean;
       burnCaptions?: boolean;
       overwrite?: boolean;
+      /** Export another sequence without opening it (id or exact name). */
+      sequence?: string;
     };
     result: { jobId: string };
   };
@@ -425,6 +452,8 @@ export interface CommandMap {
       fileName?: string;
       /** Timebase for every RationalTime (default: the sequence fps). */
       rate?: number;
+      /** Hand off another sequence without opening it (id or exact name). */
+      sequence?: string;
     };
     result: {
       path: string;

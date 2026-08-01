@@ -24,6 +24,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fromSeconds, toSeconds, type Clip, type MediaItem, type SangamDocument } from '@sangam/formats';
 import { sourceTimeAt } from '../timeline.js';
+import { ffmpegBin } from './bin.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -132,7 +133,7 @@ export async function sampleMediaStats(
     'rgb24',
     'pipe:1',
   ];
-  const { stdout } = await execFileAsync('ffmpeg', args, {
+  const { stdout } = await execFileAsync(ffmpegBin(), args, {
     encoding: 'buffer',
     maxBuffer: 16 * 1024 * 1024,
   });

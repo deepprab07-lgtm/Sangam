@@ -121,10 +121,19 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         'plus `sequences`, a one-line index of every timeline in the project (a 9:16 Short and a 16:9 ' +
         'master are two peers here). Read this before editing. To work in another one, open it with ' +
         'apply_edits [{op:"set_active_sequence", sequence:"…"}] — in live mode the app follows you ' +
-        'there, which is the point: you and the user stay on the same timeline.',
-      inputSchema: {},
+        'there, which is the point: you and the user stay on the same timeline. To READ another one ' +
+        'without moving the user, pass `sequence` here instead.',
+      inputSchema: {
+        sequence: z
+          .string()
+          .optional()
+          .describe(
+            'Another timeline (sequence id or exact name) — describe it WITHOUT opening it. ' +
+              'get_project_summary lists every sequence. Omit for the one the user has open.',
+          ),
+      },
     },
-    () => call('get_summary', {}),
+    (args) => call('get_summary', args),
   );
 
   server.registerTool(
@@ -269,6 +278,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         width: z.number().int().positive().optional().describe('Default 960.'),
         quality: z.enum(['draft', 'full']).optional(),
         includeCaptions: z.boolean().optional(),
+        sequence: z
+          .string()
+          .optional()
+          .describe(
+            'Another timeline (sequence id or exact name) — render it WITHOUT opening it. ' +
+              'get_project_summary lists every sequence. Omit for the one the user has open.',
+          ),
       },
     },
     async (args) => callImage('get_frame', args, `frame at ${JSON.stringify(args.at)}`),
@@ -282,6 +298,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         count: z.number().int().min(1).max(16).optional().describe('Default 9.'),
         columns: z.number().int().min(1).max(4).optional().describe('Default 3.'),
         tileWidth: z.number().int().positive().optional(),
+        sequence: z
+          .string()
+          .optional()
+          .describe(
+            'Another timeline (sequence id or exact name) — sample it WITHOUT opening it. ' +
+              'get_project_summary lists every sequence. Omit for the one the user has open.',
+          ),
       },
     },
     async (args) => callImage('get_contact_sheet', args, 'contact sheet'),
@@ -354,6 +377,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         at: timeInput.describe('Time in seconds or {num,den}.'),
         kind: z.enum(['waveform', 'vectorscope', 'histogram']),
         width: z.number().int().min(160).max(1280).optional(),
+        sequence: z
+          .string()
+          .optional()
+          .describe(
+            'Another timeline (sequence id or exact name) — analyze it WITHOUT opening it. ' +
+              'get_project_summary lists every sequence. Omit for the one the user has open.',
+          ),
       },
     },
     async (args) => callImage('get_scope', args, `${args.kind} scope`),
@@ -386,6 +416,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         start: timeInput,
         end: timeInput,
         width: z.number().int().positive().optional(),
+        sequence: z
+          .string()
+          .optional()
+          .describe(
+            'Another timeline (sequence id or exact name) — preview it WITHOUT opening it. ' +
+              'get_project_summary lists every sequence. Omit for the one the user has open.',
+          ),
       },
     },
     (args) => call('render_preview', args),
@@ -421,6 +458,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         writeSrt: z.boolean().optional(),
         burnCaptions: z.boolean().optional(),
         overwrite: z.boolean().optional(),
+        sequence: z
+          .string()
+          .optional()
+          .describe(
+            'Another timeline (sequence id or exact name) — export it WITHOUT opening it. ' +
+              'get_project_summary lists every sequence. Omit for the one the user has open.',
+          ),
       },
     },
     (args) => call('start_export', args),
@@ -444,6 +488,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
           .positive()
           .optional()
           .describe('Timebase (default: sequence fps). 1000 keeps millisecond cuts exact but is not a frame rate.'),
+        sequence: z
+          .string()
+          .optional()
+          .describe(
+            'Another timeline (sequence id or exact name) — hand off it WITHOUT opening it. ' +
+              'get_project_summary lists every sequence. Omit for the one the user has open.',
+          ),
       },
     },
     async (args) => {

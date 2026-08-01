@@ -7,21 +7,20 @@
  * host resolves them at boot and tells the rest of the process what it found.
  *
  * HOW THE REST OF THE PROCESS FINDS OUT — deliberately two mechanisms, and
- * the second is the load-bearing one:
+ * the first is now the load-bearing one:
  *
- *   1. `SANGAM_FFMPEG` / `SANGAM_FFPROBE` are set to absolute paths.
- *      engine/src/render/ffmpeg.ts already reads SANGAM_FFMPEG at call time.
+ *   1. `SANGAM_FFMPEG` / `SANGAM_FFPROBE` are set to absolute paths. Every
+ *      TypeScript spawn reads them at call time through
+ *      engine/src/render/bin.ts (`ffmpegBin()` / `ffprobeBin()`).
  *   2. The directory holding the resolved binaries is PREPENDED to PATH.
- *      Several call sites still spawn the bare names — engine/src/probe.ts
- *      ('ffprobe'), mcp/src/ffmpeg.ts ('ffmpeg'), the ai-worker's Python
- *      modules — and those files belong to other packages. Prepending the
- *      directory makes all of them resolve to the bundled build without a
- *      single edit outside this file, and it is also what makes the Python
- *      sidecar (which we launch as a child process) agree with us.
+ *      This is what makes the ai-worker's Python modules — a child process
+ *      with its own idea of ffmpeg — agree with us, and it is the fallback
+ *      for anything spawned before resolution finishes.
  *
- * Mechanism 2 alone would be enough; mechanism 1 exists because an explicit
- * path is unambiguous when two ffmpeg builds are installed. They are always
- * set together, from one resolution, so they cannot disagree.
+ * Mechanism 2 used to be the only thing making the TS call sites work, which
+ * meant a PATH entry ahead of ours could quietly hand a caller a different
+ * build from the one this file reported. They are always set together, from
+ * one resolution, so they cannot disagree.
  *
  * LICENCE (Doc 02 §7, non-negotiable): the bundled build is LGPL and
  * dynamically linked. `--enable-gpl` pulls in x264/x265 and relicenses the

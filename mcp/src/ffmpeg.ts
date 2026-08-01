@@ -6,13 +6,14 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { toSeconds, type RationalTime } from '@sangam/formats';
+import { ffmpegBin, ffprobeBin } from '@sangam/engine';
 
 const execFileAsync = promisify(execFile);
 
 export async function runFfmpeg(args: string[]): Promise<void> {
   const full = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args];
   try {
-    await execFileAsync('ffmpeg', full, { maxBuffer: 64 * 1024 * 1024 });
+    await execFileAsync(ffmpegBin(), full, { maxBuffer: 64 * 1024 * 1024 });
   } catch (err) {
     const stderr = (err as { stderr?: string }).stderr ?? '';
     throw new Error(`ffmpeg failed: ${stderr.trim() || (err as Error).message}`);
