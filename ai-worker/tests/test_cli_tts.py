@@ -8,7 +8,7 @@ import wave
 
 import pytest
 
-from sangam_ai.tts import mock_speech, run, write_wav
+from sangam_ai.tts import mock_speech, run, split_chunks, synthesize, write_wav
 from sangam_ai.backends import kokoro_tts
 from sangam_ai.times import to_seconds
 
@@ -116,6 +116,66 @@ class TestCli:
         meta = tmp_path / "vo.json"
         assert run(["--text", "namaste", "--out", str(out), "--backend", "mock", "--out-json", str(meta)]) == 0
         assert json.loads(meta.read_text(encoding="utf-8"))["backend"] == "mock"
+
+
+class TestChunking:
+    def test_splits_on_sentence_ends_including_the_devanagari_danda(self) -> None:
+        assert split_chunks("ek do. teen char! paanch? chhe।") == [
+            "ek do.",
+            "teen char!",
+            "paanch?",
+            "chhe।",
+        ]
+
+    def test_caps_a_wall_of_text_by_word_count(self) -> None:
+        chunks = split_chunks(" ".join(["word"] * 95), max_words=40)
+        assert [len(c.split()) for c in chunks] == [40, 40, 15]
+
+    def test_chunking_leaves_the_mock_bit_identical(self) -> None:
+        # Chunk boundaries are whitespace, and chunks are stitched with the
+        # same gap the mock puts between words — so a chunked run and a
+        # one-shot run must produce exactly the same samples.
+        text = "namaste doston. aaj hum sangam ka demo dekhenge! chalo shuru karte hain."
+        assert synthesize(text, None, "hi_female", 1.0, 24000) == mock_speech(text, 1.0)
+
+    def test_progress_is_reported_once_per_chunk(self) -> None:
+        seen: list[float] = []
+        synthesize("ek do. teen char. paanch chhe.", None, "hi_female", 1.0, 24000, seen.append)
+        assert seen == [pytest.approx(1 / 3), pytest.approx(2 / 3), pytest.approx(1.0)]
+
+    def test_the_cli_streams_progress_lines_on_stderr(self, tmp_path, capsys) -> None:
+        out = tmp_path / "vo.wav"
+        run(["--text", "ek do. teen char.", "--out", str(out), "--backend", "mock"])
+        lines = [json.loads(l) for l in capsys.readouterr().err.splitlines() if l.strip()]
+        assert [l["progress"] for l in lines] == [0.5, 1.0]
+
+
+class TestEstimate:
+    def test_estimates_without_writing_audio(self, tmp_path, capsys) -> None:
+        out = tmp_path / "vo.wav"
+        assert run(["--text", "ek do teen char", "--out", str(out), "--estimate-only"]) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["words"] == 4
+        assert payload["etaSeconds"] > 0
+        assert payload["audioSeconds"] > 0
+        # Nothing was synthesized, so nothing was written.
+        assert not out.exists()
+
+    def test_a_longer_script_estimates_longer(self, tmp_path, capsys) -> None:
+        def eta(text: str) -> float:
+            run(["--text", text, "--out", str(tmp_path / "v.wav"), "--estimate-only"])
+            return json.loads(capsys.readouterr().out)["etaSeconds"]
+
+        assert eta(" ".join(["word"] * 200)) > eta("word word")
+
+    def test_the_estimate_admits_the_mock_before_the_user_commits(self, tmp_path, capsys) -> None:
+        if kokoro_tts.available():  # pragma: no cover - depends on the environment
+            pytest.skip("kokoro is installed here")
+        run(["--text", "namaste", "--out", str(tmp_path / "v.wav"), "--estimate-only"])
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["backend"] == "mock"
+        assert payload["speech"] is False
+        assert "kokoro unavailable" in payload["note"]
 
 
 class TestVoices:

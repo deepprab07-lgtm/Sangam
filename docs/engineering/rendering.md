@@ -56,6 +56,21 @@ Two consequences worth knowing:
   renderer therefore hands it only zoom crops and falls back to ffmpeg for a
   revealing one, until engine-rs milestone 3 teaches it the reveal order.
 
+## Muted tracks contribute nothing
+
+`track.muted` is checked in all five places the renderer walks tracks: the
+frame server's `activeVideoClipsAt`, the Rust compose fast path, the
+contact-sheet/export video passes and the export's audio pass. On an audio
+track that means silence; on a video track it means the layer is not
+composited at all, which is Premiere's "toggle track output" eye rather than a
+second flag.
+
+That behaviour predates the op that can set it (`set_track_props`, see
+`docs/engineering/timeline.md`), so it was unreachable and untested until now.
+Golden case `track-mute` is the net: colour bars over a gradient with the top
+track muted records the gradient, and the counterfactual was rendered and
+looked at rather than assumed.
+
 ## Blend modes: which operand is "top"
 
 A clip's `blend` composites it with everything below using ffmpeg's `blend`

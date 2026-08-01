@@ -108,6 +108,72 @@ beforeAll(async () => {
     ].join('\n'),
   );
 
+  // Stub sangam_ai.tts: no --input at all (a voiceover is written, not
+  // processed), --estimate-only, and a real WAV on --out so the auto-import
+  // runs ffprobe against an actual file.
+  await writeFile(
+    join(aiWorkerSrc, 'sangam_ai', 'tts.py'),
+    [
+      'import argparse, json, math, struct, sys, wave',
+      'p = argparse.ArgumentParser()',
+      "p.add_argument('--text'); p.add_argument('--text-file'); p.add_argument('--out')",
+      "p.add_argument('--voice'); p.add_argument('--speed', type=float); p.add_argument('--backend')",
+      "p.add_argument('--estimate-only', action='store_true')",
+      'a = p.parse_args()',
+      'words = len((a.text or "").split())',
+      'if a.estimate_only:',
+      '    print(json.dumps({"etaSeconds": 0.9, "backend": "mock", "speech": False, "mode": a.voice,',
+      '                      "words": words, "audioSeconds": words * 0.45,',
+      '                      "note": "kokoro unavailable, the mock would run instead"}))',
+      '    sys.exit(0)',
+      'dur = max(0.5, words * 0.45)',
+      'with wave.open(a.out, "wb") as f:',
+      '    f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000)',
+      '    f.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 20.0))) for i in range(int(dur * 24000))))',
+      'print(json.dumps({"backend": "mock", "speech": False, "voice": a.voice,',
+      '                  "words": words, "durationSeconds": dur, "sampleRate": 24000,',
+      '                  "note": "kokoro unavailable, used the mock instead"}))',
+      '',
+    ].join('\n'),
+  );
+
+  // Stub sangam_ai.transcribe + sangam_ai.fillers: fillers reads ONLY the
+  // transcript, so with no caller-supplied words the job must transcribe
+  // first — directly, never as a nested job on its own serial queue.
+  await writeFile(
+    join(aiWorkerSrc, 'sangam_ai', 'transcribe.py'),
+    [
+      'import argparse, json',
+      'p = argparse.ArgumentParser()',
+      "p.add_argument('--input'); p.add_argument('--backend'); p.add_argument('--lang'); p.add_argument('--format')",
+      'a = p.parse_args()',
+      'print(json.dumps({"backend": a.backend, "lang": a.lang, "words": [',
+      '  {"text": "aaj", "start": 0.1, "dur": 0.4, "line": 0},',
+      '  {"text": "matlab", "start": 0.8, "dur": 0.4, "line": 0},',
+      '  {"text": "shuru", "start": 1.6, "dur": 0.4, "line": 0},',
+      ']}))',
+      '',
+    ].join('\n'),
+  );
+  await writeFile(
+    join(aiWorkerSrc, 'sangam_ai', 'fillers.py'),
+    [
+      'import argparse, json',
+      'p = argparse.ArgumentParser()',
+      "p.add_argument('--words'); p.add_argument('--aggressive', action='store_true')",
+      "p.add_argument('--no-stutters', action='store_true'); p.add_argument('--gap', type=float)",
+      "p.add_argument('--extra'); p.add_argument('--keep')",
+      'a = p.parse_args()',
+      'with open(a.words) as f:',
+      '    words = json.load(f)["words"]',
+      'hits = [{"index": i, "text": w["text"], "reason": "filler", "start": w["start"], "dur": w["dur"]}',
+      '        for i, w in enumerate(words) if w["text"] == "matlab"]',
+      'print(json.dumps({"words": len(words), "fillers": hits, "ranges": [],',
+      '                  "removedSeconds": 0.4, "aggressive": a.aggressive}))',
+      '',
+    ].join('\n'),
+  );
+
   // AI_WORKER_SRC (mcp/src/transcribe.ts) is a module-scope constant read
   // from SANGAM_AI_WORKER at import time — set the env var BEFORE handlers.ts
   // (and everything it transitively imports) is ever loaded, via a dynamic
@@ -190,6 +256,87 @@ describe('host AI jobs (stub sangam_ai worker)', () => {
     const status = await pollJob(started.jobId);
     expect(status.state).toBe('error');
     expect(status.error).toContain('synthetic failure for tests');
+  }, 30_000);
+
+  it('run_ai_job(tts) needs no mediaId, auto-imports the WAV, and stays off the timeline', async () => {
+    const est = await call('estimate_ai_job', {
+      kind: 'tts',
+      params: { text: 'namaste doston aaj hum sangam dekhenge' },
+    });
+    expect(est.backend).toBe('mock');
+    // The estimate must admit BEFORE the run that this would not be speech.
+    expect(est.speech).toBe(false);
+    expect(est.words).toBe(6);
+    expect(est.etaSeconds).toBeGreaterThan(0);
+
+    const started = await call('run_ai_job', {
+      kind: 'tts',
+      params: { text: 'namaste doston aaj hum sangam dekhenge', voice: 'hi_female' },
+    });
+    const status = await pollJob(started.jobId);
+    expect(status.state).toBe('done');
+    expect(status.kind).toBe('tts');
+    const result = status.result as {
+      newMediaId: string;
+      newMediaKind: string;
+      speech: boolean;
+      durationSeconds: number;
+      outputPath: string;
+    };
+    expect(result.speech).toBe(false);
+    expect(result.newMediaKind).toBe('audio');
+    expect(result.outputPath).toMatch(/\.wav$/);
+
+    const media = await call('list_media', {});
+    const item = media.media.find((m) => m.id === result.newMediaId);
+    expect(item?.kind).toBe('audio');
+    expect(item?.durationSeconds).toBeGreaterThan(0);
+
+    // Generating a voiceover never places it: that is an explicit add_clip.
+    const before = await call('get_summary', {});
+    expect(before.tracks.flatMap((t) => t.clips)).toHaveLength(0);
+
+    // …and the placement path the UI button uses is the ordinary command API.
+    const track = await call('apply_edits', {
+      ops: [{ op: 'add_track', kind: 'audio' }],
+      description: 'audio track for the voiceover',
+    });
+    const trackId = track.results?.[0]?.created[0];
+    expect(trackId).toBeDefined();
+    const placed = await call('apply_edits', {
+      ops: [{ op: 'add_clip', track: trackId, media: result.newMediaId, start: 1.5, in: 0 }],
+      description: 'place voiceover at the playhead',
+    });
+    expect(placed.ok).toBe(true);
+    const after = await call('get_summary', {});
+    const clips = after.tracks.flatMap((t) => t.clips);
+    expect(clips).toHaveLength(1);
+    expect(clips[0]!.media).toBe(result.newMediaId);
+    expect(clips[0]!.startSeconds).toBeCloseTo(1.5, 3);
+  }, 30_000);
+
+  it('run_ai_job(tts) with an empty script is rejected at the call, not as a failed job', async () => {
+    const res = await dispatch(handlers, 'run_ai_job', { kind: 'tts', params: { text: '  ' } });
+    expect(isCommandError(res)).toBe(true);
+    if (isCommandError(res)) expect(res.error.message).toMatch(/nothing to speak/i);
+  });
+
+  it('run_ai_job(fillers) auto-transcribes and returns hits without touching the timeline', async () => {
+    const seqBefore = (await call('poll_state', {})).seq;
+    const started = await call('run_ai_job', { kind: 'fillers', mediaId, params: { aggressive: false } });
+    const status = await pollJob(started.jobId);
+    expect(status.state).toBe('done');
+    expect(status.kind).toBe('fillers');
+    const result = status.result as {
+      fillers: Array<{ text: string; reason: string }>;
+      autoTranscribed: boolean;
+      aggressive: boolean;
+    };
+    expect(result.autoTranscribed).toBe(true);
+    expect(result.fillers.map((f) => f.text)).toEqual(['matlab']);
+    expect(result.fillers[0]!.reason).toBe('filler');
+    // Detection is read-only — the document is untouched until the user applies.
+    expect((await call('poll_state', {})).seq).toBe(seqBefore);
   }, 30_000);
 
   it('rejects an unknown AI job kind', async () => {

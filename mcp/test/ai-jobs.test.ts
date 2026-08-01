@@ -137,6 +137,60 @@ beforeAll(async () => {
     ].join('\n'),
   );
 
+  // Stub sangam_ai.tts: no --input (a voiceover is synthesized from a script,
+  // not from media), --estimate-only support, and a REAL wav on --out so the
+  // auto-import path runs ffprobe against an actual file.
+  await writeFile(
+    join(aiWorkerSrc, 'sangam_ai', 'tts.py'),
+    [
+      'import argparse, json, sys, wave, struct, math',
+      'p = argparse.ArgumentParser()',
+      "p.add_argument('--text'); p.add_argument('--text-file'); p.add_argument('--out')",
+      "p.add_argument('--voice'); p.add_argument('--speed', type=float); p.add_argument('--backend')",
+      "p.add_argument('--estimate-only', action='store_true')",
+      'a = p.parse_args()',
+      'text = a.text or ""',
+      'words = len(text.split())',
+      'if a.estimate_only:',
+      '    print(json.dumps({"etaSeconds": 1.5, "backend": "mock", "speech": False, "mode": a.voice,',
+      '                      "voice": a.voice, "words": words, "audioSeconds": words * 0.45,',
+      '                      "note": "kokoro unavailable, the mock would run instead"}))',
+      '    sys.exit(0)',
+      'sys.stderr.write(json.dumps({"progress": 0.5}) + "\\n"); sys.stderr.flush()',
+      'dur = max(0.5, words * 0.45)',
+      'with wave.open(a.out, "wb") as f:',
+      '    f.setnchannels(1); f.setsampwidth(2); f.setframerate(24000)',
+      '    f.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 20.0))) for i in range(int(dur * 24000))))',
+      'sys.stderr.write(json.dumps({"progress": 1.0}) + "\\n"); sys.stderr.flush()',
+      'print(json.dumps({"backend": "mock", "speech": False, "voice": a.voice, "speed": a.speed,',
+      '                  "words": words, "durationSeconds": dur, "sampleRate": 24000,',
+      '                  "note": "kokoro unavailable, used the mock instead"}))',
+      '',
+    ].join('\n'),
+  );
+
+  // Stub sangam_ai.fillers: reads ONLY the transcript (no --input), echoes the
+  // options back so argv wiring is checked, and reports one hit per word.
+  await writeFile(
+    join(aiWorkerSrc, 'sangam_ai', 'fillers.py'),
+    [
+      'import argparse, json, sys',
+      'p = argparse.ArgumentParser()',
+      "p.add_argument('--words'); p.add_argument('--aggressive', action='store_true')",
+      "p.add_argument('--no-stutters', action='store_true'); p.add_argument('--gap', type=float)",
+      "p.add_argument('--extra'); p.add_argument('--keep')",
+      'a = p.parse_args()',
+      'with open(a.words) as f:',
+      '    words = json.load(f)["words"]',
+      'hits = [{"index": i, "text": w["text"], "reason": "filler", "start": w["start"], "dur": w["dur"]}',
+      '        for i, w in enumerate(words) if w["text"] in ("kya", "matlab")]',
+      'print(json.dumps({"words": len(words), "fillers": hits, "ranges": [],',
+      '                  "removedSeconds": 0.4, "aggressive": a.aggressive, "gap": a.gap,',
+      '                  "extra": a.extra, "keep": a.keep}))',
+      '',
+    ].join('\n'),
+  );
+
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v !== undefined) env[k] = v;
@@ -208,6 +262,93 @@ describe('AI job tools (standalone server)', () => {
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]!.title).toBe('wow kya baat');
   }, 15_000);
+
+  it('tts_voiceover estimates without synthesizing, and says the mock is not speech', async () => {
+    const res = await call('tts_voiceover', { text: 'namaste doston aaj', estimateOnly: true });
+    expect(res.isError).toBeFalsy();
+    const est = json<{ backend: string; speech: boolean; words: number; etaSeconds: number; warning?: string }>(res);
+    expect(est.backend).toBe('mock');
+    expect(est.speech).toBe(false);
+    expect(est.words).toBe(3);
+    expect(est.etaSeconds).toBeGreaterThan(0);
+    // A caller that reads only the text must still learn this is not speech.
+    expect(est.warning).toMatch(/tone bursts/i);
+  }, 30_000);
+
+  it('tts_voiceover runs with NO mediaId and auto-imports the WAV as new media', async () => {
+    const started = await call('tts_voiceover', { text: 'namaste doston aaj hum', voice: 'hi_male' });
+    expect(started.isError).toBeFalsy();
+    const { jobId, kind } = json<{ jobId: string; kind: string }>(started);
+    expect(kind).toBe('tts');
+
+    const settled = await pollJob(jobId);
+    expect(settled.state).toBe('done');
+    const result = settled.result as {
+      backend: string;
+      speech: boolean;
+      voice: string;
+      newMediaId: string;
+      newMediaKind: string;
+      outputPath: string;
+      durationSeconds: number;
+    };
+    expect(result.backend).toBe('mock');
+    expect(result.speech).toBe(false);
+    expect(result.voice).toBe('hi_male');
+    expect(result.outputPath).toMatch(/\.wav$/);
+    expect(result.newMediaId).toMatch(/^m_/);
+    expect(result.newMediaKind).toBe('audio');
+
+    // The voiceover is in the bin — and NOT on the timeline (placing it is an
+    // explicit apply_edits add_clip, never a side effect of generating it).
+    const media = json<Array<{ id: string; kind: string }>>(await call('list_media'));
+    expect(media.some((m) => m.id === result.newMediaId && m.kind === 'audio')).toBe(true);
+    const summary = json<{ tracks: Array<{ clips: unknown[] }> }>(await call('get_project_summary'));
+    expect(summary.tracks.every((t) => t.clips.length === 0)).toBe(true);
+  }, 30_000);
+
+  it('tts_voiceover with an empty script fails fast instead of queueing a job', async () => {
+    const res = await call('tts_voiceover', { text: '   ' });
+    expect(res.isError).toBe(true);
+    expect(firstText(res)).toMatch(/nothing to speak/i);
+  });
+
+  it('find_filler_words auto-transcribes, passes its options, and cuts nothing', async () => {
+    const started = await call('find_filler_words', {
+      mediaId,
+      aggressive: true,
+      gap: 0.25,
+      extra: ['bhai'],
+      keep: ['chalo'],
+    });
+    expect(started.isError).toBeFalsy();
+    const { jobId, kind } = json<{ jobId: string; kind: string }>(started);
+    expect(kind).toBe('fillers');
+
+    const settled = await pollJob(jobId);
+    expect(settled.state).toBe('done');
+    const result = settled.result as {
+      words: number;
+      fillers: Array<{ text: string; reason: string }>;
+      aggressive: boolean;
+      gap: number;
+      extra: string;
+      keep: string;
+      autoTranscribed: boolean;
+    };
+    // Same direct-runTranscribe path as find_viral_clips: no nested job, no deadlock.
+    expect(result.autoTranscribed).toBe(true);
+    expect(result.words).toBe(4);
+    expect(result.fillers.map((f) => f.text)).toEqual(['kya']);
+    expect(result.aggressive).toBe(true);
+    expect(result.gap).toBe(0.25);
+    expect(result.extra).toBe('bhai');
+    expect(result.keep).toBe('chalo');
+
+    // Detection NEVER edits: the timeline is untouched until the caller applies.
+    const summary = json<{ tracks: Array<{ clips: unknown[] }> }>(await call('get_project_summary'));
+    expect(summary.tracks.every((t) => t.clips.length === 0)).toBe(true);
+  }, 30_000);
 });
 
 describe('parseJsonFromStdout', () => {

@@ -101,6 +101,42 @@ describe('live-connect MCP proxy', () => {
     });
   });
 
+  it('proxies tts_voiceover as a sourceless run_ai_job (no mediaId at all)', async () => {
+    const res = (await client.callTool({
+      name: 'tts_voiceover',
+      arguments: { text: 'namaste doston', voice: 'hi_male', speed: 1.1 },
+    })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    const sent = received.at(-1) as { cmd: string; args: Record<string, unknown> };
+    expect(sent.cmd).toBe('run_ai_job');
+    expect(sent.args).toEqual({
+      kind: 'tts',
+      params: { text: 'namaste doston', voice: 'hi_male', speed: 1.1 },
+    });
+    expect(sent.args['mediaId']).toBeUndefined();
+  });
+
+  it('proxies find_filler_words with its detection options', async () => {
+    const res = (await client.callTool({
+      name: 'find_filler_words',
+      arguments: { mediaId: 'm_1', aggressive: true, keep: ['chalo'] },
+    })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    expect(received.at(-1)).toMatchObject({
+      cmd: 'run_ai_job',
+      args: { kind: 'fillers', mediaId: 'm_1', params: { aggressive: true, keep: ['chalo'] } },
+    });
+  });
+
+  it('estimate_ai_job accepts the tts kind without a mediaId', async () => {
+    const res = (await client.callTool({
+      name: 'estimate_ai_job',
+      arguments: { kind: 'tts', params: { text: 'ek do teen' } },
+    })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    expect(received.at(-1)).toMatchObject({ cmd: 'estimate_ai_job', args: { kind: 'tts' } });
+  });
+
   it('reports the app as unreachable with actionable guidance', async () => {
     const lonely = new Client({ name: 'lonely', version: '0' });
     await lonely.connect(

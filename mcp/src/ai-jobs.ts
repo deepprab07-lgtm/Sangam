@@ -8,10 +8,15 @@
  *
  * Each ai-worker module is `python -m sangam_ai.<module> --input PATH [...]`:
  * JSON result on stdout, one-line {"error":{"code","message"}} on stderr +
- * exit 1 on failure. Media-producing kinds (enhance, voice, reframe) write
- * their output to an explicit --out path and get auto-imported as new
- * project media on success; data kinds (beats, clips, silence) return JSON
- * that becomes the job result directly.
+ * exit 1 on failure. Media-producing kinds (enhance, voice, reframe,
+ * background, tts) write their output to an explicit --out path and get
+ * auto-imported as new project media on success; data kinds (beats, clips,
+ * silence, fillers) return JSON that becomes the job result directly.
+ *
+ * Two kinds break the --input mould and are handled explicitly:
+ *   tts      synthesizes from a script — SOURCELESS_KINDS, no mediaId at all
+ *   fillers  reads a TRANSCRIPT — TRANSCRIPT_KINDS, like clips: pass words or
+ *            the job transcribes first (directly, never as a nested job)
  */
 
 import { execFile, spawn } from 'node:child_process';
@@ -26,15 +31,50 @@ import { AI_WORKER_SRC, PYTHON, runTranscribe } from './transcribe.js';
 
 const execFileAsync = promisify(execFile);
 
-export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'background' | 'beats' | 'clips' | 'silence';
+export type AiJobKind =
+  | 'enhance'
+  | 'voice'
+  | 'reframe'
+  | 'background'
+  | 'beats'
+  | 'clips'
+  | 'silence'
+  | 'tts'
+  | 'fillers';
 
-export const AI_JOB_KINDS: readonly AiJobKind[] = ['enhance', 'voice', 'reframe', 'background', 'beats', 'clips', 'silence'];
+export const AI_JOB_KINDS: readonly AiJobKind[] = [
+  'enhance',
+  'voice',
+  'reframe',
+  'background',
+  'beats',
+  'clips',
+  'silence',
+  'tts',
+  'fillers',
+];
 
 /** Kinds supporting --estimate-only per docs/engineering/ai-jobs.md. */
-export const ESTIMATABLE_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance', 'background']);
+export const ESTIMATABLE_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance', 'background', 'tts']);
 
 /** Kinds whose success produces new media that should be auto-imported. */
-export const MEDIA_PRODUCING_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['enhance', 'voice', 'reframe', 'background']);
+export const MEDIA_PRODUCING_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>([
+  'enhance',
+  'voice',
+  'reframe',
+  'background',
+  'tts',
+]);
+
+/**
+ * Kinds that synthesize from parameters alone — there is no input media item
+ * to look up or resolve a path for. A voiceover is written from a script, so
+ * run_ai_job/estimate_ai_job accept it with mediaId omitted.
+ */
+export const SOURCELESS_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['tts']);
+
+/** Kinds that read a TRANSCRIPT: pass words, or the job transcribes first. */
+export const TRANSCRIPT_KINDS: ReadonlySet<AiJobKind> = new Set<AiJobKind>(['clips', 'fillers']);
 
 const MODULE_BY_KIND: Record<AiJobKind, string> = {
   enhance: 'sangam_ai.enhance',
@@ -44,6 +84,8 @@ const MODULE_BY_KIND: Record<AiJobKind, string> = {
   beats: 'sangam_ai.beats',
   clips: 'sangam_ai.clips',
   silence: 'sangam_ai.silence',
+  tts: 'sangam_ai.tts',
+  fillers: 'sangam_ai.fillers',
 };
 
 export class AiJobError extends Error {
@@ -78,6 +120,26 @@ export interface AiJobParams {
   threshold?: number;
   minDuration?: number;
   words?: AiWordInput[];
+  /** tts: the script to speak (or textFile). */
+  text?: string;
+  /** tts: read the script from this UTF-8 file instead of `text`. */
+  textFile?: string;
+  /** tts: hi_female | hi_male | en_female | en_male. */
+  voice?: string;
+  /** tts: speaking rate multiplier, 0.5–2.0. */
+  speed?: number;
+  /** tts: auto | kokoro | mock. */
+  backend?: string;
+  /** fillers: also cut ambiguous markers (to, so, na, right…) without a pause. */
+  aggressive?: boolean;
+  /** fillers: pause (seconds) that marks an ambiguous word as a filler. */
+  gap?: number;
+  /** fillers: extra filler words for this creator's verbal tics. */
+  extra?: string[];
+  /** fillers: words never to cut (a catchphrase). */
+  keep?: string[];
+  /** fillers: leave repeated words alone. */
+  includeStutters?: boolean;
   [key: string]: unknown;
 }
 
@@ -193,6 +255,38 @@ export function buildAiJobArgv(kind: AiJobKind, opts: BuildArgvOptions): string[
       if (params['minDuration'] !== undefined) {
         argv.push('--min-duration', String(num(params['minDuration'], 0.45)));
       }
+      return argv;
+    }
+    case 'tts': {
+      // No --input: a voiceover is synthesized from a script, not from media.
+      // --out is required by the module's argparse even for --estimate-only
+      // (same wart as enhance) — the estimate path passes a placeholder.
+      if (outputPath === undefined) throw new AiJobError('bad_args', 'tts requires an output path');
+      const text = typeof params['text'] === 'string' ? params['text'] : '';
+      const textFile = typeof params['textFile'] === 'string' ? params['textFile'] : '';
+      if (text.trim() === '' && textFile === '') {
+        throw new AiJobError('bad_args', 'tts requires text (or textFile) — there is nothing to speak');
+      }
+      const argv = textFile !== '' ? ['--text-file', textFile] : ['--text', text];
+      argv.push('--out', outputPath, '--voice', str(params['voice'], 'hi_female'));
+      argv.push('--speed', String(num(params['speed'], 1)));
+      argv.push('--backend', str(params['backend'], 'auto'));
+      if (estimateOnly) argv.push('--estimate-only');
+      return argv;
+    }
+    case 'fillers': {
+      // Reads a transcript, never audio — no --input at all.
+      if (wordsPath === undefined) throw new AiJobError('bad_args', 'fillers requires a transcript');
+      const argv = ['--words', wordsPath];
+      if (params['aggressive'] === true) argv.push('--aggressive');
+      if (params['includeStutters'] === false) argv.push('--no-stutters');
+      if (params['gap'] !== undefined) argv.push('--gap', String(num(params['gap'], 0.18)));
+      const list = (v: unknown): string =>
+        Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').join(',') : '';
+      const extra = list(params['extra']);
+      const keep = list(params['keep']);
+      if (extra !== '') argv.push('--extra', extra);
+      if (keep !== '') argv.push('--keep', keep);
       return argv;
     }
   }
@@ -374,13 +468,21 @@ export interface EstimateAiJobResult {
   model?: string;
   /** background: resolved matte stride. */
   stride?: number;
+  /** tts: false when the mock (tone bursts) would run — never call that speech. */
+  speech?: boolean;
+  /** tts: length of the voiceover this script would produce. */
+  audioSeconds?: number;
+  /** tts: word count of the script. */
+  words?: number;
+  /** tts: why a backend was (or was not) chosen. */
+  note?: string;
 }
 
-/** estimate_ai_job: only "enhance" supports --estimate-only. */
+/** estimate_ai_job: "enhance", "background" and "tts" support --estimate-only. */
 export async function estimateAiJob(
   session: ProjectSession,
   kind: AiJobKind,
-  mediaId: string,
+  mediaId: string | undefined,
   params: AiJobParams,
 ): Promise<EstimateAiJobResult> {
   if (!ESTIMATABLE_KINDS.has(kind)) {
@@ -389,14 +491,17 @@ export async function estimateAiJob(
       `only ${[...ESTIMATABLE_KINDS].map((k) => `"${k}"`).join('/')} support estimate_ai_job (got "${kind}")`,
     );
   }
-  const item = session.store.doc.media[mediaId];
-  if (!item) throw new AiJobError('unknown_media', `unknown media ${mediaId} — call list_media`);
-  const mediaPath = session.resolveMediaPath(item);
+  const mediaPath = SOURCELESS_KINDS.has(kind) ? undefined : resolveJobMediaPath(session, kind, mediaId);
   // sangam_ai.enhance's argparse requires --out even for --estimate-only
   // (the estimate-only branch returns before ever reading it) — pass a
   // placeholder path that is never written to.
   const placeholderOut = join(tmpdir(), 'sangam-ai-estimate.out');
-  const argv = buildAiJobArgv(kind, { mediaPath, outputPath: placeholderOut, params, estimateOnly: true });
+  const argv = buildAiJobArgv(kind, {
+    ...(mediaPath !== undefined ? { mediaPath } : {}),
+    outputPath: placeholderOut,
+    params,
+    estimateOnly: true,
+  });
   const raw = await runAiJobProcess(kind, argv);
   return {
     etaSeconds: typeof raw['etaSeconds'] === 'number' ? raw['etaSeconds'] : 0,
@@ -406,7 +511,35 @@ export async function estimateAiJob(
     ...(typeof raw['backendDetail'] === 'string' ? { backendDetail: raw['backendDetail'] } : {}),
     ...(typeof raw['model'] === 'string' ? { model: raw['model'] } : {}),
     ...(typeof raw['stride'] === 'number' ? { stride: raw['stride'] } : {}),
+    ...(typeof raw['speech'] === 'boolean' ? { speech: raw['speech'] } : {}),
+    ...(typeof raw['audioSeconds'] === 'number' ? { audioSeconds: raw['audioSeconds'] } : {}),
+    ...(typeof raw['words'] === 'number' ? { words: raw['words'] } : {}),
+    ...(typeof raw['note'] === 'string' ? { note: raw['note'] } : {}),
   };
+}
+
+/**
+ * Params that can only fail once the argv is built are checked BEFORE the job
+ * is queued, so the caller gets the error at the call, not as a job that goes
+ * to `error` some seconds later (preflight validation, Doc 02 §6).
+ */
+function preflightAiJob(kind: AiJobKind, params: AiJobParams): void {
+  if (kind !== 'tts') return;
+  const text = typeof params['text'] === 'string' ? params['text'] : '';
+  const textFile = typeof params['textFile'] === 'string' ? params['textFile'] : '';
+  if (text.trim() === '' && textFile === '') {
+    throw new AiJobError('bad_args', 'tts requires text (or textFile) — there is nothing to speak');
+  }
+}
+
+/** Every kind except the sourceless ones needs a real media item to work on. */
+function resolveJobMediaPath(session: ProjectSession, kind: AiJobKind, mediaId: string | undefined): string {
+  if (mediaId === undefined || mediaId === '') {
+    throw new AiJobError('bad_args', `"${kind}" needs a mediaId — call list_media`);
+  }
+  const item = session.store.doc.media[mediaId];
+  if (!item) throw new AiJobError('unknown_media', `unknown media ${mediaId} — call list_media`);
+  return session.resolveMediaPath(item);
 }
 
 /**
@@ -420,13 +553,13 @@ export async function estimateAiJob(
 export function runAiJob(
   session: ProjectSession,
   kind: AiJobKind,
-  mediaId: string,
+  mediaId: string | undefined,
   params: AiJobParams,
   onMutated?: () => void,
 ): Job {
-  const item = session.store.doc.media[mediaId];
-  if (!item) throw new AiJobError('unknown_media', `unknown media ${mediaId} — call list_media`);
-  const mediaPath = session.resolveMediaPath(item);
+  // Sourceless kinds (tts) synthesize from params — nothing to resolve.
+  const mediaPath = SOURCELESS_KINDS.has(kind) ? '' : resolveJobMediaPath(session, kind, mediaId);
+  preflightAiJob(kind, params);
 
   // job.id is minted synchronously inside enqueue() before the work callback
   // ever runs (it's scheduled on the job queue's promise chain), so this
@@ -452,10 +585,20 @@ async function runAiJobBody(
   if (MEDIA_PRODUCING_KINDS.has(kind)) {
     const cacheAiDir = join(session.cacheDir, 'ai');
     await mkdir(cacheAiDir, { recursive: true });
-    // background mode 'remove' emits transparent VP9 — .webm regardless of source.
-    const ext = kind === 'background' && params['mode'] === 'remove' ? 'webm' : outputExtFor(mediaPath);
+    // background mode 'remove' emits transparent VP9 — .webm regardless of
+    // source; tts writes a mono 24 kHz WAV and has no source at all.
+    const ext =
+      kind === 'tts'
+        ? 'wav'
+        : kind === 'background' && params['mode'] === 'remove'
+          ? 'webm'
+          : outputExtFor(mediaPath);
     const outputPath = join(cacheAiDir, `${jobId}-${kind}.${ext}`);
-    const argv = buildAiJobArgv(kind, { mediaPath, outputPath, params });
+    const argv = buildAiJobArgv(kind, {
+      ...(SOURCELESS_KINDS.has(kind) ? {} : { mediaPath }),
+      outputPath,
+      params,
+    });
     // The module's streamed progress owns 5%..85%; import + finish take the rest.
     const raw = await runAiJobProcess(kind, argv, (p) => setProgress(0.05 + p * 0.8));
     setProgress(0.85);
@@ -465,24 +608,28 @@ async function runAiJobBody(
     return { ...raw, outputPath, newMediaId, newMediaKind: item.kind };
   }
 
-  if (kind === 'clips') {
+  if (TRANSCRIPT_KINDS.has(kind)) {
     let words = params.words;
+    let transcribed = false;
     if (!Array.isArray(words) || words.length === 0) {
       // NOTE: call runTranscribe() directly, NOT session.transcribe() — the
-      // latter enqueues onto the SAME serial session.jobs queue this 'clips'
-      // job is already running on, which deadlocks (a job can never enqueue
-      // a nested job on its own queue and await it: the queue only starts
-      // the next entry once the current one's work() promise resolves, and
-      // that promise is the one blocked awaiting the nested job).
+      // latter enqueues onto the SAME serial session.jobs queue this job is
+      // already running on, which deadlocks (a job can never enqueue a
+      // nested job on its own queue and await it: the queue only starts the
+      // next entry once the current one's work() promise resolves, and that
+      // promise is the one blocked awaiting the nested job). Both transcript
+      // kinds — clips AND fillers — go through this same direct call.
       try {
         const outcome = await runTranscribe(mediaPath, 'auto', 'hinglish');
         if (!outcome.ok) throw new AiJobError(outcome.code, outcome.message);
         words = outcome.words.map((w) => ({ text: w.text, start: w.start, dur: w.dur, line: w.line }));
+        transcribed = true;
       } catch (err) {
         if (err instanceof AiJobError) throw err;
         throw new AiJobError(
           'transcribe.failed',
-          `find_viral_clips needs a transcript and auto-transcribe failed: ` +
+          `${kind === 'clips' ? 'find_viral_clips' : 'find_filler_words'} needs a transcript and ` +
+            `auto-transcribe failed: ` +
             (err instanceof Error ? err.message : String(err)),
         );
       }
@@ -490,8 +637,16 @@ async function runAiJobBody(
     setProgress(0.4);
     const { path: wordsPath, cleanup } = await writeWordsTempFile(words);
     try {
-      const argv = buildAiJobArgv(kind, { mediaPath, wordsPath, params });
-      return await runAiJobProcess(kind, argv);
+      const argv = buildAiJobArgv(kind, {
+        // sangam_ai.fillers reads only the transcript — it takes no --input.
+        ...(kind === 'fillers' ? {} : { mediaPath }),
+        wordsPath,
+        params,
+      });
+      const raw = await runAiJobProcess(kind, argv, (p) => setProgress(0.4 + p * 0.55));
+      // Say where the transcript came from: a caller that passed none has no
+      // other way to know its own words were used, or ours.
+      return { ...raw, autoTranscribed: transcribed };
     } finally {
       await cleanup();
     }
@@ -499,5 +654,5 @@ async function runAiJobBody(
 
   // beats, silence: data jobs straight off the media file.
   const argv = buildAiJobArgv(kind, { mediaPath, params });
-  return runAiJobProcess(kind, argv);
+  return runAiJobProcess(kind, argv, (p) => setProgress(0.05 + p * 0.9));
 }

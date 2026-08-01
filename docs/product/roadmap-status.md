@@ -80,7 +80,6 @@ correct, just slow.
 
 ## Known-wrong things, filed rather than hidden
 
-- Track lock and mute are visual only; there is no engine op behind them.
 - Nesting (multiple sequences) needs a format v2 and is not started.
 - Blending happens in YUV, not RGB. The operand order is now right, but the
   colour space still differs from `engine-rs/src/compose.rs`, which blends
@@ -96,3 +95,18 @@ correct, just slow.
 Fixed on 1 August 2026 (see `docs/engineering/rendering.md`): crop no longer
 zooms, blend operands are no longer inverted, and a non-rational time is a
 coded error instead of a black frame from an ffmpeg that never exits.
+
+Also fixed on 1 August 2026 (see `docs/engineering/timeline.md`): Doc 01
+§4.12's four remaining gaps. Sequence markers with colours, comments and span
+durations are in the document, on a strip above the ruler and in the snapping
+candidates; `planBeatMarkers` turns a `detect_beats` result into one
+transactional `add_markers` op that is safe to re-run; sequence in/out marks
+live in the document and `insert_edit` / `overwrite_edit` do real three-point
+editing off them; and **track lock and mute are real ops** —
+`set_track_props`, with lock gating every mutating op and mute proven by a
+golden frame.
+
+Still open in §4.12: track targeting (V1…Vn targets, so an insert can ripple
+more than the one track), solo, clip markers (they must be clip-relative —
+sequence markers shipped first for that reason), linked A/V with override,
+multi-select, track-height presets, and nesting.

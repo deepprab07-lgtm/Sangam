@@ -193,3 +193,96 @@ describe('set_clip_props crop', () => {
     expect((revealing as { crop: Record<string, unknown> }).crop).not.toHaveProperty('feather');
   });
 });
+
+describe('markers, marks and three-point editing', () => {
+  it('converts marker times to exact rationals and keeps the optional fields optional', () => {
+    const full = parse({
+      op: 'add_marker',
+      time: 2.5,
+      name: 'Hook',
+      color: 'orange',
+      dur: 1,
+      comment: 'punch in',
+    });
+    expect(full).toEqual({
+      op: 'add_marker',
+      time: { num: 5, den: 2 },
+      name: 'Hook',
+      color: 'orange',
+      dur: { num: 1, den: 1 },
+      comment: 'punch in',
+    });
+
+    const bare = parse({ op: 'add_marker', time: { num: 1, den: 3 } });
+    expect(bare).toEqual({ op: 'add_marker', time: { num: 1, den: 3 } });
+    expect(bare).not.toHaveProperty('dur');
+  });
+
+  it('rejects red — the playhead colour is not a marker colour', () => {
+    expect(() => parse({ op: 'add_marker', time: 1, color: 'red' })).toThrow();
+  });
+
+  it('carries a whole beat grid through as one add_markers op', () => {
+    const op = parse({
+      op: 'add_markers',
+      markers: Array.from({ length: 200 }, (_, i) => ({ time: i * 0.5 })),
+      color: 'blue',
+      namePrefix: 'Beat',
+    }) as { op: string; markers: unknown[]; color: string; namePrefix: string };
+    expect(op.op).toBe('add_markers');
+    expect(op.markers).toHaveLength(200);
+    expect(op.markers[3]).toEqual({ time: { num: 3, den: 2 } });
+    expect(op.color).toBe('blue');
+    expect(op.namePrefix).toBe('Beat');
+  });
+
+  it('set_marker and set_marks distinguish "absent" from "null"', () => {
+    expect(parse({ op: 'set_marker', marker: 'mk_1', dur: null, comment: null })).toEqual({
+      op: 'set_marker',
+      marker: 'mk_1',
+      dur: null,
+      comment: null,
+    });
+    expect(parse({ op: 'set_marker', marker: 'mk_1', name: 'X' })).toEqual({
+      op: 'set_marker',
+      marker: 'mk_1',
+      name: 'X',
+    });
+    expect(parse({ op: 'set_marks', in: 2, out: null })).toEqual({
+      op: 'set_marks',
+      in: { num: 2, den: 1 },
+      out: null,
+    });
+    expect(parse({ op: 'set_marks', out: 4 })).toEqual({ op: 'set_marks', out: { num: 4, den: 1 } });
+  });
+
+  it('round-trips insert_edit, overwrite_edit and set_track_props', () => {
+    expect(parse({ op: 'insert_edit', track: 't_1', media: 'm_1', in: 3 })).toEqual({
+      op: 'insert_edit',
+      track: 't_1',
+      media: 'm_1',
+      in: { num: 3, den: 1 },
+    });
+    expect(parse({ op: 'overwrite_edit', track: 't_1', media: 'm_1', dur: 2.25 })).toEqual({
+      op: 'overwrite_edit',
+      track: 't_1',
+      media: 'm_1',
+      dur: { num: 9, den: 4 },
+    });
+    expect(parse({ op: 'set_track_props', track: 't_1', locked: true })).toEqual({
+      op: 'set_track_props',
+      track: 't_1',
+      locked: true,
+    });
+    expect(parse({ op: 'set_track_props', track: 't_1', muted: false })).toEqual({
+      op: 'set_track_props',
+      track: 't_1',
+      muted: false,
+    });
+  });
+
+  it('rejects a marker op that names no marker', () => {
+    expect(() => parse({ op: 'remove_marker' })).toThrow();
+    expect(() => parse({ op: 'add_markers', markers: [] })).toThrow();
+  });
+});

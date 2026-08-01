@@ -19,6 +19,12 @@ Output is a mono 24 kHz WAV written with the standard library, so this module
 needs neither numpy nor ffmpeg to produce audio. Timing is reported so the
 caller can place the voiceover on the timeline without probing the file.
 
+Long scripts are synthesized chunk by chunk (sentence ends, word-capped) so
+the job queue gets `{"progress": 0..1}` lines on stderr instead of a bar
+stuck at 5%; `--estimate-only` answers "which backend would run, and how
+long would it take" without loading a model — the honest-estimate rule from
+Doc 01 §4.2, and the honest-backend rule applied before the run, not after.
+
 Same CLI contract as the rest of the worker: JSON on stdout (or --out-json)
 and exit 0, or a one-line JSON error object on stderr and exit 1.
 """
@@ -29,11 +35,12 @@ import argparse
 import json
 import math
 import os
+import re
 import struct
 import sys
 import time
 import wave
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .backends import BackendUnavailable
 from .backends import kokoro_tts
@@ -47,6 +54,25 @@ MOCK_SAMPLE_RATE = 24000
 # bugs downstream show up only when the durations are realistic.
 MOCK_SECONDS_PER_WORD = 0.42
 MOCK_GAP_SECONDS = 0.12
+
+# Estimate-only maths. Unhurried speech runs ~135 words per minute, so a word
+# is a bit under half a second including the gap after it; Kokoro on CPU is
+# roughly real time (that is why it was picked for the 4060-class baseline),
+# so the ETA is the audio length itself with a little model-load overhead.
+ESTIMATED_SECONDS_PER_WORD = 0.45
+KOKORO_LOAD_SECONDS = 6.0
+KOKORO_REALTIME_FACTOR = 1.0
+
+# Long scripts are synthesized a chunk at a time so the job queue can show a
+# moving bar (runAiJobProcess in mcp/src/ai-jobs.ts parses these stderr lines)
+# instead of sitting at 5% for four minutes. Chunks are cut on sentence ends,
+# with a word cap so an unpunctuated wall of text still reports progress.
+CHUNK_MAX_WORDS = 40
+# Silence stitched between chunks. For the mock this is exactly the gap it
+# already puts between words, so chunking leaves its output bit-identical.
+KOKORO_CHUNK_GAP_SECONDS = 0.10
+
+_SENTENCE_END = re.compile(r"(?<=[.!?।…])\s+")
 
 
 def _fail(code: str, message: str) -> int:
@@ -76,6 +102,58 @@ def mock_speech(text: str, speed: float, sample_rate: int = MOCK_SAMPLE_RATE) ->
     return samples
 
 
+def split_chunks(text: str, max_words: int = CHUNK_MAX_WORDS) -> list[str]:
+    """Cut a script into synthesis chunks on sentence ends, capped by words.
+
+    Chunking exists for two reasons: a long utterance gives the caller no
+    progress at all, and a model with a token limit would truncate it. The
+    split is on whitespace only, so the word sequence — and therefore the
+    mock's timing — is exactly what it would have been in one pass.
+    """
+    chunks: list[str] = []
+    for sentence in _SENTENCE_END.split(text.strip()):
+        words = sentence.split()
+        if not words:
+            continue
+        for i in range(0, len(words), max_words):
+            chunks.append(" ".join(words[i : i + max_words]))
+    return chunks
+
+
+def synthesize(
+    text: str,
+    speak: "Callable[[str, str, float], list[float]] | None",
+    voice: str,
+    speed: float,
+    sample_rate: int,
+    on_progress: "Callable[[float], None] | None" = None,
+) -> list[float]:
+    """Run the chosen backend over the script chunk by chunk.
+
+    `speak=None` means the mock. Chunks are stitched with a silence equal to
+    the gap the mock already leaves between words, so the mock's output is
+    identical whether or not it was chunked (test-enforced).
+    """
+    chunks = split_chunks(text)
+    gap_seconds = (
+        MOCK_GAP_SECONDS / max(0.1, speed) if speak is None else KOKORO_CHUNK_GAP_SECONDS
+    )
+    gap = [0.0] * int(gap_seconds * sample_rate)
+    samples: list[float] = []
+    for i, chunk in enumerate(chunks):
+        if i != 0:
+            samples.extend(gap)
+        samples.extend(speak(chunk, voice, speed) if speak is not None else mock_speech(chunk, speed, sample_rate))
+        if on_progress is not None:
+            on_progress((i + 1) / len(chunks))
+    return samples
+
+
+def report_progress(fraction: float) -> None:
+    """One {"progress": 0..1} JSON line on stderr — the job-queue contract."""
+    print(json.dumps({"progress": round(min(1.0, max(0.0, fraction)), 4)}), file=sys.stderr, flush=True)
+
+
 def write_wav(path: str, samples: Sequence[float], sample_rate: int) -> None:
     """Mono 16-bit PCM, standard library only."""
     frames = bytearray()
@@ -101,8 +179,70 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--voice", default=kokoro_tts.DEFAULT_VOICE, help="hi_female | hi_male | en_female | en_male")
     parser.add_argument("--speed", type=float, default=1.0, help="speaking rate multiplier (0.5–2.0)")
     parser.add_argument("--backend", default="auto", choices=BACKENDS)
+    parser.add_argument(
+        "--estimate-only",
+        action="store_true",
+        help="report {etaSeconds, backend, speech, audioSeconds} without synthesizing anything",
+    )
     parser.add_argument("--out-json", default=None, help="write the JSON result here instead of stdout")
     return parser
+
+
+def _emit(payload: dict[str, object], out_json: "str | None") -> int:
+    rendered = json.dumps(payload, ensure_ascii=False, indent=2)
+    if out_json is not None:
+        try:
+            with open(out_json, "w", encoding="utf-8") as f:
+                f.write(rendered + "\n")
+        except OSError as err:
+            return _fail("output.unwritable", f"could not write {out_json}: {err}")
+    else:
+        print(rendered)
+    return 0
+
+
+def _estimate(args: argparse.Namespace, requested: str, text: str, word_count: int) -> int:
+    """--estimate-only: which backend WOULD run, and how long it would take.
+
+    Nothing is synthesized and no model is loaded — only an import check, the
+    same cheap probe the background module uses. The honesty rule applies to
+    estimates too: if the answer is the mock, the estimate says so before the
+    user commits, not after.
+    """
+    audio_seconds = round(word_count * ESTIMATED_SECONDS_PER_WORD / max(0.1, args.speed), 3)
+    backend = "mock"
+    note = ""
+    if requested in ("auto", "kokoro"):
+        ok, detail = kokoro_tts.availability_detail()
+        if ok:
+            backend = "kokoro"
+            note = detail
+        elif requested == "kokoro":
+            return _fail("tts.backend_unavailable", f"{detail}. {kokoro_tts.INSTALL_HINT}")
+        else:
+            note = f"kokoro unavailable, the mock would run instead: {detail}"
+
+    eta = (
+        round(KOKORO_LOAD_SECONDS + audio_seconds * KOKORO_REALTIME_FACTOR, 2)
+        if backend == "kokoro"
+        # The mock is arithmetic on a list of floats: fast, but not free on a
+        # long script (it writes every sample), so scale rather than say 0.
+        else round(0.2 + audio_seconds * 0.05, 2)
+    )
+    payload: dict[str, object] = {
+        "mode": args.voice,
+        "voice": args.voice,
+        "backend": backend,
+        "speech": backend != "mock",
+        "words": word_count,
+        "audioSeconds": audio_seconds,
+        "etaSeconds": eta,
+        "chunks": len(split_chunks(text)),
+    }
+    if note != "":
+        payload["note"] = note
+        payload["backendDetail"] = note
+    return _emit(payload, args.out_json)
 
 
 def run(argv: Sequence[str] | None = None) -> int:
@@ -129,6 +269,10 @@ def run(argv: Sequence[str] | None = None) -> int:
 
     requested = os.environ.get("SANGAM_TTS_BACKEND", args.backend)
     started = time.monotonic()
+    word_count = len(text.split())
+
+    if args.estimate_only:
+        return _estimate(args, requested, text, word_count)
 
     backend = "mock"
     sample_rate = MOCK_SAMPLE_RATE
@@ -136,17 +280,18 @@ def run(argv: Sequence[str] | None = None) -> int:
     if requested in ("auto", "kokoro"):
         try:
             speak = kokoro_tts.create_speak_fn(args.voice)
-            samples = speak(text, args.voice, args.speed)
-            backend = "kokoro"
             sample_rate = kokoro_tts.SAMPLE_RATE
+            samples = synthesize(text, speak, args.voice, args.speed, sample_rate, report_progress)
+            backend = "kokoro"
         except BackendUnavailable as err:
             if requested == "kokoro":
                 return _fail("tts.backend_unavailable", str(err))
             # auto: fall back, and say so rather than passing tones off as speech.
             note = f"kokoro unavailable, used the mock instead: {err}"
-            samples = mock_speech(text, args.speed)
+            sample_rate = MOCK_SAMPLE_RATE
+            samples = synthesize(text, None, args.voice, args.speed, sample_rate, report_progress)
     else:
-        samples = mock_speech(text, args.speed)
+        samples = synthesize(text, None, args.voice, args.speed, sample_rate, report_progress)
 
     try:
         write_wav(args.out, samples, sample_rate)
@@ -156,6 +301,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     duration = len(samples) / sample_rate
     payload = {
         "out": args.out,
+        "outputPath": args.out,
         "backend": backend,
         # False for the mock: this is tone bursts, not speech. Callers that
         # show a result line say so instead of implying a model spoke.
@@ -171,16 +317,7 @@ def run(argv: Sequence[str] | None = None) -> int:
     if note != "":
         payload["note"] = note
 
-    rendered = json.dumps(payload, ensure_ascii=False, indent=2)
-    if args.out_json is not None:
-        try:
-            with open(args.out_json, "w", encoding="utf-8") as f:
-                f.write(rendered + "\n")
-        except OSError as err:
-            return _fail("output.unwritable", f"could not write {args.out_json}: {err}")
-    else:
-        print(rendered)
-    return 0
+    return _emit(payload, args.out_json)
 
 
 def main() -> int:

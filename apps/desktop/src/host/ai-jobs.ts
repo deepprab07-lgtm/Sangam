@@ -23,10 +23,11 @@ export function isAiJobKind(value: unknown): value is AiJobKind {
   return typeof value === 'string' && (AI_JOB_KINDS as readonly string[]).includes(value);
 }
 
+/** mediaId is optional: sourceless kinds (tts) synthesize from params alone. */
 export async function estimateAiJobCommand(
   session: ProjectSession,
   kind: AiJobKind,
-  mediaId: string,
+  mediaId: string | undefined,
   params: AiJobParams,
 ): Promise<EstimateAiJobResult> {
   return estimateAiJobShared(session, kind, mediaId, params);
@@ -36,7 +37,7 @@ export async function estimateAiJobCommand(
 export function runAiJobCommand(
   session: ProjectSession,
   kind: AiJobKind,
-  mediaId: string,
+  mediaId: string | undefined,
   params: AiJobParams,
   onMutated: () => void,
 ): Job {

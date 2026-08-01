@@ -339,14 +339,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
     'estimate_ai_job',
     {
       description:
-        'Time estimate for an AI job before running it — only "enhance" supports estimates. Returns ' +
-        '{etaSeconds, backend, mode} without doing any work.',
+        'Time estimate for an AI job before running it — "enhance", "background" and "tts" support ' +
+        'estimates. Returns {etaSeconds, backend, mode} (tts also speech/audioSeconds/words) without ' +
+        'doing any work. mediaId is required except for "tts", which has no input media.',
       inputSchema: {
-        kind: z.literal('enhance'),
-        mediaId: z.string(),
-        params: z
-          .object({ mode: z.enum(['smooth60', 'smooth90', 'denoise', 'upscale2x']).optional() })
-          .optional(),
+        kind: z.enum(['enhance', 'background', 'tts']),
+        mediaId: z.string().optional(),
+        params: z.record(z.string(), z.unknown()).optional(),
       },
     },
     (args) => call('estimate_ai_job', args),
@@ -489,6 +488,72 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
           ...(args.count !== undefined ? { count: args.count } : {}),
           ...(args.minDur !== undefined ? { minDur: args.minDur } : {}),
           ...(args.maxDur !== undefined ? { maxDur: args.maxDur } : {}),
+        },
+      }),
+  );
+
+  server.registerTool(
+    'tts_voiceover',
+    {
+      description:
+        'Synthesize a local voiceover from a script (Kokoro, Apache-2.0 — Hindi and English voices: ' +
+        'hi_female default, hi_male, en_female, en_male). Check estimate_ai_job kind "tts" first: when ' +
+        'the model is not installed the fallback emits word-shaped TONE BURSTS, not speech (result ' +
+        'speech:false + note). Job id — poll get_job_status; success auto-imports the WAV as new media ' +
+        '(result.newMediaId, result.durationSeconds). It is NOT on the timeline: place it with ' +
+        'apply_edits add_clip on an audio track (add_track kind "audio" first if there is none).',
+      inputSchema: {
+        text: z.string().optional().describe('The script to speak (or textFile).'),
+        textFile: z.string().optional().describe('Read the script from this UTF-8 file on the app machine.'),
+        voice: z.enum(['hi_female', 'hi_male', 'en_female', 'en_male']).optional().describe('Default hi_female.'),
+        speed: z.number().min(0.5).max(2).optional().describe('Speaking rate, default 1.'),
+        backend: z.enum(['auto', 'kokoro', 'mock']).optional().describe('Default auto.'),
+      },
+    },
+    (args) =>
+      call('run_ai_job', {
+        kind: 'tts',
+        params: {
+          ...(args.text !== undefined ? { text: args.text } : {}),
+          ...(args.textFile !== undefined ? { textFile: args.textFile } : {}),
+          ...(args.voice !== undefined ? { voice: args.voice } : {}),
+          ...(args.speed !== undefined ? { speed: args.speed } : {}),
+          ...(args.backend !== undefined ? { backend: args.backend } : {}),
+        },
+      }),
+  );
+
+  server.registerTool(
+    'find_filler_words',
+    {
+      description:
+        "Queue Hinglish-aware filler and stutter detection over a media item's TRANSCRIPT (matlab, " +
+        'yaar, umm, basically…, plus repeated words). Omit words to auto-transcribe first. Job id — poll ' +
+        'get_job_status; the result is JSON: `fillers` [{index, text, reason "filler"|"stutter", start, ' +
+        'dur}] in SOURCE-media seconds and merged `ranges`. NOTHING IS CUT — show the user what would go, ' +
+        'then apply the cuts with apply_edits once they agree. Ambiguous markers (to, so, na, right…) ' +
+        'need a pause around them unless aggressive=true.',
+      inputSchema: {
+        mediaId: z.string(),
+        words: z.array(aiWord).optional().describe('Pre-transcribed words; omit to auto-transcribe.'),
+        aggressive: z.boolean().optional(),
+        gap: z.number().positive().optional().describe('Pause (s) marking an ambiguous word as filler; default 0.18.'),
+        includeStutters: z.boolean().optional().describe('Default true.'),
+        extra: z.array(z.string()).optional(),
+        keep: z.array(z.string()).optional(),
+      },
+    },
+    (args) =>
+      call('run_ai_job', {
+        kind: 'fillers',
+        mediaId: args.mediaId,
+        params: {
+          ...(args.words !== undefined ? { words: args.words } : {}),
+          ...(args.aggressive !== undefined ? { aggressive: args.aggressive } : {}),
+          ...(args.gap !== undefined ? { gap: args.gap } : {}),
+          ...(args.includeStutters !== undefined ? { includeStutters: args.includeStutters } : {}),
+          ...(args.extra !== undefined ? { extra: args.extra } : {}),
+          ...(args.keep !== undefined ? { keep: args.keep } : {}),
         },
       }),
   );

@@ -300,7 +300,7 @@ BYO API keys always allowed at zero markup.
   chip, auto-snapshot before mutations). 116 tests total (84 TS + 32 Python).
   Playwright/Chromium screenshot verification confirmed the full trust loop
   (plan → approve → execute → frame-verify → attribution) on screen.
-- Phase 1 v0 gaps: track lock/mute are visual-only (no engine op yet); no per-word
+- Phase 1 v0 gaps (track lock/mute: CLOSED in the §4.12 wave below); no per-word
   caption chips on the timeline (summary lacks caption extents); no export UI (jobs
   run via Claude panel / MCP); Electron untested in-container (main.cjs is defensive;
   run `pnpm -C apps/desktop add -D electron` on a real machine); Read-only approval
@@ -667,6 +667,93 @@ BYO API keys always allowed at zero markup.
   path, then the swap behind the command API); real GPU model backends
   validated on the user's RTX machine (rembg/BiRefNet, RIFE, Real-ESRGAN —
   code paths exist, guarded).
+- **2026-08-01 (timeline-grammar wave): Doc 01 §4.12's four remaining gaps
+  CLOSED.** Full record in `docs/engineering/timeline.md`.
+  - **Markers** — `doc.markers` additive to v1 (id/time/name/color/optional
+    dur/optional comment). SEQUENCE-level only, justified in types.ts: clip
+    markers must be CLIP-RELATIVE (like animations) or a ripple slides every
+    note off its footage, so they arrive additively later. One marker per
+    instant is a validation rule (`marker.duplicate_time`, compared by
+    rational value) — that is what makes a beat pass idempotent.
+    `MARKER_COLORS` has NO red (Doc 04 reserves it for the playhead). Ops
+    add_marker (fails on a taken instant) / add_markers (bulk: skips + warns)
+    / set_marker / remove_marker. Marker strip above the ruler: click seeks,
+    double-click renames inline, right-click deletes, toolbar button + M key
+    add at the playhead. **Snapping gained markers** as the 4th candidate
+    (clip edge → marker → playhead → whole second).
+  - **Beat markers** — `planBeatMarkers` (engine/src/markers.ts, pure) maps a
+    `detect_beats` result to ONE `add_markers` op (everyNth for downbeats,
+    time window, duplicate collapse, null when empty). Re-running leaves one
+    grid. NOT YET WIRED: the AI Tools Beats module and an `addMarkers` option
+    on the MCP detect_beats tool (files owned by another agent this session).
+  - **Three-point editing** — `doc.marks {in?, out?}` additive (document
+    state, not UI prefs: a reload must not move where the next insert lands);
+    `set_marks` op; `insert_edit` (splits what straddles the point, ripples
+    the target track) and `overwrite_edit` (trims/splits/removes what is under
+    the range, tail side keeps source sync). Errors edit.no_marks /
+    bad_range / past_media_end / kind_mismatch. I/O keys now commit set_marks;
+    toolbar gained Mark In / Mark Out / Clear / Insert (,) / Overwrite (.).
+    Source clip = the Media-bin selection (`sourceMediaId` in the store).
+  - **Track lock and mute are real** — `set_track_props { track, muted?,
+    locked? }`. Lock now gates ONE helper (`assertUnlocked`) that every
+    mutating op routes through, including ops addressed by effect/animation id
+    (they look up the carrying clip), so the Color workspace cannot dodge it;
+    set_track_props itself is deliberately ungated. Mute was already honoured
+    in all five renderer track walks but was unreachable — golden case
+    `05-track-mute` pins it (bars over a gradient, top track muted → gradient;
+    the counterfactual was rendered and looked at).
+  - TimelineSummary gained `markers[]`, `marks`, and per-track `muted`/
+    `locked`, all OPTIONAL in the type and always emitted — additive, so every
+    existing client and test fixture still type-checks. MCP `get_timeline`,
+    the host's `get_summary` and the Claude panel all got it for free.
+  - +55 tests (formats +6, engine +25 in test/markers.test.ts, mcp +5,
+    desktop +19 in test/markers-ui.test.tsx) and a 5th golden case.
+- **2026-08-01 (AI reachability wave): `tts_voiceover` + filler removal wired
+  END TO END.** Two ai-worker modules built earlier were unreachable from the
+  app; both now exist in the UI, the standalone MCP server AND the live proxy
+  (the one-command-API rule). Record in `docs/engineering/ai-jobs.md`.
+  - **`tts` job kind** — the first SOURCELESS kind (`SOURCELESS_KINDS` in
+    mcp/src/ai-jobs.ts): `mediaId` is optional on the wire because a
+    voiceover is synthesized from `params.text`/`textFile`, not from media.
+    Output is a mono 24 kHz WAV auto-imported as new `audio` media; placing
+    it is a separate, ordinary `apply_edits add_clip` (AI Tools workspace has
+    a "Place at the playhead" button that adds the audio track first when
+    there is none). MCP tool named **`tts_voiceover`** per Doc 02 §6.1.
+  - **tts.py gained `--estimate-only` and streamed progress.** The estimate
+    reports `{etaSeconds, backend, speech, audioSeconds, words}` without
+    loading a model, so the UI says *before* the run that the mock would
+    produce word-shaped TONE BURSTS, not speech — and the MCP tool adds an
+    explicit `warning` for a text-only client. Long scripts synthesize chunk
+    by chunk (sentence ends, 40-word cap) emitting `{"progress"}` on stderr;
+    chunks are stitched with the mock's own inter-word gap so the mock's
+    output stays bit-identical (test-enforced).
+  - **`fillers` job kind** — joins `clips` in `TRANSCRIPT_KINDS`: pass words
+    or the job transcribes first via `runTranscribe()` DIRECTLY (never
+    `session.transcribe()`, which would deadlock on its own serial queue —
+    the find_viral_clips lesson, now shared by both kinds). Result carries
+    `autoTranscribed`. MCP tool `find_filler_words`; it detects and never
+    edits.
+  - **`planCutRemoval`** (apps/desktop/src/ui/hooks/fillerOps.ts) — pure, and
+    reuses `planSilenceRemoval` for the source→timeline mapping, but compiles
+    the plan into **ONE transactional apply_edits batch**: trim_clip (the
+    original clip becomes its first kept segment, keeping id + effects +
+    speed), add_clip per later segment at its final rippled position,
+    move_clip for what follows, delete_clip for an all-filler clip. No op
+    forward-references a minted id and every position is final, so nothing
+    overlaps mid-batch. Honest limits, reported: a speed-ramped clip needing
+    >1 surviving segment is SKIPPED (add_clip cannot set speed), and effects
+    stay on the first kept segment. Silence removal keeps its split path.
+  - Fillers UI lists every hit with its reason and lets the user drop
+    individual ones before applying — no blind pass over someone's speech.
+  - Verified live over the real HTTP command API (not just unit tests): tts
+    estimate (mock, speech:false) → job → WAV auto-imported (8.694s audio) →
+    placed at the playhead; fillers on a real Hinglish word list found
+    matlab/umm/karte(stutter) → one apply_edits batch → 4 contiguous segments
+    totalling 8 − 1.2s, and `get_frame` at 3.0s renders source 4.2s exactly
+    as the new in-points require.
+  - 651 TS tests (54 formats + 307 engine + 45 mcp + 245 desktop) + 125
+    Python. New: apps/desktop/test/fillerOps.test.ts (replays every plan
+    through the REAL wire schema + engine applyEdits).
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

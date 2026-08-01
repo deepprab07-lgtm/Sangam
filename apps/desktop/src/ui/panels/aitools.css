@@ -202,3 +202,90 @@
   word-break: break-all;
   max-width: 720px;
 }
+
+/* Filler hits: one row per word the pass wants to cut. A creator will not
+   accept a blind pass over their own speech, so every hit is listed with its
+   reason and can be dropped before anything is applied. */
+.aitools-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  background: var(--bg-panel);
+}
+
+.aitools-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.aitools-hit:hover {
+  background: var(--bg-raised);
+}
+
+.aitools-hit.dropped {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.aitools-hit-word {
+  font-weight: 600;
+  min-width: 90px;
+}
+
+.aitools-hit-reason {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+/* Shape cue as well as colour: red must never be the only signal (Doc 04). */
+.aitools-hit-reason.stutter {
+  border-style: dashed;
+}
+
+.aitools-hit .timecode {
+  margin-left: auto;
+}
+
+.aitools-script {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.aitools-script textarea {
+  font: inherit;
+  font-weight: 400;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  resize: vertical;
+  min-height: 90px;
+}
+
+.aitools-script textarea:focus {
+  outline: none;
+  border-color: var(--red);
+}

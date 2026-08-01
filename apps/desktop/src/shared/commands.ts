@@ -15,10 +15,22 @@ export type WireTime = number | { num: number; den: number };
 /**
  * AI jobs (docs/engineering/ai-jobs.md): every kind is a Python
  * `sangam_ai.<kind>` CLI run through the job queue. Media-producing kinds
- * (enhance, voice, reframe) auto-import their output as new media; data
- * kinds (beats, clips, silence) put their JSON straight in the job result.
+ * (enhance, voice, reframe, background, tts) auto-import their output as new
+ * media; data kinds (beats, clips, silence, fillers) put their JSON straight
+ * in the job result. Two exceptions to the "operates on a media item" shape:
+ * `tts` synthesizes from a script and takes NO mediaId, and `fillers` reads a
+ * transcript (pass words, or it transcribes the media first).
  */
-export type AiJobKind = 'enhance' | 'voice' | 'reframe' | 'background' | 'beats' | 'clips' | 'silence';
+export type AiJobKind =
+  | 'enhance'
+  | 'voice'
+  | 'reframe'
+  | 'background'
+  | 'beats'
+  | 'clips'
+  | 'silence'
+  | 'tts'
+  | 'fillers';
 
 export interface AiJobWord {
   text: string;
@@ -44,8 +56,27 @@ export interface AiJobParams {
   maxDur?: number;
   threshold?: number;
   minDuration?: number;
-  /** clips only: pre-transcribed words; omit to auto-transcribe (backend auto). */
+  /** clips + fillers: pre-transcribed words; omit to auto-transcribe (backend auto). */
   words?: AiJobWord[];
+  /** tts: the script to speak (or textFile). */
+  text?: string;
+  /** tts: read the script from this UTF-8 file instead of `text`. */
+  textFile?: string;
+  /** tts: hi_female | hi_male | en_female | en_male. */
+  voice?: string;
+  /** tts: speaking rate multiplier, 0.5–2.0. */
+  speed?: number;
+  /** tts: auto | kokoro | mock. */
+  backend?: string;
+  /** fillers: also cut ambiguous markers (to, so, na, right…) without a pause. */
+  aggressive?: boolean;
+  /** fillers: pause (seconds) that marks an ambiguous word as a filler. */
+  gap?: number;
+  /** fillers: extra filler words / words never to cut. */
+  extra?: string[];
+  keep?: string[];
+  /** fillers: false leaves repeated words alone. */
+  includeStutters?: boolean;
   [key: string]: unknown;
 }
 
@@ -275,13 +306,34 @@ export interface CommandMap {
       advice: string[];
     };
   };
-  /** "enhance" and "background" support estimates (docs/engineering/ai-jobs.md). */
+  /**
+   * "enhance", "background" and "tts" support estimates
+   * (docs/engineering/ai-jobs.md). mediaId is required for every kind except
+   * "tts", which synthesizes from a script and has no input media.
+   */
   estimate_ai_job: {
-    args: { kind: 'enhance' | 'background'; mediaId: string; params: AiJobParams };
-    result: { etaSeconds: number; backend: string; mode: string; device?: string; backendDetail?: string; model?: string; stride?: number };
+    args: { kind: 'enhance' | 'background' | 'tts'; mediaId?: string; params: AiJobParams };
+    result: {
+      etaSeconds: number;
+      backend: string;
+      mode: string;
+      device?: string;
+      backendDetail?: string;
+      model?: string;
+      stride?: number;
+      /** tts: FALSE means tone bursts would be generated, not speech. */
+      speech?: boolean;
+      /** tts: length of the voiceover this script would produce. */
+      audioSeconds?: number;
+      /** tts: word count of the script. */
+      words?: number;
+      /** tts: why this backend was (or was not) chosen. */
+      note?: string;
+    };
   };
+  /** mediaId is required for every kind except "tts" (no input media). */
   run_ai_job: {
-    args: { kind: AiJobKind; mediaId: string; params: AiJobParams };
+    args: { kind: AiJobKind; mediaId?: string; params: AiJobParams };
     result: { jobId: string };
   };
   snapshot_project: {

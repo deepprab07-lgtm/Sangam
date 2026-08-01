@@ -1054,6 +1054,109 @@ export function createServer(): McpServer {
     ),
   );
 
+  server.registerTool(
+    'tts_voiceover',
+    {
+      description:
+        'Synthesize a local voiceover from a script (Kokoro, Apache-2.0 — speaks Hindi and English). ' +
+        'Voices: hi_female (default), hi_male, en_female, en_male. estimateOnly=true returns ' +
+        '{etaSeconds, backend, speech, audioSeconds} WITHOUT synthesizing — check it first, because ' +
+        'when the model is not installed the fallback emits word-shaped TONE BURSTS, not speech ' +
+        '(speech:false, and `note` says why). Otherwise returns a job id — poll get_job_status; success ' +
+        'auto-imports the WAV as new media (result.newMediaId, result.durationSeconds). It is NOT on the ' +
+        'timeline yet: place it with apply_edits add_clip on an audio track (add_track kind "audio" first ' +
+        'if there is none — that is a separate batch, ids are minted at apply time).',
+      inputSchema: {
+        text: z.string().optional().describe('The script to speak (or use textFile).'),
+        textFile: z.string().optional().describe('Read the script from this UTF-8 file instead.'),
+        voice: z.enum(['hi_female', 'hi_male', 'en_female', 'en_male']).optional().describe('Default hi_female.'),
+        speed: z.number().min(0.5).max(2).optional().describe('Speaking rate multiplier, default 1.'),
+        backend: z.enum(['auto', 'kokoro', 'mock']).optional().describe('Default auto (kokoro, else the mock).'),
+        estimateOnly: z.boolean().optional().describe('Return a time estimate + which backend would run.'),
+      },
+    },
+    guarded(
+      async (args: {
+        text?: string | undefined;
+        textFile?: string | undefined;
+        voice?: string | undefined;
+        speed?: number | undefined;
+        backend?: string | undefined;
+        estimateOnly?: boolean | undefined;
+      }) => {
+        const s = requireSession();
+        const params: AiJobParams = {};
+        if (args.text !== undefined) params.text = args.text;
+        if (args.textFile !== undefined) params.textFile = args.textFile;
+        if (args.voice !== undefined) params.voice = args.voice;
+        if (args.speed !== undefined) params.speed = args.speed;
+        if (args.backend !== undefined) params.backend = args.backend;
+        if (args.estimateOnly) {
+          const est = await estimateAiJob(s, 'tts', undefined, params);
+          return jsonResult({
+            ok: true,
+            ...est,
+            ...(est.speech === false
+              ? { warning: 'the mock backend would run: this produces tone bursts, NOT speech' }
+              : {}),
+          });
+        }
+        return aiJobResult(runAiJob(s, 'tts', undefined, params));
+      },
+    ),
+  );
+
+  server.registerTool(
+    'find_filler_words',
+    {
+      description:
+        'Queue Hinglish-aware filler and stutter detection over a media item\'s TRANSCRIPT (matlab, yaar, ' +
+        'umm, basically…, plus repeated words). Omit words to auto-transcribe first. Job id — poll ' +
+        'get_job_status; the result is JSON, not new media: `fillers` [{index, text, reason ' +
+        '"filler"|"stutter", start, dur}] in SOURCE-media seconds and `ranges` (adjacent hits merged) ' +
+        'plus removedSeconds. NOTHING IS CUT: show the list, then remove the ranges with apply_edits ' +
+        '(split_clip/delete_clip, or trim + add_clip) once the user agrees. Ambiguous markers (to, so, ' +
+        'na, right, chalo…) are only cut when the speaker pauses around them unless aggressive=true.',
+      inputSchema: {
+        mediaId: z.string(),
+        words: z.array(aiWordSchema).optional().describe('Pre-transcribed words; omit to auto-transcribe.'),
+        aggressive: z.boolean().optional().describe('Also cut ambiguous markers regardless of pauses.'),
+        gap: z.number().positive().optional().describe('Pause (s) that marks an ambiguous word as filler; default 0.18.'),
+        includeStutters: z.boolean().optional().describe('Default true; false leaves repeated words alone.'),
+        extra: z.array(z.string()).optional().describe("Extra filler words for this speaker's tics."),
+        keep: z.array(z.string()).optional().describe('Words never to cut (a catchphrase).'),
+      },
+    },
+    guarded(
+      async (args: {
+        mediaId: string;
+        words?: Array<z.infer<typeof aiWordSchema>> | undefined;
+        aggressive?: boolean | undefined;
+        gap?: number | undefined;
+        includeStutters?: boolean | undefined;
+        extra?: string[] | undefined;
+        keep?: string[] | undefined;
+      }) => {
+        const s = requireSession();
+        const params: AiJobParams = {};
+        if (args.words !== undefined) {
+          params.words = args.words.map((w) => ({
+            text: w.text,
+            start: w.start,
+            dur: w.dur,
+            ...(w.line !== undefined ? { line: w.line } : {}),
+          }));
+        }
+        if (args.aggressive !== undefined) params.aggressive = args.aggressive;
+        if (args.gap !== undefined) params.gap = args.gap;
+        if (args.includeStutters !== undefined) params.includeStutters = args.includeStutters;
+        if (args.extra !== undefined) params.extra = args.extra;
+        if (args.keep !== undefined) params.keep = args.keep;
+        return aiJobResult(runAiJob(s, 'fillers', args.mediaId, params));
+      },
+    ),
+  );
+
   return server;
 }
 

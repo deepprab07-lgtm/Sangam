@@ -28,6 +28,8 @@ overwrite of the input (Doc 01: non-destructive always).
 | `sangam_ai.reframe` | `--target 9x16\|1x1\|4x5`, `--strategy auto\|center` | centered crop path + scale (static v0) | MediaPipe face-tracked crop path when importable (`strategy: "face"` in result) |
 | `sangam_ai.clips` | `--words words.json --count N --min-dur --max-dur` | deterministic heuristic scoring over the transcript (hook words, gap analysis, line boundaries, 15–45 s shaping); result candidates `[{start, dur, score, reason, title}]` | PySceneDetect boundary snap when importable; LLM re-ranking happens in the client (Claude IS the scorer per Doc 02 §7) |
 | `sangam_ai.background` | `--mode remove\|blur\|color`, `--bg-color 0xRRGGBB`, `--blur SIGMA`, `--estimate-only` | deterministic mock matte (centered soft rectangle) through the real ffmpeg compositing path — plumbing/CI only, see caveat below | rembg (MIT) + BiRefNet (MIT) per-frame matte (`SANGAM_BG_BACKEND=model`) — raises BackendUnavailable with install hint off-GPU |
+| `sangam_ai.fillers` | `--words words.json`, `--aggressive`, `--gap`, `--no-stutters`, `--extra`, `--keep` | Hinglish-first vocabulary match over a TRANSCRIPT (no audio read); result `fillers [{index,text,reason,start,dur}]` + merged `ranges` | none needed — this is lexical, not a model |
+| `sangam_ai.tts` | `--text\|--text-file`, `--out`, `--voice`, `--speed`, `--backend`, `--estimate-only` | word-shaped tone bursts (`speech: false`), for timing/plumbing only | Kokoro (Apache-2.0) — `SANGAM_TTS_BACKEND=kokoro` fails loudly rather than substituting tones |
 
 ### background
 
@@ -110,13 +112,59 @@ the result, an `auto` run that falls back explains itself in `note`, and
 `--backend kokoro` fails loudly with the pip command rather than quietly
 substituting tones.
 
+Long scripts are synthesized chunk by chunk (sentence ends, capped at 40
+words) and stream `{"progress": 0..1}` on stderr, so a four-minute CPU run
+shows a moving bar. Chunks are stitched with the same gap the mock already
+leaves between words, so chunking leaves the mock's output bit-identical
+(test-enforced). `--estimate-only` answers "which backend would run, how long
+would it take, and would it be speech at all" without loading a model.
+
 ## Host / MCP integration
 
 - Command API: `estimate_ai_job` and `run_ai_job {kind, mediaId, params}` →
-  job queue → media-producing jobs auto-import their output as NEW media
-  (result carries `newMediaId`); data jobs (beats/clips/silence) return JSON.
+  job queue → media-producing jobs (enhance / voice / reframe / background /
+  **tts**) auto-import their output as NEW media (result carries
+  `newMediaId`); data jobs (beats / clips / silence / **fillers**) return
+  JSON. `estimate_ai_job` supports `enhance`, `background` and `tts`.
+- Two kinds break the "operates on a media item" shape, and the shared runner
+  (`mcp/src/ai-jobs.ts`) names both:
+  - `SOURCELESS_KINDS = {tts}` — **mediaId is optional on the wire** and
+    ignored: a voiceover is synthesized from `params.text` (or
+    `params.textFile`). An empty script is rejected by `preflightAiJob` at the
+    CALL, not as a job that fails a second later. Output is a mono 24 kHz WAV
+    (`cache/ai/<jobId>-tts.wav`), auto-imported as `audio` media.
+  - `TRANSCRIPT_KINDS = {clips, fillers}` — pass `params.words`, or the job
+    transcribes first by calling `runTranscribe()` **directly**. It must never
+    call `session.transcribe()`: that enqueues onto the same serial queue the
+    job is already running on and deadlocks. The result carries
+    `autoTranscribed` so a caller knows whose transcript was used.
 - MCP tools (standalone + live proxy): `enhance_media`, `enhance_voice`,
-  `auto_reframe`, `detect_beats`, `find_viral_clips` — same job-id pattern as
-  `start_export`.
+  `auto_reframe`, `remove_background`, `detect_beats`, `find_viral_clips`,
+  **`tts_voiceover`** (the Doc 02 §6.1 name) and **`find_filler_words`** —
+  same job-id pattern as `start_export`. `tts_voiceover` also takes
+  `estimateOnly: true`, and adds an explicit `warning` when the answer is the
+  mock, so a client that reads only the text still learns it is not speech.
+- Neither new tool edits the timeline. `tts_voiceover` puts a WAV in the bin;
+  placing it is an ordinary `apply_edits add_clip` on an audio track (the AI
+  Tools workspace offers a "Place at the playhead" button that does exactly
+  that, adding the track first when there is none — ids are minted at apply
+  time, so that is two batches). `find_filler_words` returns hits and cuts
+  nothing.
+- Applying filler cuts: `apps/desktop/src/ui/hooks/fillerOps.ts`
+  `planCutRemoval()` is a pure helper that reuses `planSilenceRemoval` for the
+  source→timeline mapping and compiles it into **ONE transactional
+  apply_edits batch** — `trim_clip` (the original clip becomes its first kept
+  segment, keeping its id, effects, crop and speed), `add_clip` per later
+  segment at its final rippled position, `move_clip` for what follows,
+  `delete_clip` when a whole clip is filler. No op names an id minted in the
+  same batch, and every position is final, so nothing overlaps mid-batch.
+  Two limits are reported, never hidden: a speed-ramped clip needing more
+  than one surviving segment is SKIPPED (`add_clip` cannot set speed), and
+  effects stay on the first kept segment because the later ones are new
+  clips. (Silence removal keeps its split-per-round-trip path, which copies
+  effects onto every segment; fillers cannot afford N round trips or N undo
+  entries for a hundred small cuts.)
 - UI: the AI Tools workspace runs the same commands; results appear in the
-  media bin via the normal `poll_state` refresh.
+  media bin via the normal `poll_state` refresh. The Fillers module lists
+  every hit with its reason and lets the user drop individual ones before
+  applying — a creator will not accept a blind pass over their own speech.

@@ -12,6 +12,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  AudioLines,
   Check,
   CircleAlert,
   Clock,
@@ -23,6 +24,7 @@ import {
   Music,
   Play,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
   VolumeX,
@@ -34,6 +36,7 @@ import { useMediaList, type MediaListItem } from '../hooks/useMediaList.ts';
 import { useAiJob, type AiJobStatus } from '../hooks/useAiJob.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { planSilenceRemoval, asSeconds, type TimelineClipLite } from '../hooks/silenceOps.ts';
+import { planCutRemoval, type TimelineClipForCuts } from '../hooks/fillerOps.ts';
 import type { AiJobKind, CommandMap, WireEditOp } from '../../shared/commands.ts';
 import './aitools.css';
 
@@ -47,7 +50,12 @@ const MODULES: Array<{ id: ModuleId; label: string; icon: LucideIcon }> = [
   { id: 'beats', label: 'Beats', icon: Music },
   { id: 'clips', label: 'Viral Clips', icon: Flame },
   { id: 'silence', label: 'Silence', icon: VolumeX },
+  { id: 'fillers', label: 'Fillers', icon: Scissors },
+  { id: 'tts', label: 'Voiceover', icon: AudioLines },
 ];
+
+/** Modules that need no input media (a voiceover is written, not processed). */
+const SOURCELESS_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(['tts']);
 
 function formatEta(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return 'unknown';
@@ -948,6 +956,452 @@ function SilenceModule({ mediaId }: { mediaId: string }) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Fillers                                                              */
+/* ------------------------------------------------------------------ */
+
+interface FillerHit {
+  index: number;
+  text: string;
+  reason: 'filler' | 'stutter';
+  start: number | { num: number; den: number };
+  dur: number | { num: number; den: number };
+}
+
+function FillersModule({ mediaId }: { mediaId: string }) {
+  const { summary, mutate } = useProject();
+  const [aggressive, setAggressive] = useState(false);
+  const [includeStutters, setIncludeStutters] = useState(true);
+  const [gap, setGap] = useState(0.18);
+  const [extra, setExtra] = useState('');
+  const [keep, setKeep] = useState('');
+  const [dropped, setDropped] = useState<Set<number>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
+  const [applied, setApplied] = useState<string | null>(null);
+  const { status, busy, start, reset } = useAiJob();
+
+  useEffect(() => {
+    reset();
+    setError(null);
+    setApplied(null);
+    setDropped(new Set());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaId]);
+
+  const run = async (): Promise<void> => {
+    if (mediaId === '') return;
+    setError(null);
+    setApplied(null);
+    setDropped(new Set());
+    try {
+      const split = (raw: string): string[] =>
+        raw
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s !== '');
+      const res = await invoke('run_ai_job', {
+        kind: 'fillers',
+        mediaId,
+        params: {
+          aggressive,
+          includeStutters,
+          gap,
+          ...(split(extra).length > 0 ? { extra: split(extra) } : {}),
+          ...(split(keep).length > 0 ? { keep: split(keep) } : {}),
+        },
+      });
+      start(res.jobId);
+    } catch (err) {
+      setError(describeError(err));
+    }
+  };
+
+  const result = resultRecord(status);
+  const hits = Array.isArray(result['fillers']) ? (result['fillers'] as FillerHit[]) : [];
+  const autoTranscribed = result['autoTranscribed'] === true;
+  const selected = hits.filter((_, i) => !dropped.has(i));
+  const selectedSeconds = selected.reduce((sum, h) => sum + asSeconds(h.dur), 0);
+
+  const toggle = (i: number): void => {
+    setDropped((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+  };
+
+  // The plan is computed on every render from the CURRENT selection, so the
+  // button can say exactly how many cuts it is about to make and warn before
+  // the user commits — never after.
+  const clipLites: TimelineClipForCuts[] = (summary?.tracks ?? []).flatMap((t) =>
+    t.clips.map((c) => ({
+      id: c.id,
+      track: t.id,
+      media: c.media,
+      start: c.startSeconds,
+      dur: c.durationSeconds,
+      in: c.inSeconds,
+      speed: parseSpeed(c.speed),
+      fxCount: c.fxCount,
+    })),
+  );
+  const plan =
+    selected.length > 0
+      ? planCutRemoval(
+          mediaId,
+          selected.map((h) => ({ start: asSeconds(h.start), dur: asSeconds(h.dur) })),
+          clipLites,
+        )
+      : null;
+
+  const applyCuts = async (): Promise<void> => {
+    if (plan === null || plan.ops.length === 0 || applying) return;
+    setApplying(true);
+    setError(null);
+    try {
+      // ONE transactional batch: filler removal is dozens of small cuts, and
+      // a half-applied speech pass is not something a creator can undo.
+      const res = await mutate(() =>
+        invoke('apply_edits', {
+          ops: plan.ops,
+          description: `remove ${plan.cutCount} filler cut(s) — ${plan.removedSeconds.toFixed(2)}s`,
+        }),
+      );
+      if (!res.ok) throw new Error(describeIssues(res.issues));
+      setApplied(`Removed ${plan.cutCount} cut(s) · ${plan.removedSeconds.toFixed(2)}s`);
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  return (
+    <div className="aitools-module">
+      <p className="muted">
+        Hinglish-aware filler and stutter detection — matlab, yaar, umm, basically, plus repeated words. It
+        reads the transcript, not the audio, so it is instant; no transcript yet means one is made first.
+        Nothing is cut until you press apply.
+      </p>
+      <div className="aitools-controls">
+        <label>
+          Ambiguous markers
+          <select
+            value={aggressive ? 'aggressive' : 'careful'}
+            disabled={busy}
+            onChange={(e) => setAggressive(e.target.value === 'aggressive')}
+          >
+            <option value="careful">Careful (needs a pause)</option>
+            <option value="aggressive">Aggressive (cut to, so, na, right…)</option>
+          </select>
+        </label>
+        <label>
+          Pause threshold (s)
+          <input
+            type="number"
+            step={0.02}
+            min={0}
+            value={gap}
+            disabled={busy}
+            onChange={(e) => setGap(Number(e.target.value))}
+          />
+        </label>
+        <label>
+          Stutters
+          <select
+            value={includeStutters ? 'on' : 'off'}
+            disabled={busy}
+            onChange={(e) => setIncludeStutters(e.target.value === 'on')}
+          >
+            <option value="on">Cut repeated words</option>
+            <option value="off">Leave repeated words</option>
+          </select>
+        </label>
+        <label>
+          Also cut (comma-separated)
+          <input value={extra} disabled={busy} onChange={(e) => setExtra(e.target.value)} />
+        </label>
+        <label>
+          Never cut (comma-separated)
+          <input value={keep} disabled={busy} onChange={(e) => setKeep(e.target.value)} />
+        </label>
+      </div>
+      <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
+        <Play size={14} />
+        Find fillers
+      </button>
+      {status && busy && <JobProgress status={status} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'done' && (
+        <div className="aitools-silence-result">
+          <div className="aitools-result">
+            <Check size={13} className="ok" />
+            <span>
+              {hits.length} hit{hits.length === 1 ? '' : 's'} · {selected.length} selected ·{' '}
+              {selectedSeconds.toFixed(2)}s
+              {autoTranscribed && ' · transcribed for you'}
+            </span>
+          </div>
+          {hits.length > 0 && (
+            <div className="aitools-hits" role="list">
+              {hits.map((hit, i) => {
+                const startS = asSeconds(hit.start);
+                return (
+                  <label className={`aitools-hit ${dropped.has(i) ? 'dropped' : ''}`} key={`${hit.index}-${i}`} role="listitem">
+                    <input type="checkbox" checked={!dropped.has(i)} onChange={() => toggle(i)} />
+                    <span className="aitools-hit-word">{hit.text}</span>
+                    <span className={`aitools-hit-reason ${hit.reason}`}>{hit.reason}</span>
+                    <span className="timecode muted">
+                      {formatClock(startS)} · {asSeconds(hit.dur).toFixed(2)}s
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {plan !== null &&
+            plan.warnings.map((w) => <ErrorRow key={w} text={w} />)}
+          {plan !== null && plan.ops.length === 0 && selected.length > 0 && (
+            <p className="muted">
+              None of these words land on a clip of this media on the timeline — nothing to cut.
+            </p>
+          )}
+          {plan !== null && plan.ops.length > 0 && (
+            <button disabled={applying || applied !== null} onClick={() => void applyCuts()}>
+              <Trash2 size={13} />
+              {applied !== null
+                ? applied
+                : applying
+                  ? 'Removing…'
+                  : `Remove ${plan.cutCount} cut(s) · ${plan.removedSeconds.toFixed(2)}s`}
+            </button>
+          )}
+        </div>
+      )}
+      {error && <ErrorRow text={error} />}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Voiceover (tts)                                                      */
+/* ------------------------------------------------------------------ */
+
+const VOICES = [
+  { id: 'hi_female', label: 'Hindi · female' },
+  { id: 'hi_male', label: 'Hindi · male' },
+  { id: 'en_female', label: 'English · female' },
+  { id: 'en_male', label: 'English · male' },
+] as const;
+
+function VoiceoverModule() {
+  const { summary, playhead, refresh, mutate } = useProject();
+  const [text, setText] = useState('');
+  const [voice, setVoice] = useState<(typeof VOICES)[number]['id']>('hi_female');
+  const [speed, setSpeed] = useState(1);
+  const [estimate, setEstimate] = useState<CommandMap['estimate_ai_job']['result'] | null>(null);
+  const [estimating, setEstimating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [placing, setPlacing] = useState(false);
+  const [placed, setPlaced] = useState<string | null>(null);
+  const { status, busy, start, reset } = useAiJob();
+
+  // Estimate on a settle-delay: which backend WOULD run and how long it would
+  // take, before the user commits — and, more importantly, whether it would
+  // be speech at all.
+  useEffect(() => {
+    if (text.trim() === '') {
+      setEstimate(null);
+      return;
+    }
+    let cancelled = false;
+    setEstimating(true);
+    const timer = setTimeout(() => {
+      invoke('estimate_ai_job', { kind: 'tts', params: { text, voice, speed } })
+        .then((res) => {
+          if (!cancelled) setEstimate(res);
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            setEstimate(null);
+            setError(describeError(err));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setEstimating(false);
+        });
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [text, voice, speed]);
+
+  useEffect(() => {
+    if (status?.state === 'done') void refresh();
+  }, [status?.state, refresh]);
+
+  const run = async (): Promise<void> => {
+    if (text.trim() === '') return;
+    setError(null);
+    setPlaced(null);
+    try {
+      const res = await invoke('run_ai_job', { kind: 'tts', params: { text, voice, speed } });
+      start(res.jobId);
+    } catch (err) {
+      setError(describeError(err));
+    }
+  };
+
+  const result = resultRecord(status);
+  const newMediaId = typeof result['newMediaId'] === 'string' ? result['newMediaId'] : null;
+  const ranBackend = typeof result['backend'] === 'string' ? result['backend'] : null;
+  const isSpeech = result['speech'] === true;
+  const note = typeof result['note'] === 'string' ? result['note'] : null;
+  const durationSeconds = typeof result['durationSeconds'] === 'number' ? result['durationSeconds'] : null;
+
+  /**
+   * Place the finished voiceover at the playhead through the ordinary
+   * apply_edits add_clip path — the same command the timeline itself uses.
+   * An empty project needs the track first: ids are minted engine-side, so
+   * add_track cannot be in the same batch as the add_clip naming it.
+   */
+  const placeAtPlayhead = async (): Promise<void> => {
+    if (newMediaId === null || summary === null || placing) return;
+    setPlacing(true);
+    setError(null);
+    try {
+      let trackId = summary.tracks.find((t) => t.kind === 'audio')?.id;
+      if (trackId === undefined) {
+        const created = await invoke('apply_edits', {
+          ops: [{ op: 'add_track', kind: 'audio' }],
+          description: 'add audio track for voiceover',
+        });
+        if (!created.ok) throw new Error(describeIssues(created.issues));
+        trackId = created.results?.[0]?.created[0];
+        if (trackId === undefined) throw new Error('add_track reported no new track id');
+      }
+      const res = await mutate(() =>
+        invoke('apply_edits', {
+          ops: [{ op: 'add_clip', track: trackId, media: newMediaId, start: playhead, in: 0 }],
+          description: 'place voiceover at the playhead',
+        }),
+      );
+      if (!res.ok) throw new Error(describeIssues(res.issues));
+      setPlaced(`Placed at ${formatClock(playhead)}`);
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setPlacing(false);
+    }
+  };
+
+  return (
+    <div className="aitools-module">
+      <p className="muted">
+        Local voiceover from a script — Kokoro (Apache-2.0), which speaks Hindi and English. Output is a WAV
+        in the bin; place it on an audio track at the playhead when you like the take.
+      </p>
+      <label className="aitools-script">
+        Script
+        <textarea
+          aria-label="Script"
+          rows={5}
+          value={text}
+          disabled={busy}
+          placeholder="Aaj hum baat karenge…"
+          onChange={(e) => setText(e.target.value)}
+        />
+      </label>
+      <div className="aitools-controls">
+        <label>
+          Voice
+          <select value={voice} onChange={(e) => setVoice(e.target.value as typeof voice)} disabled={busy}>
+            {VOICES.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Speed
+          <input
+            type="number"
+            step={0.05}
+            min={0.5}
+            max={2}
+            value={speed}
+            disabled={busy}
+            onChange={(e) => setSpeed(Number(e.target.value))}
+          />
+        </label>
+      </div>
+      <div className="aitools-estimate muted">
+        <Clock size={12} />
+        {text.trim() === '' ? (
+          <span>Write a script to see a time estimate.</span>
+        ) : estimating ? (
+          <span>
+            <Loader2 size={12} className="claude-spin" /> estimating…
+          </span>
+        ) : estimate ? (
+          <span>
+            {estimate.words ?? 0} words · ~{formatEta(estimate.audioSeconds ?? 0)} of audio · ~
+            {formatEta(estimate.etaSeconds)} to generate ({estimate.backend})
+          </span>
+        ) : (
+          <span>No estimate available.</span>
+        )}
+      </div>
+      {estimate?.speech === false && (
+        <ErrorRow
+          text={
+            'No speech model here: running would generate word-shaped TONE BURSTS, not a voice — useful only ' +
+            `for timing. ${estimate.note ?? 'Install kokoro into the Python the app launches.'}`
+          }
+        />
+      )}
+      <button className="primary aitools-run" disabled={text.trim() === '' || busy} onClick={() => void run()}>
+        <Play size={14} />
+        Generate
+      </button>
+      {status && busy && <JobProgress status={status} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'done' && (
+        <div className="aitools-silence-result">
+          <div className="aitools-result">
+            <Check size={13} className="ok" />
+            <span>
+              {isSpeech ? 'Voiceover generated' : 'Tone bursts generated (NOT speech)'}
+              {durationSeconds !== null && ` · ${durationSeconds.toFixed(2)}s`}
+              {ranBackend !== null && ` · backend: ${ranBackend}`} · in the bin as {newMediaId ?? '—'}
+            </span>
+          </div>
+          {!isSpeech && (
+            <ErrorRow
+              text={
+                note ??
+                'The mock backend ran: this file is word-shaped tone bursts, not a voice. It is here so ' +
+                  'placement and timing can be checked — install kokoro for real speech.'
+              }
+            />
+          )}
+          {newMediaId !== null && (
+            <button disabled={placing || placed !== null || summary === null} onClick={() => void placeAtPlayhead()}>
+              <Plus size={13} />
+              {placed ?? (placing ? 'Placing…' : `Place on an audio track at ${formatClock(playhead)}`)}
+            </button>
+          )}
+        </div>
+      )}
+      {error && <ErrorRow text={error} />}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /* Workspace shell                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -979,10 +1433,12 @@ export function AiToolsWorkspace() {
             </div>
           ) : (
             <>
-              <div className="panel-header aitools-media-header">
-                Media
-                <MediaSelect items={items} value={mediaId} onChange={setMediaId} />
-              </div>
+              {!SOURCELESS_MODULES.has(activeModule) && (
+                <div className="panel-header aitools-media-header">
+                  Media
+                  <MediaSelect items={items} value={mediaId} onChange={setMediaId} />
+                </div>
+              )}
               <div className="aitools-body">
                 {activeModule === 'enhance' && <EnhanceModule mediaId={mediaId} />}
                 {activeModule === 'voice' && <VoiceModule mediaId={mediaId} />}
@@ -991,6 +1447,8 @@ export function AiToolsWorkspace() {
                 {activeModule === 'beats' && <BeatsModule mediaId={mediaId} />}
                 {activeModule === 'clips' && <ClipsModule mediaId={mediaId} />}
                 {activeModule === 'silence' && <SilenceModule mediaId={mediaId} />}
+                {activeModule === 'fillers' && <FillersModule mediaId={mediaId} />}
+                {activeModule === 'tts' && <VoiceoverModule />}
               </div>
             </>
           )}
