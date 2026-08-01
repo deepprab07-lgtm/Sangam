@@ -275,6 +275,31 @@ export const SANGAM_SCHEMA_V1 = {
         additionalProperties: false,
       },
     },
+    markers: {
+      type: 'object',
+      propertyNames: { pattern: '^mk_[A-Za-z0-9]+$' },
+      additionalProperties: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^mk_[A-Za-z0-9]+$' },
+          time: nonNegativeRationalTime,
+          name: { type: 'string' },
+          color: { enum: ['white', 'cyan', 'green', 'yellow', 'orange', 'purple', 'blue'] },
+          dur: positiveRationalTime,
+          comment: { type: 'string' },
+        },
+        required: ['id', 'time', 'name', 'color'],
+        additionalProperties: false,
+      },
+    },
+    marks: {
+      type: 'object',
+      properties: {
+        in: nonNegativeRationalTime,
+        out: nonNegativeRationalTime,
+      },
+      additionalProperties: false,
+    },
   },
   required: ['version', 'id', 'name', 'settings', 'media', 'tracks', 'clips', 'effects', 'captionTracks'],
   additionalProperties: false,

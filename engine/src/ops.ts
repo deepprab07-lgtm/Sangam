@@ -19,19 +19,23 @@ import {
   sub,
   toSeconds,
   validateDocument,
+  ZERO,
   newCaptionItemId,
   newCaptionTrackId,
   newClipId,
   newMediaId,
   newEffectId,
   newAnimationId,
+  newMarkerId,
   newTransitionId,
   newTrackId,
   type CaptionStyleId,
   type Clip,
   BLEND_MODES,
+  MARKER_COLORS,
   type BlendMode,
   type CropParams,
+  type MarkerColor,
   type EaseKind,
   type KineticCaptionStyle,
   type MaskParams,
@@ -292,7 +296,109 @@ export type EditOp =
       y?: number;
     }
   | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
-  | { op: 'remove_transition'; opId?: string; transition: string };
+  | { op: 'remove_transition'; opId?: string; transition: string }
+  | {
+      /**
+       * Track lock / output state (Doc 01 §4.12). A LOCKED track rejects every
+       * op that would change its clips; a MUTED track contributes nothing to
+       * the render — no audio from an audio track, no picture from a video one
+       * (Premiere's "toggle track output" eye). Never blocked by the lock
+       * itself: unlocking a locked track has to be possible.
+       */
+      op: 'set_track_props';
+      opId?: string;
+      track: string;
+      muted?: boolean;
+      locked?: boolean;
+    }
+  | {
+      /** Add one sequence marker. Fails if a marker already sits at that time. */
+      op: 'add_marker';
+      opId?: string;
+      time: RationalTime;
+      name?: string;
+      color?: MarkerColor;
+      /** Span marker; omit for a point marker. */
+      dur?: RationalTime;
+      comment?: string;
+    }
+  | {
+      /**
+       * Bulk marker import in ONE transactional op — the shape a beat grid
+       * (hundreds of times from `detect_beats`) needs. Unlike add_marker, a
+       * time that already carries a marker is SKIPPED and counted in the
+       * warnings rather than failing the batch, so re-running a beat pass is
+       * idempotent instead of destructive. Build one of these from a job
+       * result with `planBeatMarkers` (engine/src/markers.ts).
+       */
+      op: 'add_markers';
+      opId?: string;
+      markers: Array<{
+        time: RationalTime;
+        name?: string;
+        color?: MarkerColor;
+        dur?: RationalTime;
+        comment?: string;
+      }>;
+      /** Default colour for entries that do not name one. */
+      color?: MarkerColor;
+      /** Unnamed entries become "<prefix> <n>", 1-based over the whole list. */
+      namePrefix?: string;
+    }
+  | {
+      op: 'set_marker';
+      opId?: string;
+      marker: string;
+      time?: RationalTime;
+      name?: string;
+      color?: MarkerColor;
+      /** null removes the span, making it a point marker again. */
+      dur?: RationalTime | null;
+      comment?: string | null;
+    }
+  | { op: 'remove_marker'; opId?: string; marker: string }
+  | {
+      /**
+       * The sequence in/out marks that three-point editing targets (Doc 01
+       * §4.12). null clears a mark; omitting a field leaves it alone.
+       */
+      op: 'set_marks';
+      opId?: string;
+      in?: RationalTime | null;
+      out?: RationalTime | null;
+    }
+  | {
+      /**
+       * Three-point INSERT (Doc 01 §4.12): drop the source into the sequence
+       * at the in-mark and ripple the rest of the track to the right. A clip
+       * straddling the insert point is split there, exactly like Premiere.
+       *
+       * The target range comes from the sequence marks: start = mark in,
+       * duration = (mark out - mark in) when both are set, otherwise the
+       * explicit `dur`, otherwise the whole remaining source.
+       */
+      op: 'insert_edit';
+      opId?: string;
+      track: string;
+      media: string;
+      /** Source in-point (the third of the three points); defaults to 0. */
+      in?: RationalTime;
+      /** Overrides the mark-derived duration. */
+      dur?: RationalTime;
+    }
+  | {
+      /**
+       * Three-point OVERWRITE: the source replaces whatever occupies the
+       * target range on that track. Nothing ripples — clips outside the range
+       * do not move; clips inside it are trimmed, split or removed.
+       */
+      op: 'overwrite_edit';
+      opId?: string;
+      track: string;
+      media: string;
+      in?: RationalTime;
+      dur?: RationalTime;
+    };
 
 export interface OpResult {
   op: string;
@@ -342,6 +448,30 @@ function getClip(doc: SangamDocument, id: string): Clip {
 
 function clipEnd(clip: Clip): RationalTime {
   return add(clip.start, clip.dur);
+}
+
+/**
+ * A locked track rejects every op that would change its clips (Doc 01 §4.12).
+ * This is the single gate — every mutating op routes through it so "locked"
+ * cannot mean one thing for a drag and another for Claude.
+ */
+function assertUnlocked(track: Track): void {
+  if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+}
+
+function assertClipUnlocked(doc: SangamDocument, clip: Clip): void {
+  assertUnlocked(getTrack(doc, clip.track));
+}
+
+/** The clip whose fx list carries this effect, if any (effects are addressed by id). */
+function clipCarryingEffect(doc: SangamDocument, effectId: string): Clip | undefined {
+  return Object.values(doc.clips).find((c) => (c.fx as string[]).includes(effectId));
+}
+
+/** Lock check for an op addressed by effect id rather than by clip. */
+function assertEffectUnlocked(doc: SangamDocument, effectId: string): void {
+  const clip = clipCarryingEffect(doc, effectId);
+  if (clip) assertClipUnlocked(doc, clip);
 }
 
 function trackClipsSorted(doc: SangamDocument, track: Track): Clip[] {
@@ -447,6 +577,148 @@ function addVirtualClip(
   return id;
 }
 
+/** Media kind → the only track kind it can be edited onto. */
+function laneKindForMedia(kind: string): 'video' | 'audio' {
+  return kind === 'audio' ? 'audio' : 'video';
+}
+
+/**
+ * Three-point editing (Doc 01 §4.12). The three points are the source
+ * in-point, the sequence in-mark and the sequence out-mark; the fourth
+ * (source out) is derived. `insert` ripples the target track right and splits
+ * whatever straddles the insert point; `overwrite` leaves the track's timing
+ * alone and consumes what sits under the target range.
+ */
+function threePointEdit(
+  doc: SangamDocument,
+  op: { track: string; media: string; in?: RationalTime; dur?: RationalTime },
+  mode: 'insert' | 'overwrite',
+  result: OpResult,
+): void {
+  const track = getTrack(doc, op.track);
+  assertUnlocked(track);
+  const media = doc.media[op.media];
+  if (!media) fail('ref.missing_media', `/media/${op.media}`, `media ${op.media} does not exist`);
+  if (track.kind !== laneKindForMedia(media.kind)) {
+    fail(
+      'edit.kind_mismatch',
+      `/tracks/${track.id}`,
+      `${media.kind} media cannot be edited onto ${track.kind} track ${track.id}`,
+    );
+  }
+
+  const marks = doc.marks;
+  if (marks?.in === undefined) {
+    fail(
+      'edit.no_marks',
+      '/marks',
+      `three-point editing needs a sequence in-mark — set one with set_marks first`,
+    );
+  }
+  const start = marks.in;
+  const inPoint = op.in ?? ZERO;
+  let dur: RationalTime;
+  if (op.dur !== undefined) dur = op.dur;
+  else if (marks.out !== undefined) dur = sub(marks.out, start);
+  else dur = media.kind === 'image' ? { num: 5, den: 1 } : sub(media.dur, inPoint);
+  if (dur.num <= 0) {
+    fail('edit.bad_range', '/marks', `the target range is empty (out mark must be after the in mark)`);
+  }
+  if (media.kind !== 'image' && !lte(add(inPoint, dur), media.dur)) {
+    fail(
+      'edit.past_media_end',
+      `/media/${media.id}`,
+      `source range ${toSeconds(inPoint).toFixed(3)}s + ${toSeconds(dur).toFixed(3)}s runs past ` +
+        `media ${media.id} (${toSeconds(media.dur).toFixed(3)}s)`,
+    );
+  }
+  const end = add(start, dur);
+
+  if (mode === 'insert') {
+    // A clip straddling the insert point is split there, exactly like
+    // Premiere — the tail then rides the ripple with everything after it.
+    for (const clip of trackClipsSorted(doc, track)) {
+      if (lt(clip.start, start) && lt(start, clipEnd(clip))) {
+        const headDur = sub(start, clip.start);
+        const id = newClipId();
+        doc.clips[id] = {
+          ...structuredClone(clip),
+          id,
+          in: add(clip.in, mul(headDur, clip.speed)),
+          dur: sub(clip.dur, headDur),
+          start,
+          fx: [...clip.fx],
+        };
+        clip.dur = headDur;
+        track.clips.push(id);
+        result.created.push(id);
+        break;
+      }
+    }
+    rippleShift(doc, track, start, dur);
+  } else {
+    for (const clip of trackClipsSorted(doc, track)) {
+      const cEnd = clipEnd(clip);
+      if (lte(cEnd, start) || lte(end, clip.start)) continue;
+      const keepsHead = lt(clip.start, start);
+      const keepsTail = lt(end, cEnd);
+      if (keepsHead && keepsTail) {
+        // The range bites a hole out of the middle: head keeps the clip id,
+        // the tail becomes a new clip on the far side.
+        const id = newClipId();
+        doc.clips[id] = {
+          ...structuredClone(clip),
+          id,
+          in: add(clip.in, mul(sub(end, clip.start), clip.speed)),
+          dur: sub(cEnd, end),
+          start: end,
+          fx: [...clip.fx],
+        };
+        track.clips.push(id);
+        result.created.push(id);
+        clip.dur = sub(start, clip.start);
+      } else if (keepsHead) {
+        clip.dur = sub(start, clip.start);
+      } else if (keepsTail) {
+        clip.in = add(clip.in, mul(sub(end, clip.start), clip.speed));
+        clip.dur = sub(cEnd, end);
+        clip.start = end;
+      } else {
+        track.clips = track.clips.filter((cid) => cid !== clip.id);
+        delete doc.clips[clip.id];
+        result.warnings.push(`overwrote clip ${clip.id}`);
+      }
+    }
+  }
+
+  const id = newClipId();
+  doc.clips[id] = {
+    id,
+    track: track.id,
+    media: media.id,
+    in: inPoint,
+    dur,
+    start,
+    fx: [],
+    speed: { num: 1, den: 1 },
+    volume: 1,
+  };
+  track.clips.push(id);
+  resortTrack(doc, track);
+  result.created.push(id);
+}
+
+/** The marker sitting exactly at `time`, if any (one marker per instant). */
+function markerAt(doc: SangamDocument, time: RationalTime, exceptId?: string) {
+  return Object.values(doc.markers ?? {}).find((m) => m.id !== exceptId && cmp(m.time, time) === 0);
+}
+
+function assertMarkerColor(color: string, path: string): asserts color is MarkerColor {
+  if (!(MARKER_COLORS as readonly string[]).includes(color)) {
+    fail('marker.bad_color', path, `unknown marker colour "${color}" — one of ${MARKER_COLORS.join(', ')}`);
+  }
+}
+
 /** Seconds → a rational at millisecond resolution (the document's convention). */
 function fromSecondsExact(seconds: number): RationalTime {
   return { num: Math.max(0, Math.round(seconds * 1000)), den: 1000 };
@@ -476,7 +748,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_clip': {
       const track = getTrack(doc, op.track);
-      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      assertUnlocked(track);
       const media = doc.media[op.media];
       if (!media) fail('ref.missing_media', `/media/${op.media}`, `media ${op.media} does not exist`);
       const inPoint = op.in ?? { num: 0, den: 1 };
@@ -534,7 +806,8 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       const clip = getClip(doc, op.clip);
       const fromTrack = getTrack(doc, clip.track);
       const toTrack = op.track ? getTrack(doc, op.track) : fromTrack;
-      if (toTrack.locked) fail('track.locked', `/tracks/${toTrack.id}`, `track ${toTrack.id} is locked`);
+      assertUnlocked(fromTrack);
+      assertUnlocked(toTrack);
       if (toTrack.kind !== fromTrack.kind) {
         fail(
           'move.kind_mismatch',
@@ -557,6 +830,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     case 'trim_clip': {
       const clip = getClip(doc, op.clip);
       const track = getTrack(doc, clip.track);
+      assertUnlocked(track);
       const media = doc.media[clip.media];
       if (!media) fail('ref.missing_media', `/clips/${clip.id}`, `clip media missing`);
       const oldEnd = clipEnd(clip);
@@ -610,6 +884,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     case 'split_clip': {
       const clip = getClip(doc, op.clip);
       const track = getTrack(doc, clip.track);
+      assertUnlocked(track);
       if (!(lt(clip.start, op.at) && lt(op.at, clipEnd(clip)))) {
         fail(
           'split.outside_clip',
@@ -639,6 +914,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     case 'delete_clip': {
       const clip = getClip(doc, op.clip);
       const track = getTrack(doc, clip.track);
+      assertUnlocked(track);
       const gap = clip.dur;
       const from = clipEnd(clip);
       track.clips = track.clips.filter((cid) => cid !== clip.id);
@@ -651,6 +927,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'set_clip_props': {
       const clip = getClip(doc, op.clip);
+      assertClipUnlocked(doc, clip);
       if (op.crop !== undefined) {
         if (op.crop === null) delete clip.crop;
         else clip.crop = op.crop;
@@ -685,6 +962,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_effect': {
       const clip = getClip(doc, op.clip);
+      assertClipUnlocked(doc, clip);
       const id = newEffectId();
       doc.effects[id] = { id, type: op.type, params: op.params };
       clip.fx.push(id);
@@ -697,6 +975,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (!effect) {
         fail('ref.missing_effect', `/effects/${op.effect}`, `effect ${op.effect} does not exist`);
       }
+      assertEffectUnlocked(doc, op.effect);
       effect.params = op.params;
       return result;
     }
@@ -705,6 +984,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (!(op.effect in doc.effects)) {
         fail('ref.missing_effect', `/effects/${op.effect}`, `effect ${op.effect} does not exist`);
       }
+      assertEffectUnlocked(doc, op.effect);
       delete doc.effects[op.effect];
       for (const clip of Object.values(doc.clips)) {
         clip.fx = clip.fx.filter((fxId) => fxId !== op.effect);
@@ -752,6 +1032,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_transition': {
       const from = getClip(doc, op.fromClip);
+      assertClipUnlocked(doc, from);
       const id = newTransitionId();
       doc.transitions ??= {};
       doc.transitions[id] = {
@@ -769,6 +1050,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'slip_clip': {
       const clip = getClip(doc, op.clip);
+      assertClipUnlocked(doc, clip);
       const media = doc.media[clip.media];
       if (!media) fail('ref.missing_media', `/clips/${clip.id}`, `clip media missing`);
       const newIn = add(clip.in, mul(op.delta, clip.speed));
@@ -792,7 +1074,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     case 'slide_clip': {
       const clip = getClip(doc, op.clip);
       const track = getTrack(doc, clip.track);
-      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      assertUnlocked(track);
       const newStart = add(clip.start, op.delta);
       if (newStart.num < 0) {
         fail('slide.before_zero', `/clips/${clip.id}`, `slide would move the clip before 0`);
@@ -856,7 +1138,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     case 'ramp_speed': {
       const clip = getClip(doc, op.clip);
       const track = getTrack(doc, clip.track);
-      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      assertUnlocked(track);
       if (op.segments.length === 0) {
         fail('ramp.no_segments', `/clips/${clip.id}`, `ramp_speed needs at least one segment`);
       }
@@ -919,7 +1201,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_adjustment_clip': {
       const track = getTrack(doc, op.track);
-      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      assertUnlocked(track);
       if (track.kind !== 'video') {
         fail('adjustment.not_video_track', `/tracks/${track.id}`, `adjustment layers live on video tracks`);
       }
@@ -964,6 +1246,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (!effect) {
         fail('ref.missing_effect', `/effects/${op.effect}`, `effect ${op.effect} does not exist`);
       }
+      assertEffectUnlocked(doc, op.effect);
       if (!(op.param in effect.params)) {
         fail(
           'animation.unknown_param',
@@ -1014,13 +1297,14 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
           `animation ${op.animation} does not exist`,
         );
       }
+      assertEffectUnlocked(doc, doc.animations[op.animation]!.effect);
       delete doc.animations[op.animation];
       return result;
     }
 
     case 'add_text_clip': {
       const track = getTrack(doc, op.track);
-      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      assertUnlocked(track);
       if (track.kind !== 'video') {
         fail('text.not_video_track', `/tracks/${track.id}`, `text layers live on video tracks`);
       }
@@ -1079,7 +1363,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_shape_clip': {
       const track = getTrack(doc, op.track);
-      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      assertUnlocked(track);
       if (track.kind !== 'video') {
         fail('shape.not_video_track', `/tracks/${track.id}`, `shape layers live on video tracks`);
       }
@@ -1180,7 +1464,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_kinetic_captions': {
       const track = getTrack(doc, op.track);
-      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      assertUnlocked(track);
       if (track.kind !== 'video') {
         fail('kinetic.not_video_track', `/tracks/${track.id}`, `caption layers live on video tracks`);
       }
@@ -1268,6 +1552,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
           `transition ${op.transition} does not exist`,
         );
       }
+      assertUnlocked(getTrack(doc, tr.track));
       if (op.kind !== undefined) tr.kind = op.kind;
       if (op.dur !== undefined) tr.dur = op.dur;
       return result;
@@ -1281,7 +1566,161 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
           `transition ${op.transition} does not exist`,
         );
       }
+      assertUnlocked(getTrack(doc, doc.transitions[op.transition]!.track));
       delete doc.transitions[op.transition];
+      return result;
+    }
+
+    case 'set_track_props': {
+      // Deliberately NOT gated by assertUnlocked: this is the op that unlocks.
+      const track = getTrack(doc, op.track);
+      if (op.muted !== undefined) track.muted = op.muted;
+      if (op.locked !== undefined) track.locked = op.locked;
+      return result;
+    }
+
+    case 'add_marker': {
+      if (op.time.num < 0) fail('marker.bad_time', '/markers', `marker time must be >= 0`);
+      const color = op.color ?? 'cyan';
+      assertMarkerColor(color, '/markers');
+      if (op.dur !== undefined && op.dur.num <= 0) {
+        fail('marker.bad_duration', '/markers', `a span marker needs a positive duration`);
+      }
+      const clash = markerAt(doc, op.time);
+      if (clash) {
+        fail(
+          'marker.duplicate_time',
+          `/markers/${clash.id}`,
+          `marker ${clash.id} ("${clash.name}") already sits at ${toSeconds(op.time).toFixed(3)}s`,
+        );
+      }
+      doc.markers ??= {};
+      const id = newMarkerId();
+      doc.markers[id] = {
+        id,
+        time: op.time,
+        name: op.name ?? `Marker ${Object.keys(doc.markers).length + 1}`,
+        color,
+        ...(op.dur !== undefined ? { dur: op.dur } : {}),
+        ...(op.comment !== undefined ? { comment: op.comment } : {}),
+      };
+      result.created.push(id);
+      return result;
+    }
+
+    case 'add_markers': {
+      if (op.markers.length === 0) {
+        fail('marker.no_markers', '/markers', `add_markers needs at least one marker`);
+      }
+      const fallbackColor = op.color ?? 'cyan';
+      assertMarkerColor(fallbackColor, '/markers');
+      doc.markers ??= {};
+      const prefix = op.namePrefix ?? 'Marker';
+      let skipped = 0;
+      op.markers.forEach((entry, i) => {
+        if (entry.time.num < 0) fail('marker.bad_time', '/markers', `marker time must be >= 0`);
+        if (entry.dur !== undefined && entry.dur.num <= 0) {
+          fail('marker.bad_duration', '/markers', `a span marker needs a positive duration`);
+        }
+        // Re-running a beat pass must not stack a second grid on the first.
+        if (markerAt(doc, entry.time)) {
+          skipped++;
+          return;
+        }
+        const color = entry.color ?? fallbackColor;
+        assertMarkerColor(color, '/markers');
+        const id = newMarkerId();
+        doc.markers![id] = {
+          id,
+          time: entry.time,
+          name: entry.name ?? `${prefix} ${i + 1}`,
+          color,
+          ...(entry.dur !== undefined ? { dur: entry.dur } : {}),
+          ...(entry.comment !== undefined ? { comment: entry.comment } : {}),
+        };
+        result.created.push(id);
+      });
+      if (skipped > 0) {
+        result.warnings.push(`${skipped} marker(s) skipped: a marker already sits at that time`);
+      }
+      return result;
+    }
+
+    case 'set_marker': {
+      const marker = doc.markers?.[op.marker];
+      if (!marker) {
+        fail('ref.missing_marker', `/markers/${op.marker}`, `marker ${op.marker} does not exist`);
+      }
+      if (op.time !== undefined) {
+        if (op.time.num < 0) fail('marker.bad_time', `/markers/${marker.id}`, `marker time must be >= 0`);
+        const clash = markerAt(doc, op.time, marker.id);
+        if (clash) {
+          fail(
+            'marker.duplicate_time',
+            `/markers/${clash.id}`,
+            `marker ${clash.id} ("${clash.name}") already sits at ${toSeconds(op.time).toFixed(3)}s`,
+          );
+        }
+        marker.time = op.time;
+      }
+      if (op.name !== undefined) marker.name = op.name;
+      if (op.color !== undefined) {
+        assertMarkerColor(op.color, `/markers/${marker.id}`);
+        marker.color = op.color;
+      }
+      if (op.dur !== undefined) {
+        if (op.dur === null) delete marker.dur;
+        else {
+          if (op.dur.num <= 0) {
+            fail('marker.bad_duration', `/markers/${marker.id}`, `a span marker needs a positive duration`);
+          }
+          marker.dur = op.dur;
+        }
+      }
+      if (op.comment !== undefined) {
+        if (op.comment === null) delete marker.comment;
+        else marker.comment = op.comment;
+      }
+      return result;
+    }
+
+    case 'remove_marker': {
+      if (!doc.markers || !(op.marker in doc.markers)) {
+        fail('ref.missing_marker', `/markers/${op.marker}`, `marker ${op.marker} does not exist`);
+      }
+      delete doc.markers[op.marker];
+      return result;
+    }
+
+    case 'set_marks': {
+      const marks = doc.marks ?? {};
+      if (op.in !== undefined) {
+        if (op.in === null) delete marks.in;
+        else {
+          if (op.in.num < 0) fail('marks.bad_time', '/marks', `mark in must be >= 0`);
+          marks.in = op.in;
+        }
+      }
+      if (op.out !== undefined) {
+        if (op.out === null) delete marks.out;
+        else {
+          if (op.out.num < 0) fail('marks.bad_time', '/marks', `mark out must be >= 0`);
+          marks.out = op.out;
+        }
+      }
+      // An empty marks object is noise in the file; drop it.
+      if (marks.in === undefined && marks.out === undefined) delete doc.marks;
+      else doc.marks = marks;
+      return result;
+    }
+
+    case 'insert_edit': {
+      threePointEdit(doc, op, 'insert', result);
+      return result;
+    }
+
+    case 'overwrite_edit': {
+      threePointEdit(doc, op, 'overwrite', result);
       return result;
     }
 

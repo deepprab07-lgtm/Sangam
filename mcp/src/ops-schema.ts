@@ -15,6 +15,8 @@ const SHAPE_KIND_NAMES = ['rectangle', 'ellipse', 'polygon', 'star'] as const;
 const RANGE_SHAPE_NAMES = ['square', 'ramp_up', 'ramp_down', 'triangle', 'smooth'] as const;
 const RANGE_UNIT_NAMES = ['characters', 'percent'] as const;
 const KINETIC_STYLE_NAMES = ['kinetic_word_pop', 'kinetic_typewriter', 'kinetic_rise'] as const;
+/** Marker colours, mirroring formats/src/types.ts — no red (Doc 04 reserves it). */
+const MARKER_COLOR_NAMES = ['white', 'cyan', 'green', 'yellow', 'orange', 'purple', 'blue'] as const;
 
 export const captionStyleInput = z.enum([
   'karaoke_fill',
@@ -230,6 +232,73 @@ export const editOpInput = z.discriminatedUnion('op', [
     op: z.literal('remove_transition'),
     opId,
     transition: z.string(),
+  }),
+  z.object({
+    op: z.literal('set_track_props'),
+    opId,
+    track: z.string(),
+    muted: z.boolean().optional().describe('Muted: no audio, and no picture from a video track.'),
+    locked: z.boolean().optional().describe('Locked tracks reject every op that changes their clips.'),
+  }),
+  z.object({
+    op: z.literal('add_marker'),
+    opId,
+    time: timeInput.describe('Sequence time. One marker per instant.'),
+    name: z.string().optional(),
+    color: z.enum(MARKER_COLOR_NAMES).optional(),
+    dur: timeInput.optional().describe('Span marker; omit for a point marker.'),
+    comment: z.string().optional(),
+  }),
+  z.object({
+    op: z.literal('add_markers'),
+    opId,
+    markers: z
+      .array(
+        z.strictObject({
+          time: timeInput,
+          name: z.string().optional(),
+          color: z.enum(MARKER_COLOR_NAMES).optional(),
+          dur: timeInput.optional(),
+          comment: z.string().optional(),
+        }),
+      )
+      .min(1)
+      .describe('Bulk import (beat grids, chapters). Times already marked are skipped, not rejected.'),
+    color: z.enum(MARKER_COLOR_NAMES).optional(),
+    namePrefix: z.string().optional().describe('Unnamed entries become "<prefix> <n>".'),
+  }),
+  z.object({
+    op: z.literal('set_marker'),
+    opId,
+    marker: z.string(),
+    time: timeInput.optional(),
+    name: z.string().optional(),
+    color: z.enum(MARKER_COLOR_NAMES).optional(),
+    dur: timeInput.nullable().optional().describe('null makes it a point marker again.'),
+    comment: z.string().nullable().optional(),
+  }),
+  z.object({ op: z.literal('remove_marker'), opId, marker: z.string() }),
+  z.object({
+    op: z.literal('set_marks'),
+    opId,
+    in: timeInput.nullable().optional().describe('Sequence in-mark; null clears it.'),
+    out: timeInput.nullable().optional().describe('Sequence out-mark; null clears it.'),
+  }),
+  z.object({
+    op: z.literal('insert_edit'),
+    opId,
+    track: z.string(),
+    media: z.string(),
+    in: timeInput.optional().describe('Source in-point; defaults to 0.'),
+    dur: timeInput.optional().describe('Overrides the mark-derived target duration.'),
+  }),
+  z.object({
+    op: z.literal('overwrite_edit'),
+    opId,
+    track: z.string(),
+    media: z.string(),
+    in: timeInput.optional(),
+    dur: timeInput.optional(),
   }),
   z.object({
     op: z.literal('add_caption_track'),
@@ -547,6 +616,75 @@ export function toEditOp(input: EditOpInput): EditOp {
         op: 'remove_transition',
         transition: input.transition,
       };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'set_track_props': {
+      const out: Extract<EditOp, { op: 'set_track_props' }> = { op: 'set_track_props', track: input.track };
+      if (input.muted !== undefined) out.muted = input.muted;
+      if (input.locked !== undefined) out.locked = input.locked;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_marker': {
+      const out: Extract<EditOp, { op: 'add_marker' }> = {
+        op: 'add_marker',
+        time: toRational(input.time),
+      };
+      if (input.name !== undefined) out.name = input.name;
+      if (input.color !== undefined) out.color = input.color;
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.comment !== undefined) out.comment = input.comment;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_markers': {
+      const out: Extract<EditOp, { op: 'add_markers' }> = {
+        op: 'add_markers',
+        markers: input.markers.map((m) => ({
+          time: toRational(m.time),
+          ...(m.name !== undefined ? { name: m.name } : {}),
+          ...(m.color !== undefined ? { color: m.color } : {}),
+          ...(m.dur !== undefined ? { dur: toRational(m.dur) } : {}),
+          ...(m.comment !== undefined ? { comment: m.comment } : {}),
+        })),
+      };
+      if (input.color !== undefined) out.color = input.color;
+      if (input.namePrefix !== undefined) out.namePrefix = input.namePrefix;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'set_marker': {
+      const out: Extract<EditOp, { op: 'set_marker' }> = { op: 'set_marker', marker: input.marker };
+      if (input.time !== undefined) out.time = toRational(input.time);
+      if (input.name !== undefined) out.name = input.name;
+      if (input.color !== undefined) out.color = input.color;
+      if (input.dur !== undefined) out.dur = input.dur === null ? null : toRational(input.dur);
+      if (input.comment !== undefined) out.comment = input.comment;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'remove_marker': {
+      const out: Extract<EditOp, { op: 'remove_marker' }> = { op: 'remove_marker', marker: input.marker };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'set_marks': {
+      const out: Extract<EditOp, { op: 'set_marks' }> = { op: 'set_marks' };
+      if (input.in !== undefined) out.in = input.in === null ? null : toRational(input.in);
+      if (input.out !== undefined) out.out = input.out === null ? null : toRational(input.out);
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'insert_edit':
+    case 'overwrite_edit': {
+      const out: Extract<EditOp, { op: 'insert_edit' | 'overwrite_edit' }> = {
+        op: input.op,
+        track: input.track,
+        media: input.media,
+      };
+      if (input.in !== undefined) out.in = toRational(input.in);
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

@@ -14,6 +14,7 @@ import {
   type Clip,
   type CropParams,
   type RationalTime,
+  type MarkerColor,
   type SangamDocument,
   type Track,
   type TransitionKind,
@@ -129,6 +130,13 @@ export interface TimelineSummary {
     id: string;
     kind: string;
     name: string;
+    /**
+     * Track state (Doc 01 §4.12). Optional in the TYPE for the same reason the
+     * document fields are additive — a summary built before this existed still
+     * satisfies it — but `summarizeTimeline` always emits both.
+     */
+    muted?: boolean;
+    locked?: boolean;
     clipCount: number;
     clips: Array<{
       id: string;
@@ -162,6 +170,22 @@ export interface TimelineSummary {
     clip: string | null;
     keyframes: Array<{ atSeconds: number; value: number; ease: string }>;
   }>;
+  /**
+   * Sequence markers (Doc 01 §4.12), sorted by time. Always emitted (possibly
+   * empty) by summarizeTimeline; optional in the type so older fixtures and
+   * clients keep type-checking.
+   */
+  markers?: Array<{
+    id: string;
+    atSeconds: number;
+    name: string;
+    color: MarkerColor;
+    /** Present only on span markers. */
+    durSeconds?: number;
+    comment?: string;
+  }>;
+  /** The sequence in/out marks that three-point editing targets. */
+  marks?: { inSeconds: number | null; outSeconds: number | null };
   /** Transitions sitting on cuts (Doc 01 §4.7); empty when the doc has none. */
   transitions: Array<{
     id: string;
@@ -194,6 +218,8 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
       id: track.id,
       kind: track.kind,
       name: track.name,
+      muted: track.muted,
+      locked: track.locked,
       clipCount: track.clips.length,
       clips: track.clips
         .map((cid) => doc.clips[cid])
@@ -232,6 +258,20 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
         ease: k.ease as string,
       })),
     })),
+    markers: Object.values(doc.markers ?? {})
+      .sort((a, b) => cmp(a.time, b.time))
+      .map((m) => ({
+        id: m.id,
+        atSeconds: toSeconds(m.time),
+        name: m.name,
+        color: m.color,
+        ...(m.dur !== undefined ? { durSeconds: toSeconds(m.dur) } : {}),
+        ...(m.comment !== undefined ? { comment: m.comment } : {}),
+      })),
+    marks: {
+      inSeconds: doc.marks?.in !== undefined ? toSeconds(doc.marks.in) : null,
+      outSeconds: doc.marks?.out !== undefined ? toSeconds(doc.marks.out) : null,
+    },
     transitions: Object.values(doc.transitions ?? {}).map((tr) => {
       const fromClip = doc.clips[tr.fromClip];
       const cutSeconds = fromClip !== undefined ? toSeconds(add(fromClip.start, fromClip.dur)) : 0;

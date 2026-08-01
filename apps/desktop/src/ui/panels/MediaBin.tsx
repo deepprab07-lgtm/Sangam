@@ -28,7 +28,7 @@ function KindBadge({ kind }: { kind: string }) {
 }
 
 export function MediaBin() {
-  const { summary, playhead, mutate, refresh } = useProject();
+  const { summary, playhead, mutate, refresh, setSourceMediaId } = useProject();
   const { items, error: listError } = useMediaList();
   const fps = parseFps(summary?.settings.fps);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -244,7 +244,12 @@ export function MediaBin() {
                 window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: payload }));
               }}
               onDragEnd={() => window.dispatchEvent(new CustomEvent('sangam:media-drag', { detail: null }))}
-              onClick={() => setSelectedId(item.id === selectedId ? null : item.id)}
+              onClick={() => {
+                const next = item.id === selectedId ? null : item.id;
+                setSelectedId(next);
+                // The bin selection IS the source clip for three-point edits.
+                setSourceMediaId(next);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') setSelectedId(item.id);
               }}

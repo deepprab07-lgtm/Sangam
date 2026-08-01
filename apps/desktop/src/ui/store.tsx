@@ -28,9 +28,12 @@ export interface ProjectState {
   snap: boolean;
   /** Timeline zoom, in pixels per second. */
   zoom: number;
-  /** In/out marks on the timeline ruler, seconds (null = unset). */
-  markIn: number | null;
-  markOut: number | null;
+  /**
+   * The bin item acting as the SOURCE for three-point edits (Premiere's
+   * source monitor clip). View state, unlike the sequence in/out marks, which
+   * live in the document (summary.marks) because they are part of the edit.
+   */
+  sourceMediaId: string | null;
   /** Monotonic counter bumped after every mutation; viewers re-render frames off it. */
   revision: number;
   /**
@@ -49,8 +52,7 @@ interface ProjectApi extends ProjectState {
   setTool: (tool: 'select' | 'razor' | 'slip' | 'slide') => void;
   setSnap: (snap: boolean) => void;
   setZoom: (pxPerSec: number) => void;
-  setMarkIn: (seconds: number | null) => void;
-  setMarkOut: (seconds: number | null) => void;
+  setSourceMediaId: (id: string | null) => void;
 }
 
 const ProjectContext = createContext<ProjectApi | null>(null);
@@ -62,8 +64,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [tool, setTool] = useState<'select' | 'razor' | 'slip' | 'slide'>('select');
   const [snap, setSnap] = useState(true);
   const [zoom, setZoom] = useState(80);
-  const [markIn, setMarkIn] = useState<number | null>(null);
-  const [markOut, setMarkOut] = useState<number | null>(null);
+  const [sourceMediaId, setSourceMediaId] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [hostDown, setHostDown] = useState(false);
   const refreshing = useRef(false);
@@ -157,8 +158,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       tool,
       snap,
       zoom,
-      markIn,
-      markOut,
+      sourceMediaId,
       revision,
       hostDown,
       refresh,
@@ -168,10 +168,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       setTool,
       setSnap,
       setZoom,
-      setMarkIn,
-      setMarkOut,
+      setSourceMediaId,
     }),
-    [summary, playhead, selectedClipId, tool, snap, zoom, markIn, markOut, revision, hostDown, refresh, mutate],
+    [summary, playhead, selectedClipId, tool, snap, zoom, sourceMediaId, revision, hostDown, refresh, mutate],
   );
 
   return <ProjectContext.Provider value={value}>{children}</ProjectContext.Provider>;

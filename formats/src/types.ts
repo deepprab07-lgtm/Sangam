@@ -273,6 +273,68 @@ export interface Transition {
   dur: RationalTime;
 }
 
+export type MarkerId = `mk_${string}`;
+
+/**
+ * Marker colours (Doc 01 §4.12 "clip/sequence markers with colors and
+ * comments"). Deliberately WITHOUT red: Doc 04 reserves red for the playhead,
+ * primary actions, recording and Claude presence, and a timeline where a
+ * marker and the playhead are the same red is a timeline where neither means
+ * anything. Premiere's marker palette does include red; ours trades that one
+ * swatch for a legible design system.
+ */
+export const MARKER_COLORS = [
+  'white',
+  'cyan',
+  'green',
+  'yellow',
+  'orange',
+  'purple',
+  'blue',
+] as const;
+
+export type MarkerColor = (typeof MARKER_COLORS)[number];
+
+/**
+ * A SEQUENCE marker: a named, coloured point (or span) on the timeline.
+ *
+ * Premiere has both sequence markers and clip markers. v1 ships sequence
+ * markers only, because every job markers exist to do here is a sequence job:
+ * beat grids from `detect_beats`, chapter points, "fix this" notes, and the
+ * fourth snapping candidate. Clip markers are the smaller half of the feature
+ * and carry a real design constraint — like keyframe animations, they must be
+ * CLIP-RELATIVE so they survive moves, trims and ripples — so they arrive
+ * additively later as an optional `clip` field plus clip-relative `time`,
+ * rather than being half-built now with sequence time and silently sliding
+ * off their footage the first time someone ripples a cut.
+ *
+ * Track-level markers were not considered: Premiere has none, and a marker
+ * that belongs to one lane of a stack is a clip marker wearing a hat.
+ */
+export interface Marker {
+  id: MarkerId;
+  /** Position in SEQUENCE time. */
+  time: RationalTime;
+  name: string;
+  color: MarkerColor;
+  /** Span markers (Premiere's duration markers); absent = a point marker. */
+  dur?: RationalTime;
+  /** Free-text comment. */
+  comment?: string;
+}
+
+/**
+ * Sequence in/out marks — the target range of three-point editing (Doc 01
+ * §4.12). These live in the DOCUMENT, not in UI preferences: they are part of
+ * the edit in progress, an `insert_edit` issued by Claude has to read exactly
+ * the marks the user set, and a reload must not silently move where the next
+ * insert lands.
+ */
+export interface SequenceMarks {
+  in?: RationalTime;
+  out?: RationalTime;
+}
+
 export interface SangamDocument {
   version: 1;
   id: string;
@@ -288,6 +350,10 @@ export interface SangamDocument {
   transitions?: Record<string, Transition>;
   /** Optional (additive in v1): keyframe animations driving effect params. */
   animations?: Record<string, Animation>;
+  /** Optional (additive in v1): sequence markers keyed by id. */
+  markers?: Record<string, Marker>;
+  /** Optional (additive in v1): the sequence in/out marks. */
+  marks?: SequenceMarks;
 }
 
 export function emptyDocument(id: string, name: string, settings: ProjectSettings): SangamDocument {

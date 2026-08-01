@@ -118,3 +118,60 @@ describe('validateDocument', () => {
     expect(result.issues).toEqual([]);
   });
 });
+
+describe('markers and sequence marks (additive v1)', () => {
+  it('accepts a document with no markers and no marks at all', () => {
+    const doc = baseDoc();
+    expect(doc.markers).toBeUndefined();
+    expect(doc.marks).toBeUndefined();
+    expect(validateDocument(doc).issues).toEqual([]);
+  });
+
+  it('accepts point and span markers with comments', () => {
+    const doc = baseDoc();
+    doc.markers = {
+      mk_1: { id: 'mk_1', time: rt(2, 1), name: 'Hook', color: 'cyan' },
+      mk_2: { id: 'mk_2', time: rt(5, 1), name: 'Chorus', color: 'green', dur: rt(3, 2), comment: 'lift here' },
+    };
+    doc.marks = { in: rt(1, 1), out: rt(9, 1) };
+    expect(validateDocument(doc).issues).toEqual([]);
+  });
+
+  it('rejects two markers at the same instant, however the rational is written', () => {
+    const doc = baseDoc();
+    doc.markers = {
+      mk_1: { id: 'mk_1', time: rt(3, 1), name: 'a', color: 'cyan' },
+      mk_2: { id: 'mk_2', time: rt(6, 2), name: 'b', color: 'blue' },
+    };
+    const result = validateDocument(doc);
+    expect(result.ok).toBe(false);
+    expect(result.issues[0]?.code).toBe('marker.duplicate_time');
+  });
+
+  it('rejects red (a schema enum error) and a negative marker time', () => {
+    const doc = baseDoc();
+    doc.markers = { mk_1: { id: 'mk_1', time: rt(1, 1), name: 'a', color: 'red' as never } };
+    expect(validateDocument(doc).ok).toBe(false);
+
+    const negative = baseDoc();
+    negative.markers = { mk_1: { id: 'mk_1', time: rt(-1, 1), name: 'a', color: 'cyan' } };
+    expect(validateDocument(negative).ok).toBe(false);
+  });
+
+  it('rejects an out mark that is not after the in mark', () => {
+    const doc = baseDoc();
+    doc.marks = { in: rt(5, 1), out: rt(2, 1) };
+    const result = validateDocument(doc);
+    expect(result.ok).toBe(false);
+    expect(result.issues[0]?.code).toBe('marks.inverted');
+  });
+
+  it('allows a lone in mark or a lone out mark', () => {
+    const onlyIn = baseDoc();
+    onlyIn.marks = { in: rt(5, 1) };
+    expect(validateDocument(onlyIn).issues).toEqual([]);
+    const onlyOut = baseDoc();
+    onlyOut.marks = { out: rt(5, 1) };
+    expect(validateDocument(onlyOut).issues).toEqual([]);
+  });
+});

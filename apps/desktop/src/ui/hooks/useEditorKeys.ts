@@ -13,6 +13,11 @@ export interface EditorKeyHandlers {
   /** I / O — set in/out marks at the playhead. */
   onSetIn?: () => void;
   onSetOut?: () => void;
+  /** M — add a marker at the playhead. */
+  onAddMarker?: () => void;
+  /** , / . — three-point insert / overwrite from the source clip. */
+  onInsertEdit?: () => void;
+  onOverwriteEdit?: () => void;
   /** C / V — razor / selection tool. */
   onRazorTool?: () => void;
   onSelectTool?: () => void;
@@ -92,6 +97,14 @@ export function useEditorKeys(handlers: EditorKeyHandlers, enabled = true): void
         case '\\':
           h.onZoomFit?.();
           return;
+        case ',':
+          e.preventDefault();
+          h.onInsertEdit?.();
+          return;
+        case '.':
+          e.preventDefault();
+          h.onOverwriteEdit?.();
+          return;
         default:
           break;
       }
@@ -101,6 +114,9 @@ export function useEditorKeys(handlers: EditorKeyHandlers, enabled = true): void
           return;
         case 'o':
           h.onSetOut?.();
+          return;
+        case 'm':
+          h.onAddMarker?.();
           return;
         case 'c':
           h.onRazorTool?.();

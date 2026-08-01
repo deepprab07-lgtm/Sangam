@@ -7,11 +7,17 @@
  * the tests can drive it directly.
  */
 
-export type SnapKind = 'clip-edge' | 'playhead' | 'second';
+export type SnapKind = 'clip-edge' | 'marker' | 'playhead' | 'second';
 
 export interface SnapContext {
   /** Candidate times from other clips' edges (starts and ends), seconds. */
   edges: number[];
+  /**
+   * Sequence marker times, seconds. Markers are why the magnet earns its
+   * keep: a beat grid is a hundred candidates you want cuts to land on, and
+   * hitting them by eye at 80 px/sec is not possible.
+   */
+  markers?: number[];
   /** Current playhead in seconds; null excludes it from the candidates. */
   playhead: number | null;
   /** Zoom, pixels per second — converts the pixel threshold into seconds. */
@@ -30,7 +36,7 @@ export interface SnapResult {
 }
 
 const DEFAULT_THRESHOLD_PX = 8;
-const KIND_PRIORITY: Record<SnapKind, number> = { 'clip-edge': 0, playhead: 1, second: 2 };
+const KIND_PRIORITY: Record<SnapKind, number> = { 'clip-edge': 0, marker: 1, playhead: 2, second: 3 };
 const EPS = 1e-9;
 
 function noSnap(time: number): SnapResult {
@@ -39,9 +45,9 @@ function noSnap(time: number): SnapResult {
 
 /**
  * Snap a single point in time to the nearest candidate within the pixel
- * threshold. Candidates: other clips' edges, the playhead, and the nearest
- * whole second. Nearest wins; on a tie, clip edges beat the playhead beat
- * whole seconds.
+ * threshold. Candidates: other clips' edges, sequence markers, the playhead,
+ * and the nearest whole second. Nearest wins; on a tie, clip edges beat
+ * markers beat the playhead beat whole seconds.
  */
 export function snapPoint(t: number, ctx: SnapContext): SnapResult {
   const thresholdPx = ctx.thresholdPx ?? DEFAULT_THRESHOLD_PX;
@@ -49,6 +55,7 @@ export function snapPoint(t: number, ctx: SnapContext): SnapResult {
     time,
     kind: 'clip-edge' as const,
   }));
+  for (const time of ctx.markers ?? []) candidates.push({ time, kind: 'marker' });
   if (ctx.playhead !== null) candidates.push({ time: ctx.playhead, kind: 'playhead' });
   const wholeSecond = Math.round(t);
   if (wholeSecond >= 0) candidates.push({ time: wholeSecond, kind: 'second' });

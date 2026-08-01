@@ -55,6 +55,8 @@ export type {
   TextUnitsResult,
   UnitState,
 } from './render/textanim.js';
+export { planBeatMarkers } from './markers.js';
+export type { BeatDetectionResult, BeatMarkerOptions } from './markers.js';
 export { KINETIC_STYLES } from './kinetic.js';
 export type { KineticAnimatorDef, KineticCurvePoint, KineticStyleDef } from './kinetic.js';
 export {

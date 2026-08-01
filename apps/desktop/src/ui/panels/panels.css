@@ -284,8 +284,67 @@
 .tl-ruler-row {
   height: 26px;
   position: sticky;
-  top: 0;
+  top: 18px;
   z-index: 4;
+}
+
+/* Marker strip: sits above the ruler, sticky with it. */
+.tl-markers-row {
+  height: 18px;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.tl-markers {
+  position: relative;
+  height: 100%;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.tl-marker-chip {
+  position: absolute;
+  top: 3px;
+  height: 12px;
+  width: 3px;
+  border-radius: 2px;
+  cursor: pointer;
+  display: block;
+}
+
+.tl-marker-chip:hover {
+  outline: 1px solid var(--text-bright);
+  outline-offset: 1px;
+}
+
+/* The name rides beside the flag, never inside it — a 3px chip has no room. */
+.tl-marker-label {
+  position: absolute;
+  left: 5px;
+  top: -1px;
+  font-size: 9px;
+  line-height: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tl-marker-input {
+  position: absolute;
+  top: 1px;
+  height: 16px;
+  width: 130px;
+  font-size: 10px;
+  padding: 0 4px;
+  background: var(--bg-raised-2);
+  color: var(--text-bright);
+  border: 1px solid var(--red);
+  border-radius: 4px;
+  z-index: 2;
 }
 
 .tl-lane {

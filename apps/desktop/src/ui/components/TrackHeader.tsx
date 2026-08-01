@@ -1,23 +1,60 @@
 /**
- * Track header cell: name + lock/mute toggles. apply_edits has no op for
- * track lock/mute yet, so the toggles are honest view state (they do gate
- * local drag/razor interactions) — wired to real ops when the contract grows
- * them. Sticky-left inside the scrolling timeline canvas.
+ * Track header cell: name + lock/output toggles. Both are REAL document state
+ * (apply_edits `set_track_props`): a locked track rejects every op that would
+ * change its clips, and a muted track contributes nothing to the render.
+ *
+ * One flag, two names — deliberately. `Track.muted` suppresses a track's
+ * contribution whatever its kind, but Premiere calls that two different
+ * things and puts two different icons on it: a speaker (Mute) on audio, an
+ * eye (Toggle Track Output) on video. A speaker icon that blanks your
+ * picture is a mislabelled control, so the icon and the wording follow the
+ * track kind even though the underlying state does not.
+ *
+ * The caller passes the values straight from the timeline summary.
+ * Sticky-left inside the scrolling timeline canvas.
  */
 
-import { Lock, LockOpen, Volume2, VolumeX } from 'lucide-react';
+import { Eye, EyeOff, Lock, LockOpen, Volume2, VolumeX } from 'lucide-react';
 
 export interface TrackHeaderProps {
   name: string;
   /** Short kind tag: V, A, CC. */
   kindLabel: string;
+  /** Video tracks say "hide"; audio tracks say "mute". */
+  kind?: 'video' | 'audio' | 'caption';
   locked?: boolean;
   muted?: boolean;
   onToggleLock?: () => void;
   onToggleMute?: () => void;
 }
 
-export function TrackHeader({ name, kindLabel, locked, muted, onToggleLock, onToggleMute }: TrackHeaderProps) {
+export function TrackHeader({
+  name,
+  kindLabel,
+  kind = 'video',
+  locked,
+  muted,
+  onToggleLock,
+  onToggleMute,
+}: TrackHeaderProps) {
+  const isAudio = kind === 'audio';
+  const OnIcon = isAudio ? Volume2 : Eye;
+  const OffIcon = isAudio ? VolumeX : EyeOff;
+  const label = muted
+    ? isAudio
+      ? `Unmute ${name}`
+      : `Show ${name}`
+    : isAudio
+      ? `Mute ${name}`
+      : `Hide ${name}`;
+  const tip = isAudio
+    ? muted
+      ? 'Unmute track'
+      : 'Mute track'
+    : muted
+      ? 'Show track'
+      : 'Hide track (no picture from this track)';
+
   return (
     <div className="tl-head">
       <span className="tl-head-kind muted">{kindLabel}</span>
@@ -38,13 +75,13 @@ export function TrackHeader({ name, kindLabel, locked, muted, onToggleLock, onTo
         {onToggleMute && (
           <button
             className="ghost tl-head-btn"
-            aria-label={muted ? `Unmute ${name}` : `Mute ${name}`}
+            aria-label={label}
             aria-pressed={muted === true}
-            title={muted ? 'Unmute track' : 'Mute track'}
+            title={tip}
             onClick={onToggleMute}
             style={muted ? { color: 'var(--text-bright)' } : undefined}
           >
-            {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+            {muted ? <OffIcon size={12} /> : <OnIcon size={12} />}
           </button>
         )}
       </span>

@@ -24,4 +24,5 @@ export const newCaptionTrackId = (): `cap_${string}` => `cap_${shortId()}`;
 export const newCaptionItemId = (): `w_${string}` => `w_${shortId()}`;
 export const newTransitionId = (): `tr_${string}` => `tr_${shortId()}`;
 export const newAnimationId = (): `anim_${string}` => `anim_${shortId()}`;
+export const newMarkerId = (): `mk_${string}` => `mk_${shortId()}`;
 export const newProjectId = (): string => `proj_${shortId(10)}`;

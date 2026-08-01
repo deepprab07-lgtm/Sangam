@@ -19,15 +19,21 @@ import {
 import {
   AlertTriangle,
   ArrowLeftRight,
+  ArrowLeftToLine,
+  ArrowRightToLine,
+  BetweenVerticalStart,
   ChevronsLeftRight,
+  Flag,
   Layers,
   LocateFixed,
   Magnet,
   MousePointer2,
   MoveHorizontal,
+  Replace,
   Scissors,
   Trash2,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -51,6 +57,7 @@ import './panels.css';
 type SummaryTrack = TimelineSummary['tracks'][number];
 type SummaryClip = SummaryTrack['clips'][number];
 type SummaryTransition = TimelineSummary['transitions'][number];
+type SummaryMarker = NonNullable<TimelineSummary['markers']>[number];
 
 const HEADER_W = 132;
 const RULER_H = 26;
@@ -58,6 +65,22 @@ const MIN_ZOOM = 4;
 const MAX_ZOOM = 800;
 const SNAP_PX = 8;
 const DRAG_START_PX = 3;
+const MARKERS_H = 18;
+
+/**
+ * Marker swatches. Red is absent on purpose: Doc 04 gives red to the
+ * playhead, primary actions and Claude presence, so a marker never wears it
+ * (the document's MARKER_COLORS enum draws the same line).
+ */
+const MARKER_HEX: Record<string, string> = {
+  white: '#E8EAED',
+  cyan: '#5AC8D8',
+  green: '#7BC67E',
+  yellow: '#E5C05A',
+  orange: '#E08B4A',
+  purple: '#A78BD0',
+  blue: '#5A8FE5',
+};
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
@@ -142,10 +165,7 @@ export function Timeline() {
     setSnap,
     zoom,
     setZoom,
-    markIn,
-    markOut,
-    setMarkIn,
-    setMarkOut,
+    sourceMediaId,
     mutate,
   } = useProject();
   const { byId: mediaById } = useMediaList();
@@ -156,7 +176,8 @@ export function Timeline() {
   const suppressClickRef = useRef(false);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [issue, setIssue] = useState<string | null>(null);
-  const [trackUi, setTrackUi] = useState<Record<string, { locked: boolean; muted: boolean }>>({});
+  /** Marker being renamed inline (double-click), and its draft text. */
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [selectedTransitionId, setSelectedTransitionId] = useState<string | null>(null);
   /** Media being dragged out of the bin (broadcast on 'sangam:media-drag'). */
   const dragMediaRef = useRef<{ mediaId: string; kind: string; name: string; durationSeconds: number } | null>(null);
@@ -178,6 +199,18 @@ export function Timeline() {
   }, [summary]);
 
   const ticks = useMemo(() => buildTicks(contentSec, zoom, fps), [contentSec, zoom, fps]);
+
+  // Markers and in/out marks are DOCUMENT state (formats' doc.markers /
+  // doc.marks), so they survive a reload and every client — the app, the
+  // Claude panel, Claude Desktop over MCP — sees the same ones.
+  const markers = useMemo<SummaryMarker[]>(() => summary?.markers ?? [], [summary]);
+  const markIn = summary?.marks?.inSeconds ?? null;
+  const markOut = summary?.marks?.outSeconds ?? null;
+
+  const isLocked = useCallback(
+    (trackId: string): boolean => summary?.tracks.find((t) => t.id === trackId)?.locked === true,
+    [summary],
+  );
 
   /** The selected clip touches a next clip on its track exactly (a valid cut for add_transition). */
   const adjacentForSelectedClip = useMemo(() => {
@@ -265,6 +298,92 @@ export function Timeline() {
     }
   }, [summary, selectedClipId, playhead, applyOps]);
 
+  /* ---------- markers, marks, three-point editing ---------- */
+
+  const addMarkerAtPlayhead = useCallback((): void => {
+    const at = round3(playhead);
+    if (markers.some((m) => Math.abs(m.atSeconds - at) < 1e-6)) {
+      setIssue('A marker is already sitting here.');
+      return;
+    }
+    void applyOps([{ op: 'add_marker', time: at, name: `Marker ${markers.length + 1}` }], 'add marker');
+  }, [playhead, markers, applyOps]);
+
+  const removeMarker = useCallback(
+    (id: string): void => {
+      setRenaming((cur) => (cur?.id === id ? null : cur));
+      void applyOps([{ op: 'remove_marker', marker: id }], 'remove marker');
+    },
+    [applyOps],
+  );
+
+  const commitRename = useCallback((): void => {
+    const draft = renaming;
+    setRenaming(null);
+    if (draft === null) return;
+    const name = draft.name.trim();
+    const before = markers.find((m) => m.id === draft.id);
+    if (name === '' || before === undefined || before.name === name) return;
+    void applyOps([{ op: 'set_marker', marker: draft.id, name }], 'rename marker');
+  }, [renaming, markers, applyOps]);
+
+  const setMark = useCallback(
+    (edge: 'in' | 'out'): void => {
+      const at = round3(playhead);
+      // An out mark that lands on or before the in mark is not a range; drop
+      // the stale in mark rather than have the engine reject the whole op.
+      const ops: WireEditOp[] =
+        edge === 'in'
+          ? [{ op: 'set_marks', in: at, ...(markOut !== null && markOut <= at ? { out: null } : {}) }]
+          : [{ op: 'set_marks', out: at, ...(markIn !== null && markIn >= at ? { in: null } : {}) }];
+      void applyOps(ops, `set mark ${edge}`);
+    },
+    [playhead, markIn, markOut, applyOps],
+  );
+
+  const clearMarks = useCallback((): void => {
+    void applyOps([{ op: 'set_marks', in: null, out: null }], 'clear marks');
+  }, [applyOps]);
+
+  /** Media the three-point edits pull from: whatever is selected in the bin. */
+  const sourceMedia = sourceMediaId === null ? undefined : mediaById.get(sourceMediaId);
+
+  /**
+   * Target track for a three-point edit. There is no track-targeting UI yet
+   * (Doc 01 §4.12's V1..Vn targets), so the rule is: the selected clip's
+   * track when its kind matches the source, otherwise the first track of the
+   * matching kind.
+   */
+  const threePointTarget = useMemo<SummaryTrack | undefined>(() => {
+    if (summary === null || sourceMedia === undefined) return undefined;
+    const kind = sourceMedia.kind === 'audio' ? 'audio' : 'video';
+    const selectedTrack = summary.tracks.find((t) => t.clips.some((c) => c.id === selectedClipId));
+    if (selectedTrack && selectedTrack.kind === kind && selectedTrack.locked !== true) return selectedTrack;
+    return summary.tracks.find((t) => t.kind === kind && t.locked !== true);
+  }, [summary, sourceMedia, selectedClipId]);
+
+  const threePointEdit = useCallback(
+    (op: 'insert_edit' | 'overwrite_edit'): void => {
+      if (sourceMediaId === null) {
+        setIssue('Select a clip in the Media bin to use as the source.');
+        return;
+      }
+      if (markIn === null) {
+        setIssue('Set an in point (I) first — three-point editing needs a target range.');
+        return;
+      }
+      if (threePointTarget === undefined) {
+        setIssue('No unlocked track of the right kind to edit onto.');
+        return;
+      }
+      void applyOps(
+        [{ op, track: threePointTarget.id, media: sourceMediaId }],
+        op === 'insert_edit' ? 'insert edit' : 'overwrite edit',
+      );
+    },
+    [sourceMediaId, markIn, threePointTarget, applyOps],
+  );
+
   /* ---------- view helpers ---------- */
 
   const zoomBy = useCallback(
@@ -313,9 +432,15 @@ export function Timeline() {
           }
         }
       }
-      return { edges, playhead, pxPerSec: zoom, thresholdPx: SNAP_PX };
+      return {
+        edges,
+        markers: markers.map((m) => round3(m.atSeconds)),
+        playhead,
+        pxPerSec: zoom,
+        thresholdPx: SNAP_PX,
+      };
     },
-    [summary, playhead, zoom],
+    [summary, markers, playhead, zoom],
   );
 
   /* ---------- bin → timeline drop ---------- */
@@ -470,7 +595,7 @@ export function Timeline() {
     requested: DragMode,
   ): void => {
     if (e.button !== 0 || tool === 'razor') return;
-    if (trackUi[trackId]?.locked === true) return;
+    if (isLocked(trackId)) return;
     // Slip/slide tools take over BODY drags; edge trims stay select-only.
     const mode: DragMode = tool === 'select' ? requested : requested === 'move' ? tool : requested;
     if (mode !== requested && tool !== 'slip' && tool !== 'slide') return;
@@ -585,7 +710,7 @@ export function Timeline() {
       return;
     }
     if (tool === 'razor') {
-      if (trackUi[trackId]?.locked === true) {
+      if (isLocked(trackId)) {
         setIssue('Track is locked.');
         return;
       }
@@ -604,19 +729,23 @@ export function Timeline() {
     setSelectedTransitionId((cur) => (cur === id ? null : id));
   };
 
-  const toggleTrackUi = (id: string, key: 'locked' | 'muted'): void => {
-    setTrackUi((prev) => {
-      const cur = prev[id] ?? { locked: false, muted: false };
-      return { ...prev, [id]: { ...cur, [key]: !cur[key] } };
-    });
+  /** Lock/mute are REAL document state now (set_track_props), not view state. */
+  const toggleTrackProp = (track: SummaryTrack, key: 'locked' | 'muted'): void => {
+    void applyOps(
+      [{ op: 'set_track_props', track: track.id, [key]: track[key] !== true }],
+      `${track[key] === true ? 'un' : ''}${key === 'locked' ? 'lock' : 'mute'} ${track.name}`,
+    );
   };
 
   /* ---------- keyboard map (Doc 04 §5) ---------- */
 
   useEditorKeys({
     onTogglePlay: () => window.dispatchEvent(new Event('sangam:toggle-preview')),
-    onSetIn: () => setMarkIn(round3(playhead)),
-    onSetOut: () => setMarkOut(round3(playhead)),
+    onSetIn: () => setMark('in'),
+    onSetOut: () => setMark('out'),
+    onAddMarker: addMarkerAtPlayhead,
+    onInsertEdit: () => threePointEdit('insert_edit'),
+    onOverwriteEdit: () => threePointEdit('overwrite_edit'),
     onRazorTool: () => setTool('razor'),
     onSelectTool: () => setTool('select'),
     onToggleSnap: () => setSnap(!snap),
@@ -670,6 +799,70 @@ export function Timeline() {
           onTransitionClick(tr.id);
         }}
       />
+    );
+  };
+
+  /**
+   * A marker's name is drawn beside its flag, so it is only drawn when the
+   * next marker leaves room for it — a 128 bpm beat grid would otherwise be
+   * eight labels stacked on top of each other. The flag itself always shows.
+   */
+  const renderMarker = (marker: SummaryMarker, next?: SummaryMarker) => {
+    const left = marker.atSeconds * zoom;
+    const roomPx = next === undefined ? Infinity : (next.atSeconds - marker.atSeconds) * zoom;
+    const color = MARKER_HEX[marker.color] ?? MARKER_HEX['cyan']!;
+    if (renaming?.id === marker.id) {
+      return (
+        <input
+          key={marker.id}
+          className="tl-marker-input"
+          data-testid={`marker-rename-${marker.id}`}
+          aria-label={`Rename marker ${marker.name}`}
+          autoFocus
+          value={renaming.name}
+          style={{ left }}
+          onChange={(e) => setRenaming({ id: marker.id, name: e.target.value })}
+          onBlur={commitRename}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitRename();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setRenaming(null);
+            }
+          }}
+        />
+      );
+    }
+    return (
+      <span
+        key={marker.id}
+        className="tl-marker-chip"
+        data-testid={`marker-${marker.id}`}
+        data-color={marker.color}
+        role="button"
+        tabIndex={-1}
+        aria-label={`Marker ${marker.name} at ${marker.atSeconds.toFixed(2)}s`}
+        title={`${marker.name} — click to seek, double-click to rename, right-click to delete`}
+        style={{
+          left,
+          background: color,
+          ...(marker.durSeconds !== undefined ? { width: Math.max(4, marker.durSeconds * zoom) } : {}),
+        }}
+        onClick={() => setPlayhead(round3(marker.atSeconds))}
+        onDoubleClick={() => setRenaming({ id: marker.id, name: marker.name })}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          removeMarker(marker.id);
+        }}
+      >
+        {roomPx >= 44 && (
+          <span className="tl-marker-label" style={{ color }}>
+            {marker.name}
+          </span>
+        )}
+      </span>
     );
   };
 
@@ -741,6 +934,71 @@ export function Timeline() {
           onClick={() => void deleteSelected(false)}
         >
           <Trash2 size={14} />
+        </button>
+        <span className="tl-sep" />
+        <button
+          className="ghost"
+          aria-label="Add marker at playhead (M)"
+          title="Add a marker at the playhead (M)"
+          disabled={summary === null}
+          onClick={addMarkerAtPlayhead}
+        >
+          <Flag size={14} />
+        </button>
+        <button
+          className={`ghost ${markIn !== null ? 'toggled' : ''}`}
+          aria-label="Mark in (I)"
+          aria-pressed={markIn !== null}
+          title="Mark in at the playhead (I)"
+          disabled={summary === null}
+          onClick={() => setMark('in')}
+        >
+          <ArrowRightToLine size={14} />
+        </button>
+        <button
+          className={`ghost ${markOut !== null ? 'toggled' : ''}`}
+          aria-label="Mark out (O)"
+          aria-pressed={markOut !== null}
+          title="Mark out at the playhead (O)"
+          disabled={summary === null}
+          onClick={() => setMark('out')}
+        >
+          <ArrowLeftToLine size={14} />
+        </button>
+        <button
+          className="ghost"
+          aria-label="Clear in/out marks"
+          title="Clear the in/out marks"
+          disabled={markIn === null && markOut === null}
+          onClick={clearMarks}
+        >
+          <X size={14} />
+        </button>
+        <button
+          className="ghost"
+          aria-label="Insert edit (,)"
+          title={
+            sourceMedia === undefined
+              ? 'Insert edit — select a source clip in the Media bin first'
+              : `Insert ${sourceMedia.name} at the in mark and ripple the rest right (,)`
+          }
+          disabled={sourceMediaId === null || markIn === null}
+          onClick={() => threePointEdit('insert_edit')}
+        >
+          <BetweenVerticalStart size={14} />
+        </button>
+        <button
+          className="ghost"
+          aria-label="Overwrite edit (.)"
+          title={
+            sourceMedia === undefined
+              ? 'Overwrite edit — select a source clip in the Media bin first'
+              : `Overwrite the marked range with ${sourceMedia.name} (.)`
+          }
+          disabled={sourceMediaId === null || markIn === null}
+          onClick={() => threePointEdit('overwrite_edit')}
+        >
+          <Replace size={14} />
         </button>
         <span className="tl-sep" />
         <button className="ghost" aria-label="Zoom out (-)" title="Zoom out (-)" onClick={() => zoomBy(1 / 1.5)}>
@@ -821,6 +1079,14 @@ export function Timeline() {
           </div>
         ) : (
           <div className="tl-canvas" ref={canvasRef} style={{ width: contentWidth }}>
+            <div className="tl-row tl-markers-row">
+              <div className="tl-head tl-corner">
+                <span className="tl-head-kind muted">MK</span>
+              </div>
+              <div className="tl-markers" style={{ width: lanesWidth }} data-testid="marker-strip">
+                {markers.map((marker, i) => renderMarker(marker, markers[i + 1]))}
+              </div>
+            </div>
             <div className="tl-row tl-ruler-row">
               <div className="tl-head tl-corner" />
               <div className="tl-ruler" style={{ width: lanesWidth }} onPointerDown={beginSeek}>
@@ -879,10 +1145,11 @@ export function Timeline() {
                 <TrackHeader
                   name={track.name}
                   kindLabel={track.kind === 'video' ? 'V' : 'A'}
-                  locked={trackUi[track.id]?.locked === true}
-                  muted={trackUi[track.id]?.muted === true}
-                  onToggleLock={() => toggleTrackUi(track.id, 'locked')}
-                  onToggleMute={() => toggleTrackUi(track.id, 'muted')}
+                  kind={track.kind === 'audio' ? 'audio' : 'video'}
+                  locked={track.locked === true}
+                  muted={track.muted === true}
+                  onToggleLock={() => toggleTrackProp(track, 'locked')}
+                  onToggleMute={() => toggleTrackProp(track, 'muted')}
                 />
                 <div
                   className="tl-lane"
@@ -907,7 +1174,10 @@ export function Timeline() {
                 </div>
               </div>
             ))}
-            <div className="tl-playhead" style={{ left: HEADER_W + playhead * zoom - 1, top: RULER_H }} />
+            <div
+              className="tl-playhead"
+              style={{ left: HEADER_W + playhead * zoom - 1, top: MARKERS_H + RULER_H }}
+            />
           </div>
         )}
       </div>

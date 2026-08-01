@@ -258,5 +258,44 @@ export function validateDocument(doc: unknown): ValidationResult {
     }
   }
 
+  // Markers: one per instant. Two markers on the same frame are two labels
+  // fighting for one pixel of ruler — Premiere refuses it too, and the rule is
+  // what makes re-running a beat pass idempotent.
+  const markerTimes = new Map<string, string>();
+  for (const marker of Object.values(d.markers ?? {})) {
+    if (marker.dur !== undefined && marker.dur.num <= 0) {
+      issues.push({
+        code: 'marker.bad_duration',
+        path: `/markers/${marker.id}`,
+        message: `marker ${marker.id} has a non-positive duration`,
+      });
+    }
+    const key = String(marker.time.num / marker.time.den);
+    const prior = markerTimes.get(key);
+    if (prior !== undefined) {
+      issues.push({
+        code: 'marker.duplicate_time',
+        path: `/markers/${marker.id}`,
+        message:
+          `markers ${prior} and ${marker.id} share the time ` +
+          `${toSeconds(marker.time).toFixed(3)}s`,
+      });
+    } else {
+      markerTimes.set(key, marker.id);
+    }
+  }
+
+  // Sequence marks: an out before (or on) an in is not a range.
+  const marks = d.marks;
+  if (marks?.in !== undefined && marks.out !== undefined && !lt(marks.in, marks.out)) {
+    issues.push({
+      code: 'marks.inverted',
+      path: '/marks',
+      message:
+        `sequence out mark (${toSeconds(marks.out).toFixed(3)}s) must be after the in mark ` +
+        `(${toSeconds(marks.in).toFixed(3)}s)`,
+    });
+  }
+
   return { ok: issues.length === 0, issues };
 }
