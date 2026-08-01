@@ -27,10 +27,13 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { createWriteStream } from 'node:fs';
+import { chmod, cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ZipFile } from 'yazl';
+import { open as openZip } from 'yauzl';
 
 const MCP_DIR = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const OUT_DIR = join(MCP_DIR, 'dist-mcpb');
@@ -225,17 +228,52 @@ for (const [target, dir] of placements) {
 const nested = [...placements.keys()].filter((t) => t.split('node_modules').length > 2);
 console.error(`bundle: ${placements.size} runtime packages` + (nested.length ? `, ${nested.length} nested for version conflicts: ${nested.join(', ')}` : ''));
 
-// 5. Zip it. `zip` is used rather than a JS zip library because an .mcpb is
-//    read by a host we do not control, and the system zip's output is the
-//    least surprising thing to hand it.
+// 5. Zip it, in process.
+//
+//    This used to spawn the system `zip`, justified as "the least surprising
+//    thing to hand a host we do not control". That reasoning was sound and the
+//    conclusion was wrong: Windows has no `zip`, so the whole bundle step died
+//    with `spawn zip ENOENT` on the first machine that was not Linux. A build
+//    script for a cross-platform app cannot depend on a POSIX tool.
+//
+//    `yazl` writes a spec-correct archive with no system dependency, which
+//    keeps the original goal — an unsurprising archive — while actually being
+//    portable. Paths are written with FORWARD slashes explicitly, because a
+//    zip entry name is always `/` separated regardless of the host, and
+//    joining with `path.sep` on Windows would produce entries no reader can
+//    find.
 const version = pkg.version;
 const bundlePath = join(OUT_DIR, `sangam-${version}.mcpb`);
+
+/** Every file under `dir`, as [absolutePath, zipEntryName] with `/` names. */
+async function filesUnder(dir, prefix = '') {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name);
+    const name = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...(await filesUnder(abs, name)));
+    else out.push([abs, name]);
+  }
+  return out;
+}
+
 await new Promise((done, failed) => {
-  const zip = spawn('zip', ['-q', '-r', '-X', bundlePath, '.'], { cwd: STAGE, stdio: 'inherit' });
-  zip.on('error', (err) =>
-    failed(new Error(`could not run zip (install it): ${err.message}`)),
-  );
-  zip.on('close', (code) => (code === 0 ? done() : failed(new Error(`zip exited ${code}`))));
+  const zip = new ZipFile();
+  void (async () => {
+    try {
+      // Sorted so two builds of the same tree produce the same archive
+      // ordering — a reproducibility nicety the system `zip` did not give.
+      const entries = (await filesUnder(STAGE)).sort((a, b) => (a[1] < b[1] ? -1 : 1));
+      for (const [abs, name] of entries) zip.addFile(abs, name);
+      zip.end();
+      const out = createWriteStream(bundlePath);
+      zip.outputStream.pipe(out);
+      out.on('close', done);
+      out.on('error', failed);
+    } catch (err) {
+      failed(err);
+    }
+  })();
 });
 
 const bytes = (await stat(bundlePath)).size;
@@ -245,10 +283,51 @@ const sha = createHash('sha256')
   .digest('hex');
 
 /* ------------------------------------------------------------------ */
-/* 6. START IT. A bundle that unzips but cannot run is the whole risk.  */
+/* 6. UNZIP IT, THEN START IT.                                          */
+/*                                                                      */
+/* Running the STAGE directory would check everything except the thing  */
+/* we actually ship. The archive is what a host unpacks, so a malformed  */
+/* one — wrong entry separators, a missing file, a truncated stream —    */
+/* would sail past a check that never opened it. This extracts the real  */
+/* .mcpb to a scratch directory and runs THAT.                          */
 /* ------------------------------------------------------------------ */
 
-const child = spawn('node', [join(STAGE, 'bin', 'sangam-mcp.js')], {
+const unpackDir = join(OUT_DIR, 'verify');
+await new Promise((done, failed) => {
+  openZip(bundlePath, { lazyEntries: true }, (err, zip) => {
+    if (err) return failed(err);
+    zip.on('error', failed);
+    zip.on('end', done);
+    zip.readEntry();
+    zip.on('entry', (entry) => {
+      // A zip entry name is always '/' separated; join() maps it onto the
+      // host separator. An entry containing '..' would escape the directory,
+      // which is the classic zip-slip — ours cannot, but a check that only
+      // works on trusted input is not a check.
+      if (entry.fileName.split('/').includes('..')) {
+        return failed(new Error(`refusing an entry that escapes the archive: ${entry.fileName}`));
+      }
+      const target = join(unpackDir, ...entry.fileName.split('/'));
+      if (entry.fileName.endsWith('/')) {
+        void mkdir(target, { recursive: true }).then(() => zip.readEntry(), failed);
+        return;
+      }
+      zip.openReadStream(entry, (streamErr, stream) => {
+        if (streamErr) return failed(streamErr);
+        void mkdir(dirname(target), { recursive: true }).then(() => {
+          const out = createWriteStream(target);
+          stream.pipe(out);
+          out.on('close', () => zip.readEntry());
+          out.on('error', failed);
+        }, failed);
+      });
+    });
+  });
+});
+// The launcher must be executable on POSIX; zip does not carry the bit here.
+await chmod(join(unpackDir, 'bin', 'sangam-mcp.js'), 0o755).catch(() => {});
+
+const child = spawn('node', [join(unpackDir, 'bin', 'sangam-mcp.js')], {
   // No SANGAM_PROJECT_DIR: starting with no project is a supported state and
   // is what a first install looks like.
   env: { ...process.env, SANGAM_PROJECT_DIR: '' },
@@ -318,7 +397,7 @@ if (!verdict.ok) {
       `bundle: ${bundlePath}`,
       `bundle: ${(bytes / 1e6).toFixed(1)} MB zipped, ${(unpacked / 1e6).toFixed(1)} MB unpacked`,
       `bundle: sha256 ${sha}`,
-      `bundle: the packed server started and listed ${verdict.tools.length} tools, ` +
+      `bundle: UNZIPPED and started — ${verdict.tools.length} tools, ` +
         `${verdict.prompts.length} prompts`,
       'bundle: PASS',
     ].join('\n'),

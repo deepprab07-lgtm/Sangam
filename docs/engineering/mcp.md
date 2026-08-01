@@ -75,12 +75,27 @@ sneak in — and hoists it npm-style.
    under a `node_modules` directory, so an absolute test for "node_modules"
    rejects the copy root itself and produces an empty package — with no error
    until the server cannot resolve `ajv`.
+4. *A build script for a cross-platform app cannot spawn a POSIX tool.* This
+   shelled out to `zip`, justified in a comment as "the least surprising thing
+   to hand a host we do not control". Sound reasoning, wrong conclusion:
+   Windows has no `zip`, so the bundle step died with `spawn zip ENOENT` on the
+   first machine that was not Linux. It writes the archive in process now
+   (`yazl`), with entry names joined by `/` explicitly — a zip entry name is
+   always forward-slash separated, and using the host separator would produce
+   entries no reader can find.
 
-**The check is that it starts.** After zipping, the script spawns the packed
-server as a real child process, speaks MCP over stdio (`initialize` →
-`tools/list` → `prompts/list`) and fails unless it lists tools. A bundle that
-unzips but cannot run is the entire risk; all three bugs above were caught by
-this and none by a unit test.
+**The check is that it UNZIPS and starts.** After zipping, the script extracts
+the real `.mcpb` to a scratch directory, spawns the server from THAT as a real
+child process, speaks MCP over stdio (`initialize` → `tools/list` →
+`prompts/list`) and fails unless it lists tools.
+
+Extracting first is not ceremony. The check originally ran the *staging*
+directory, which tested everything except the thing we actually ship — a
+malformed archive would have sailed straight past it. A truncated `.mcpb` is
+now refused at the central directory, verified by handing it one.
+
+All four bugs below were caught by this pair of checks and none by a unit
+test.
 
 **The manifest offers both modes.** `connect_url` (live) and
 `project_directory` (standalone) are `user_config` fields mapped onto
