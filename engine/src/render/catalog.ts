@@ -1,0 +1,308 @@
+/**
+ * What this build can actually do, as data.
+ *
+ * WHY THIS EXISTS. Claude cannot use an effect it has never seen. The tool
+ * budget (Doc 02: hosts degrade past ~40–60 tools) means effects can never
+ * become tools — they are `add_effect` + `set_effect_params` with a `type`
+ * string — so the ONLY way an agent learns that `solid.basic` takes a `color`
+ * is to be told. `describe_capabilities` is that telling, and this file is
+ * what it reads.
+ *
+ * It is also the answer to a maintenance failure that already happened: an
+ * external review of this project listed roughly fifteen shipping features as
+ * missing, because nothing named them. A capability no document names does not
+ * exist — not to a reader and not to an agent.
+ *
+ * THE ANTI-DRIFT RULE. A catalogue that is written by hand beside a switch
+ * statement will disagree with it within a month. `catalog.test.ts` asserts
+ * that every type `buildEffect` handles appears here and vice versa, so adding
+ * an effect without describing it fails the build rather than shipping an
+ * effect Claude cannot find.
+ *
+ * `exportLane` is NOT stored here. It is read from `exportLane()` at call time,
+ * because it is the honest answer to "will animating this survive an export?"
+ * and two copies of that answer is exactly the drift this file exists to stop.
+ */
+
+import type { Effect } from '@sangam/formats';
+
+/** One knob on an effect. */
+export interface ParamSpec {
+  id: string;
+  type: 'number' | 'string' | 'color' | 'choice' | 'path';
+  /** Numbers only. */
+  min?: number;
+  max?: number;
+  default?: number | string;
+  unit?: string;
+  choices?: readonly string[];
+  /** One line: what moving it does, in the app's own vocabulary. */
+  purpose: string;
+}
+
+export interface EffectSpec {
+  type: string;
+  name: string;
+  category:
+    | 'color'
+    | 'key'
+    | 'transform'
+    | 'text'
+    | 'shape'
+    | 'generate'
+    | 'audio';
+  purpose: string;
+  params: readonly ParamSpec[];
+  /** Set when the effect only makes sense on a particular virtual layer kind. */
+  requiresLayerKind?: 'text' | 'shape' | 'solid';
+}
+
+const pct = (id: string, purpose: string, def = 0): ParamSpec => ({
+  id, type: 'number', min: -100, max: 100, default: def, unit: '%', purpose,
+});
+const pct0 = (id: string, purpose: string, def = 0): ParamSpec => ({
+  id, type: 'number', min: 0, max: 100, default: def, unit: '%', purpose,
+});
+
+/** The six Lumetri wheels, as nine sliders (three bands x RGB). */
+const WHEEL_PARAMS: ParamSpec[] = (['shadow', 'mid', 'high'] as const).flatMap((band) =>
+  (['R', 'G', 'B'] as const).map((ch) =>
+    pct(`${band}${ch}`, `${band} band, ${ch} channel — the ${band}tone trackball's ${ch} axis`),
+  ),
+);
+
+/** Hue-vs-Sat / Hue / Luma, six control points each on the hue wheel. */
+const HUE_CURVE_PARAMS: ParamSpec[] = (['sat', 'hue', 'luma'] as const).flatMap((kind) =>
+  (['R', 'Y', 'G', 'C', 'B', 'M'] as const).map((node) =>
+    pct(`${kind}${node}`, `Hue vs ${kind === 'sat' ? 'Sat' : kind === 'hue' ? 'Hue' : 'Luma'} at the ${node} control point`),
+  ),
+);
+
+export const EFFECT_CATALOG: readonly EffectSpec[] = [
+  {
+    type: 'color.basic',
+    name: 'Basic Correction',
+    category: 'color',
+    purpose: "Lumetri's first section: white balance, exposure, contrast, saturation.",
+    params: [
+      pct('temperature', 'Cool to warm. Positive is warmer, matching Premiere’s slider direction'),
+      pct('tint', 'Green to magenta'),
+      { id: 'exposure', type: 'number', min: -5, max: 5, default: 0, unit: 'stops', purpose: 'Overall brightness in stops' },
+      pct('contrast', 'Tonal separation'),
+      pct('saturation', 'Colour intensity; -100 is greyscale'),
+    ],
+  },
+  {
+    type: 'color.creative',
+    name: 'Creative',
+    category: 'color',
+    purpose: "Lumetri's look section: faded film, sharpening, vibrance.",
+    params: [
+      pct0('fadedFilm', 'Lifts the black point for a matte, filmic shadow'),
+      pct0('sharpen', 'Unsharp mask'),
+      pct('vibrance', 'Smart saturation — protects skin tones and already-saturated colour'),
+    ],
+  },
+  {
+    type: 'color.curves',
+    name: 'Curves (master luma)',
+    category: 'color',
+    purpose: 'A five-point master luminance curve, as sliders.',
+    params: [
+      pct('blacks', 'Bends the curve at input 0'),
+      pct('shadows', 'Bends the curve at input 0.25'),
+      pct('mids', 'Bends the curve at input 0.5'),
+      pct('highlights', 'Bends the curve at input 0.75'),
+      pct('whites', 'Bends the curve at input 1'),
+    ],
+  },
+  {
+    type: 'color.hue_curves',
+    name: 'Hue curves',
+    category: 'color',
+    purpose: 'Hue vs Sat, Hue vs Hue and Hue vs Luma — how skin gets fixed.',
+    params: HUE_CURVE_PARAMS,
+  },
+  {
+    type: 'color.wheels',
+    name: 'Colour wheels',
+    category: 'color',
+    purpose: 'Lift / gamma / gain as three bands of RGB offset.',
+    params: WHEEL_PARAMS,
+  },
+  {
+    type: 'color.hsl_secondary',
+    name: 'HSL Secondary',
+    category: 'color',
+    purpose: 'Key a hue/sat/luma range and correct only that region.',
+    params: [
+      { id: 'hue', type: 'number', min: 0, max: 360, default: 120, unit: '°', purpose: 'Centre of the keyed hue band' },
+      { id: 'hueRange', type: 'number', min: 0, max: 180, default: 30, unit: '°', purpose: 'Half-width of the keyed hue band' },
+      pct0('satLow', 'Lower saturation bound of the key'),
+      pct0('satHigh', 'Upper saturation bound of the key', 100),
+      pct0('lumaLow', 'Lower luma bound of the key'),
+      pct0('lumaHigh', 'Upper luma bound of the key', 100),
+      pct0('blur', 'Softens the matte edge'),
+      pct('saturation', 'Saturation applied INSIDE the key only'),
+      pct('exposure', 'Exposure applied inside the key only'),
+    ],
+  },
+  {
+    type: 'color.vignette',
+    name: 'Vignette',
+    category: 'color',
+    purpose: 'Darkens the frame edges. Applies after any crop.',
+    params: [pct0('amount', 'Darkening strength; ffmpeg’s vignette only darkens')],
+  },
+  {
+    type: 'color.lut',
+    name: 'LUT',
+    category: 'color',
+    purpose: 'A .cube 3D LUT, tetrahedrally interpolated. Use import_lut first.',
+    params: [{ id: 'path', type: 'path', purpose: 'Absolute path to a .cube file' }],
+  },
+  {
+    type: 'key.ultra',
+    name: 'Ultra Key',
+    category: 'key',
+    purpose: 'Chroma key with Premiere’s parameter model. Matte generation, cleanup, spill.',
+    params: [
+      { id: 'keyColor', type: 'color', default: '0x00FF00', purpose: 'The colour being keyed out' },
+      pct0('tolerance', 'How far from keyColor still keys', 40),
+      pct0('softness', 'Edge softness'),
+      pct0('spill', 'Spill suppression strength'),
+      pct0('transparency', 'Matte Generation: overall matte strength', 45),
+      pct0('highlight', 'Matte Generation: lifts bright matte areas'),
+      pct0('shadow', 'Matte Generation: crushes dark matte areas'),
+      pct0('pedestal', 'Matte Cleanup: raises the matte floor'),
+      pct0('choke', 'Matte Cleanup: erodes the matte edge inward'),
+      pct0('soften', 'Matte Cleanup: blurs the matte edge'),
+    ],
+  },
+  {
+    type: 'transform',
+    name: 'Transform',
+    category: 'transform',
+    purpose: 'The layer transform: anchor, position, scale, rotation, opacity.',
+    params: [
+      { id: 'anchorX', type: 'number', min: 0, max: 1, default: 0.5, purpose: 'Anchor across the layer, 0 left to 1 right. Scale, rotation and position are all measured FROM it' },
+      { id: 'anchorY', type: 'number', min: 0, max: 1, default: 0.5, purpose: 'Anchor down the layer, 0 top to 1 bottom' },
+      { id: 'x', type: 'number', default: 0, unit: 'px', purpose: 'Moves the ANCHOR, in output pixels from the frame centre' },
+      { id: 'y', type: 'number', default: 0, unit: 'px', purpose: 'Vertical position of the anchor; positive is down' },
+      { id: 'scale', type: 'number', min: 1, max: 1000, default: 100, unit: '%', purpose: 'Uniform scale about the anchor' },
+      { id: 'scaleX', type: 'number', min: 1, max: 1000, default: 100, unit: '%', purpose: 'Horizontal MULTIPLIER on scale — squash and stretch' },
+      { id: 'scaleY', type: 'number', min: 1, max: 1000, default: 100, unit: '%', purpose: 'Vertical multiplier on scale' },
+      { id: 'rotation', type: 'number', default: 0, unit: '°', purpose: 'Clockwise, about the anchor' },
+      pct0('opacity', 'Layer opacity', 100),
+    ],
+  },
+  {
+    type: 'solid.basic',
+    name: 'Solid colour',
+    category: 'generate',
+    purpose: 'Fills the layer with a flat colour. Created by add_solid_clip.',
+    requiresLayerKind: 'solid',
+    params: [
+      { id: 'color', type: 'color', default: '0xE5484D', purpose: 'Fill colour, "0xRRGGBB" or "#RRGGBB"' },
+      pct0('opacity', 'Layer opacity; 0 draws nothing', 100),
+    ],
+  },
+  {
+    type: 'text.basic',
+    name: 'Text layer',
+    category: 'text',
+    purpose: 'A title. Created by add_text_clip.',
+    requiresLayerKind: 'text',
+    params: [
+      { id: 'text', type: 'string', purpose: 'The words' },
+      { id: 'fontSize', type: 'number', min: 1, default: 72, unit: 'px', purpose: 'Cap height in output pixels' },
+      { id: 'color', type: 'color', default: '0xFFFFFF', purpose: 'Fill colour' },
+      { id: 'x', type: 'number', default: 0, unit: 'px', purpose: 'From the frame centre' },
+      { id: 'y', type: 'number', default: 0, unit: 'px', purpose: 'From the frame centre; positive is down' },
+      pct0('opacity', 'Text opacity', 100),
+      { id: 'borderWidth', type: 'number', min: 0, default: 0, unit: 'px', purpose: 'Outline thickness' },
+      { id: 'borderColor', type: 'color', default: '0x000000', purpose: 'Outline colour' },
+      { id: 'fontFile', type: 'path', purpose: 'Override the bundled face. Devanagari needs a face that carries it — describe_capabilities reports which do' },
+    ],
+  },
+  {
+    type: 'text.animator',
+    name: 'Text animator',
+    category: 'text',
+    purpose: "After Effects' per-character engine: a range selector scaling property deltas.",
+    requiresLayerKind: 'text',
+    params: [
+      pct0('selectorStart', 'Start of the selected range'),
+      pct0('selectorEnd', 'End of the selected range', 100),
+      pct0('selectorOffset', 'Slides the whole range — the param you keyframe to sweep an animation across the words'),
+      { id: 'selectorUnits', type: 'choice', choices: ['percent', 'characters'], default: 'percent', purpose: 'How start/end/offset are measured' },
+      { id: 'selectorShape', type: 'choice', choices: ['square', 'ramp_up', 'ramp_down', 'triangle', 'smooth'], default: 'square', purpose: 'Falloff across the selection' },
+      { id: 'x', type: 'number', default: 0, unit: 'px', purpose: 'Per-character horizontal delta at full selection' },
+      { id: 'y', type: 'number', default: 0, unit: 'px', purpose: 'Per-character vertical delta' },
+      { id: 'scale', type: 'number', min: 0, max: 1000, default: 100, unit: '%', purpose: 'Per-character scale at full selection' },
+      { id: 'rotation', type: 'number', default: 0, unit: '°', purpose: 'Per-character rotation. STORED AND KEYFRAMABLE BUT NOT RENDERED — drawtext cannot rotate one glyph' },
+      pct0('opacity', 'Per-character opacity at full selection', 100),
+      { id: 'tracking', type: 'number', default: 0, unit: 'px', purpose: 'Extra spacing between characters' },
+      { id: 'fillColor', type: 'color', purpose: 'Per-character fill at full selection' },
+    ],
+  },
+  {
+    type: 'shape.basic',
+    name: 'Shape layer',
+    category: 'shape',
+    purpose: 'A parametric shape. Created by add_shape_clip.',
+    requiresLayerKind: 'shape',
+    params: [
+      { id: 'shape', type: 'choice', choices: ['rectangle', 'ellipse', 'polygon', 'star'], default: 'rectangle', purpose: 'Which primitive' },
+      { id: 'width', type: 'number', min: 1, default: 320, unit: 'px', purpose: 'Shape width' },
+      { id: 'height', type: 'number', min: 1, default: 200, unit: 'px', purpose: 'Shape height' },
+      { id: 'x', type: 'number', default: 0, unit: 'px', purpose: 'From the frame centre' },
+      { id: 'y', type: 'number', default: 0, unit: 'px', purpose: 'From the frame centre' },
+      { id: 'rotation', type: 'number', default: 0, unit: '°', purpose: 'About the shape centre' },
+      pct0('opacity', 'Layer opacity', 100),
+      { id: 'fillColor', type: 'color', default: '0xE5484D', purpose: 'Fill colour' },
+      pct0('fillOpacity', 'Fill opacity, independent of the layer', 100),
+      { id: 'strokeColor', type: 'color', default: '0xFFFFFF', purpose: 'Stroke colour' },
+      { id: 'strokeWidth', type: 'number', min: 0, default: 0, unit: 'px', purpose: 'Stroke thickness; 0 is no stroke' },
+      { id: 'radiusTopLeft', type: 'number', min: 0, default: 0, unit: 'px', purpose: 'Corner radius (rectangle)' },
+      { id: 'radiusTopRight', type: 'number', min: 0, default: 0, unit: 'px', purpose: 'Corner radius (rectangle)' },
+      { id: 'radiusBottomRight', type: 'number', min: 0, default: 0, unit: 'px', purpose: 'Corner radius (rectangle)' },
+      { id: 'radiusBottomLeft', type: 'number', min: 0, default: 0, unit: 'px', purpose: 'Corner radius (rectangle)' },
+      { id: 'points', type: 'number', min: 3, max: 64, default: 5, purpose: 'Polygon/star point count' },
+      pct0('innerRadius', 'Star inner radius as a percentage of the outer', 45),
+    ],
+  },
+  {
+    type: 'audio.gain',
+    name: 'Audio gain',
+    category: 'audio',
+    purpose: 'A dB gain on the clip’s sound. Several on one clip SUM. What duck_audio writes.',
+    params: [
+      { id: 'gainDb', type: 'number', min: -60, max: 24, default: 0, unit: 'dB', purpose: 'Gain in decibels' },
+    ],
+  },
+];
+
+/** Effect types this build renders, from the catalogue. */
+export function effectTypes(): string[] {
+  return EFFECT_CATALOG.map((e) => e.type);
+}
+
+/** One effect's spec, or undefined for a type this build does not know. */
+export function effectSpec(type: string): EffectSpec | undefined {
+  return EFFECT_CATALOG.find((e) => e.type === type);
+}
+
+/**
+ * Params an effect carries that the catalogue does not describe.
+ *
+ * Forward compatibility runs both ways: a document written by a newer Sangam
+ * may carry params this build ignores, and saying so is better than pretending
+ * the effect is fully understood.
+ */
+export function undescribedParams(effect: Effect): string[] {
+  const spec = effectSpec(effect.type);
+  if (spec === undefined) return Object.keys(effect.params);
+  const known = new Set(spec.params.map((p) => p.id));
+  return Object.keys(effect.params).filter((k) => !known.has(k));
+}

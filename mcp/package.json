@@ -49,6 +49,9 @@
     "./transcribe": {
       "default": "./dist/transcribe.js"
     },
+    "./capabilities": {
+      "default": "./dist/capabilities.js"
+    },
     "./run-script": {
       "default": "./dist/run-script.js"
     },

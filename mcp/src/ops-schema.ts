@@ -279,6 +279,15 @@ export const editOpInput = z.discriminatedUnion('op', [
     dur: timeInput.optional(),
   }),
   z.object({
+    op: z.literal('add_solid_clip'),
+    opId,
+    track: z.string(),
+    start: timeInput,
+    dur: timeInput.optional(),
+    color: z.string().optional().describe('"0xRRGGBB" or "#RRGGBB". Defaults to the Sangam red.'),
+    opacity: z.number().min(0).max(100).optional(),
+  }),
+  z.object({
     op: z.literal('add_shape_clip'),
     opId,
     track: z.string(),
@@ -767,6 +776,18 @@ export function toEditOp(input: EditOpInput): EditOp {
         start: toRational(input.start),
       };
       if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_solid_clip': {
+      const out: Extract<EditOp, { op: 'add_solid_clip' }> = {
+        op: 'add_solid_clip',
+        track: input.track,
+        start: toRational(input.start),
+      };
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.color !== undefined) out.color = input.color;
+      if (input.opacity !== undefined) out.opacity = input.opacity;
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

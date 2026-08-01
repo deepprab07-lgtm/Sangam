@@ -672,6 +672,67 @@ export interface CommandMap {
     args: Record<string, never>;
     result: { luts: Array<{ fileName: string; path: string }> };
   };
+  /**
+   * What THIS BUILD, on THIS MACHINE, can actually do.
+   *
+   * The single most important command for an agent, and the reason is the tool
+   * budget: MCP hosts degrade past ~40–60 tools, so effects can never become
+   * tools — they are `add_effect` with a `type` string. Claude therefore has no
+   * way to discover that `solid.basic` takes a `color` except by being told,
+   * and every effect added without being described here is one it cannot use.
+   *
+   * It also answers the machine-specific half — which models are installed,
+   * whether ffmpeg is bundled or borrowed, which fonts carry Devanagari. That
+   * is the "a mock must say it is a mock" rule turned into a command: an agent
+   * can check what is real before promising a user a result.
+   */
+  describe_capabilities: {
+    args: {
+      /** Omit for everything. */
+      section?: 'effects' | 'transitions' | 'blendModes' | 'captionStyles' | 'shapes' | 'machine';
+      /** Effects only: narrow to one category. */
+      category?: string;
+      /** 'summary' omits per-param detail; the full effect list is ~4k tokens. */
+      detail?: 'summary' | 'full';
+    };
+    result: {
+      effects?: Array<{
+        type: string;
+        name: string;
+        category: string;
+        purpose: string;
+        requiresLayerKind?: string;
+        params?: Array<{
+          id: string;
+          type: string;
+          purpose: string;
+          min?: number;
+          max?: number;
+          default?: number | string;
+          unit?: string;
+          choices?: string[];
+          /**
+           * Whether animating this survives an EXPORT, and how — 'sendcmd' and
+           * 'expression' are exact per frame, 'baked' takes the clip-midpoint
+           * value and the export warns by name. Read from the renderer at call
+           * time, never stored, so it cannot drift.
+           */
+          exportLane: 'sendcmd' | 'expression' | 'baked';
+        }>;
+      }>;
+      transitions?: string[];
+      blendModes?: string[];
+      captionStyles?: string[];
+      shapes?: string[];
+      machine?: {
+        ffmpeg: { present: boolean; source: string; license: string; version: string | null };
+        python: { aiWorker: boolean; path: string };
+        models: Array<{ id: string; installed: boolean; requires: string }>;
+        fonts: { dir: string | null; devanagari: boolean };
+        encoders: Record<string, boolean>;
+      };
+    };
+  };
   get_job_status: {
     args: { jobId: string };
     result: {

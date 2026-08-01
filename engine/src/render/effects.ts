@@ -556,6 +556,48 @@ function colorInt(params: Effect['params'], key: string, fallback: number): numb
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/**
+ * `solid.basic` — a flat colour filling the layer.
+ *
+ * A solid is the canvas an effect gets applied to: the base of every
+ * background, colour wash, gradient ramp and vignette, and the layer you put a
+ * generator on. After Effects treats it as a layer KIND; here the kind is a
+ * virtual media (`solid`, a transparent sequence-sized canvas, exactly like
+ * `text` and `shape`) and the COLOUR is this effect on the clip. That split is
+ * what lets two solids on one timeline be different colours while sharing one
+ * media item — the virtual media are singletons per document — and it makes the
+ * colour and opacity keyframable for free, because anything animatable is an
+ * effect param.
+ *
+ * `drawbox` with `t=fill` rather than a `color` source: the chain already has
+ * a transparent canvas at the sequence size, and filling it keeps the layer's
+ * dimensions in the renderer's hands rather than this effect's.
+ */
+function solidFilters(effect: Effect): string[] {
+  const opacity = clamp(numOr(effect.params, 'opacity', 100), 0, 100);
+  const rgb = colorInt(effect.params, 'color', 0xe5484d);
+  const hex = rgb.toString(16).padStart(6, '0');
+  const steps = [
+    // Alpha needs a format that has one; the canvas is rgba but a preceding
+    // effect may have dropped it.
+    'format=yuva444p',
+    // NO alpha on the colour here, deliberately. `drawbox` writes the colour
+    // planes and leaves the alpha plane untouched — measured: `color=...@1.0`
+    // on a transparent canvas still yields RGBA (34, 68, 255, 0). The solid's
+    // canvas is opaque for exactly that reason (see the frame server's
+    // addClipInput), and opacity is applied below the way every other layer
+    // applies it.
+    `drawbox=x=0:y=0:w=iw:h=ih:t=fill:color=0x${hex}`,
+  ];
+  if (opacity !== 100) {
+    // Including opacity 0, which must emit the mixer rather than nothing: the
+    // canvas underneath is opaque black, so "no filter" would draw a black
+    // rectangle instead of drawing nothing.
+    steps.push(`colorchannelmixer=aa=${(opacity / 100).toFixed(4)}`);
+  }
+  return steps;
+}
+
 function shapeKindOf(effect: Effect): ShapeKind {
   const v = effect.params['shape'];
   // Unknown kinds degrade to a rectangle rather than failing the render —
@@ -734,6 +776,8 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
       return { steps: textFilters(effect), luts: [] };
     case 'shape.basic':
       return shapeBuild(effect, opts);
+    case 'solid.basic':
+      return { steps: solidFilters(effect), luts: [] };
     // 'text.animator' carries range-selector + property params only; it draws
     // nothing on its own. The renderer collects a clip's animators and hands
     // them to buildTextLayerSteps together with the text.basic they modify.
@@ -1068,6 +1112,25 @@ function anchorPad(effect: Effect): string[] {
 function transformFilters(effect: Effect): string[] {
   const steps: string[] = [];
   const scale = clamp(numOr(effect.params, 'scale', 100), 1, 1000);
+  /**
+   * NON-UNIFORM SCALE, as a per-axis MULTIPLIER on `scale` rather than a
+   * replacement for it.
+   *
+   * The obvious design — `scaleX`/`scaleY` default to `scale` and override it
+   * — has a trap in it. The UI creates every param up front (`set_animation`
+   * refuses a param the effect does not already carry), so a freshly created
+   * transform would hold `scaleX: 100, scaleY: 100`, and dragging the Scale
+   * slider would then do NOTHING because the two axis values already say 100.
+   * A control that silently stops working is worse than one that is missing.
+   *
+   * Multiplying instead keeps everything additive and every control live:
+   * absent or 100 means "no change on this axis", `scale` stays the uniform
+   * control it always was, and a document written before these existed renders
+   * identically. Squash and stretch — the oldest principle in animation — is
+   * then `scaleY` alone while `scale` holds.
+   */
+  const scaleX = clamp(numOr(effect.params, 'scaleX', 100), 1, 1000);
+  const scaleY = clamp(numOr(effect.params, 'scaleY', 100), 1, 1000);
   const rotation = numOr(effect.params, 'rotation', 0);
   const opacity = clamp(numOr(effect.params, 'opacity', 100), 0, 100);
 
@@ -1075,10 +1138,11 @@ function transformFilters(effect: Effect): string[] {
   // measure from the anchor instead of the centre.
   steps.push(...anchorPad(effect));
 
-  if (scale !== 100) {
-    const f = scale / 100;
+  const fx = (scale / 100) * (scaleX / 100);
+  const fy = (scale / 100) * (scaleY / 100);
+  if (fx !== 1 || fy !== 1) {
     // Even dimensions keep yuv420p encoders happy downstream.
-    steps.push(`scale=w=trunc(iw*${f.toFixed(6)}/2)*2:h=trunc(ih*${f.toFixed(6)}/2)*2`);
+    steps.push(`scale=w=trunc(iw*${fx.toFixed(6)}/2)*2:h=trunc(ih*${fy.toFixed(6)}/2)*2`);
   }
   if (rotation !== 0) {
     // c=none keeps the corners transparent instead of filling them black,

@@ -579,6 +579,37 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
   );
 
   server.registerTool(
+    'describe_capabilities',
+    {
+      description:
+        'WHAT THE CONNECTED APP CAN DO — call this before using an effect you have not used here ' +
+        'before. Effects are not tools (a 60-entry tool list is unusable); they are ' +
+        'apply_edits { op: "add_effect", type } plus set_effect_params, so this is the only way to ' +
+        'learn which types exist and what params they take, with ranges, defaults and units. Also ' +
+        'reports what is real ON THAT MACHINE: installed models, whether ffmpeg is the bundled ' +
+        'build, which encoders exist, whether the Python worker is importable, whether a ' +
+        'Devanagari face is available. Each param carries an exportLane: "sendcmd"/"expression" ' +
+        'animate exactly per frame on export, "baked" takes the clip-midpoint value and the export ' +
+        'warns by name.',
+      inputSchema: {
+        section: z
+          .enum(['effects', 'transitions', 'blendModes', 'captionStyles', 'shapes', 'machine'])
+          .optional()
+          .describe('Omit for everything. Ask for one section to keep the reply small.'),
+        category: z
+          .string()
+          .optional()
+          .describe('Effects only: color | key | transform | text | shape | generate | audio.'),
+        detail: z.enum(['summary', 'full']).optional(),
+      },
+    },
+    // Straight through to the app's own command — the live proxy must never
+    // compose an answer of its own, or the two modes would disagree about what
+    // the SAME machine can do.
+    (args) => call('describe_capabilities', args),
+  );
+
+  server.registerTool(
     'check_health',
     {
       description: 'Health of the connected Sangam app: ffmpeg/node versions, open project, ai-worker.',

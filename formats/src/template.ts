@@ -97,7 +97,7 @@ export interface TemplateSlot {
  * template owns outright, or a media slot the instantiator fills.
  */
 export type TemplateSource =
-  | { virtual: 'text' | 'shape' | 'adjustment' }
+  | { virtual: 'text' | 'shape' | 'solid' | 'adjustment' }
   | { slot: SlotId };
 
 export interface TemplateClip {
@@ -238,7 +238,7 @@ export const SGT_SCHEMA_V1 = {
             oneOf: [
               {
                 type: 'object',
-                properties: { virtual: { enum: ['text', 'shape', 'adjustment'] } },
+                properties: { virtual: { enum: ['text', 'shape', 'solid', 'adjustment'] } },
                 required: ['virtual'],
                 additionalProperties: false,
               },
@@ -374,7 +374,7 @@ export const SGT_SCHEMA_V1 = {
           clips: { type: 'array', items: { type: 'string', pattern: '^tc_[A-Za-z0-9]+$' } },
           mediaKinds: {
             type: 'array',
-            items: { enum: ['video', 'audio', 'image', 'adjustment', 'text', 'shape'] },
+            items: { enum: ['video', 'audio', 'image', 'adjustment', 'text', 'shape', 'solid'] },
           },
         },
         required: ['id', 'key', 'label', 'kind'],

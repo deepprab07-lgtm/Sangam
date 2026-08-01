@@ -31,6 +31,8 @@ export type {
 } from './render/types.js';
 export { ffmpegBin, ffprobeBin } from './render/bin.js';
 export { SAMPLE_MEDIA, sampleMediaPath } from './render/sample.js';
+export { EFFECT_CATALOG, effectSpec, effectTypes, undescribedParams } from './render/catalog.js';
+export type { EffectSpec, ParamSpec } from './render/catalog.js';
 /**
  * Which path served the last frames — the fast Rust compositor or the ffmpeg
  * fallback, and why it fell back. Exported so a host or a UI can SHOW that

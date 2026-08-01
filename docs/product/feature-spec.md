@@ -161,7 +161,7 @@ Building it also exposed that `transform.scale` had never worked at all
 (`docs/engineering/rendering.md`), which had to be fixed first — anchoring a
 no-op scale is meaningless.
 
-## 1.2 Non-uniform scale and skew `[none]`
+## 1.2 Non-uniform scale ~~`[none]`~~ **BUILT** (skew is not) — see Appendix A.6
 
 **What it is.** Separate horizontal and vertical scale, plus a shear.
 
@@ -216,7 +216,7 @@ alternative makes people afraid of the feature.
 matrix multiply up the chain; the renderer resolves it to one overlay
 expression per layer, so the filter graph does not deepen.
 
-## 1.4 Solid and gradient layers `[none]`
+## 1.4 Solid layers ~~`[none]`~~ **BUILT** (gradient follows the effect library) — see Appendix A.6
 
 **What it is.** A layer that is a flat colour or a gradient, with no source
 file.
@@ -943,7 +943,7 @@ exists; do not ship a GPL/NC model to get a demo.
 
 ## 10.2 The five new tools — 45 total
 
-### `describe_capabilities`
+### `describe_capabilities` — **BUILT**
 **The most important tool in this document.** Without it, Claude cannot use 45
 effects it has never seen.
 
@@ -1473,8 +1473,11 @@ at a time · Media workspace with thumbnails.
 
 Keyframes on **every effect param** with clip-relative times, so animation
 survives moves, ripples, slips and trims · six easings including
-author-supplied bezier handles, solved correctly · `transform` — x, y, scale,
-rotation, opacity, **anchorX/anchorY**, and as of the fix in
+author-supplied bezier handles, solved correctly · **`solid.basic`** (flat
+colour layers via `add_solid_clip`; the colour is on the EFFECT so two solids
+can differ while sharing one virtual media) · `transform` — x, y, scale,
+**scaleX/scaleY** (per-axis multipliers ON scale, so all three stay live —
+squash and stretch), rotation, opacity, **anchorX/anchorY**, and as of the fix in
 `docs/engineering/rendering.md` the scale and rotation are **actually applied**
 (they ran before the fit, which undid them). The anchor follows After Effects:
 position moves the ANCHOR, so a layer anchored on its left edge with x at 0
@@ -1484,6 +1487,16 @@ puts that edge at the frame centre ·
 rect/ellipse masks with feather and invert · adjustment layers · speed ramps
 (`ramp_speed`) · ~19 transitions with beat-snap · 8 kinetic caption styles
 driven by real per-word text layers.
+
+**`describe_capabilities`** — the effect catalogue as data: every type, its
+category and purpose, and every param with type, range, default, unit and
+**export lane** (whether animating it survives an export, read from the
+renderer at call time so it cannot drift). Plus what is real on THIS machine:
+installed models, whether ffmpeg is the bundled build, which encoders exist,
+whether the Python worker imports, whether a Devanagari face resolved. The
+catalogue is composed once and served by both MCP modes and the app, and
+`engine/test/catalog.test.ts` fails the build if an effect is added without
+being described.
 
 ## A.7 The agent surface — no equivalent in either Adobe application
 

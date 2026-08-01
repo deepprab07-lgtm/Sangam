@@ -229,7 +229,17 @@ command API; it carries a deliberately small subset, not the whole surface).
 | Escape hatch | `run_script` | ● | ● | | **Off by default per project.** See below. |
 | | `check_health` | ● | ● | | |
 
-**Tool count: 40 standalone, 35 live** (39 and 34 before `import_captions`).
+**Tool count: 41 standalone, 36 live** (40 and 35 before `describe_capabilities`).
+
+`describe_capabilities` is the one tool the effect library cannot do without.
+Effects are not tools and never will be — the budget above is the reason — so
+they are `apply_edits { op: 'add_effect', type }` plus `set_effect_params`, and
+an agent has no way to learn that `solid.basic` takes a `color` except by being
+told. The catalogue half is composed once in `mcp/src/capabilities.ts` and BOTH
+modes call it, so the vocabulary cannot differ by mode; only the machine half
+differs, and the standalone server lists what it cannot answer rather than
+returning empty fields that read as "nothing installed". `exportLane` per param
+is read from the renderer at call time, never stored beside it.
 The four `*_mcp_*` host commands added **none** — `set_mcp_enabled` is
 deliberately not a tool, and the other three are UI-only for the
 `get_waveform` reason: an agent has no use for a switch it must not touch.

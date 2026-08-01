@@ -978,6 +978,24 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(await anchoredSpan({ scale: 50, anchorX: 1 })).toEqual([0, 159]);
   }, 180_000);
 
+  it('scaleX and scaleY stretch one axis while the other holds', async () => {
+    // Squash and stretch. scaleX 50 with scale at 100 must halve the WIDTH and
+    // leave the height alone — a uniform scale would move both.
+    expect(await anchoredSpan({ scaleX: 50 })).toEqual([80, 239]);
+    // The full width is still there when only Y is squashed...
+    expect(await anchoredSpan({ scaleY: 50 })).toEqual([0, 319]);
+    // ...and the squashed axis really moved: at 1/4 height the layer is gone.
+    expect(await anchoredSpan({ scaleY: 50 }, 20)).toBe(null);
+  }, 180_000);
+
+  it('scale stays live when the per-axis multipliers are present', async () => {
+    // The trap this pins: if scaleX/scaleY OVERRODE scale, a freshly created
+    // transform (which carries every param) would leave the Scale slider dead.
+    // They multiply instead, so 50 x 50 is a quarter.
+    expect(await anchoredSpan({ scale: 50, scaleX: 100, scaleY: 100 })).toEqual([80, 239]);
+    expect(await anchoredSpan({ scale: 50, scaleX: 50, scaleY: 100 })).toEqual([120, 199]);
+  }, 120_000);
+
   it('a bottom anchor grows the layer upward from a fixed edge', async () => {
     // The classic bar-chart move. Anchored at the bottom, a 50% layer occupies
     // the UPPER half: its bottom edge is pinned at the frame centre.

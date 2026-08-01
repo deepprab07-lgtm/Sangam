@@ -43,7 +43,9 @@ export interface ProjectSettings {
 
 /**
  * Virtual sources have no file behind them: 'adjustment' clips apply their fx
- * to everything composited below (Premiere adjustment layers), 'text' clips
+ * to everything composited below (Premiere adjustment layers), 'solid' clips
+ * are a flat colour the size of the sequence — the canvas an effect gets
+ * applied to, and the base of every background, wash and vignette — 'text' clips
  * draw a title onto a transparent canvas (their text.basic effect carries the
  * content and styling), 'shape' clips draw a parametric shape onto one (their
  * shape.basic effect carries the geometry and paint), and 'sequence' clips are
@@ -55,7 +57,15 @@ export interface ProjectSettings {
  * `clip.speed`, crop, fx, blend, transitions and three-point editing all work
  * on a nest with no special case anywhere.
  */
-export type MediaKind = 'video' | 'audio' | 'image' | 'adjustment' | 'text' | 'shape' | 'sequence';
+export type MediaKind =
+  | 'video'
+  | 'audio'
+  | 'image'
+  | 'adjustment'
+  | 'text'
+  | 'shape'
+  | 'solid'
+  | 'sequence';
 
 /**
  * Shape-layer geometry (Doc 01 §4.10, "Shape layers (1.0)" — the parametric

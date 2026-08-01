@@ -291,6 +291,33 @@ export type EditOp =
        * rotation and opacity animate exactly through export, the rest of the
        * geometry is rasterized once (see docs/engineering/motion.md).
        */
+      /**
+       * A SOLID: a flat colour filling the frame, on its own layer.
+       *
+       * The thing you apply an effect to. Backgrounds, colour washes, the base
+       * of a gradient or a vignette, a card behind a title — in After Effects
+       * all of them start as a solid, and the workaround without one is a
+       * rectangle shape sized to the frame, which carries shape semantics you
+       * do not want and cannot be full-bleed by construction.
+       *
+       * Mints the singleton `solid` virtual media (a transparent
+       * sequence-sized canvas, like `text` and `shape`) and puts a
+       * `solid.basic` effect on the clip. The colour lives on the EFFECT, not
+       * the media, so two solids can differ while sharing one media item — and
+       * colour and opacity are keyframable for free.
+       */
+      op: 'add_solid_clip';
+      opId?: string;
+      track: string;
+      start: RationalTime;
+      /** Defaults to 4 seconds. */
+      dur?: RationalTime;
+      /** `0xRRGGBB` or `#RRGGBB`; defaults to the design system's red. */
+      color?: string;
+      /** 0..100. */
+      opacity?: number;
+    }
+  | {
       op: 'add_shape_clip';
       opId?: string;
       track: string;
@@ -994,7 +1021,7 @@ function resortTrack(doc: SangamDocument, track: Track): void {
  */
 function ensureVirtualMedia(
   doc: SangamDocument,
-  kind: 'adjustment' | 'text' | 'shape',
+  kind: 'adjustment' | 'text' | 'shape' | 'solid',
   result: OpResult,
 ): string {
   const existing = Object.values(doc.media).find((m) => m.kind === kind)?.id;
@@ -2314,6 +2341,35 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       track.clips.push(id);
       resortTrack(doc, track);
       result.created.push(fxId, id);
+      return result;
+    }
+
+    case 'add_solid_clip': {
+      const track = getTrack(doc, op.track);
+      assertUnlocked(track);
+      if (track.kind !== 'video') {
+        fail('solid.not_video_track', `/tracks/${track.id}`, `solids live on video tracks`);
+      }
+      if (op.start.num < 0) fail('clip.bad_start', `/tracks/${track.id}`, `start must be >= 0`);
+      const solidDur = op.dur ?? { num: 4, den: 1 };
+      if (solidDur.num <= 0) fail('clip.bad_dur', `/tracks/${track.id}`, `dur must be positive`);
+      if (op.opacity !== undefined && (op.opacity < 0 || op.opacity > 100)) {
+        fail('solid.bad_opacity', `/tracks/${track.id}`, `opacity must be within 0..100`);
+      }
+      const solidMedia = ensureVirtualMedia(doc, 'solid', result);
+      const solidFx = newEffectId();
+      // Every param up front, at its default if need be: set_animation refuses
+      // a param the effect does not already carry.
+      doc.effects[solidFx] = {
+        id: solidFx,
+        type: 'solid.basic',
+        params: {
+          color: op.color ?? '0xE5484D',
+          opacity: op.opacity ?? 100,
+        },
+      };
+      const solidClip = addVirtualClip(doc, track, solidMedia, op.start, solidDur, [solidFx]);
+      result.created.push(solidFx, solidClip);
       return result;
     }
 

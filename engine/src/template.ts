@@ -443,7 +443,7 @@ export interface TemplateApplyResult {
 /** The document's singleton virtual media for a source-less layer kind. */
 function ensureVirtualMedia(
   doc: SangamDocument,
-  kind: 'adjustment' | 'text' | 'shape',
+  kind: 'adjustment' | 'text' | 'shape' | 'solid',
   created: string[],
 ): string {
   const existing = Object.values(doc.media).find((m) => m.kind === kind)?.id;
@@ -630,7 +630,7 @@ export function applyTemplate(doc: SangamDocument, req: InstantiateTemplateReque
       let dur = tc.dur;
 
       if ('virtual' in tc.source) {
-        // Every virtual layer kind (text / shape / adjustment) is picture.
+        // Every virtual layer kind (text / shape / solid / adjustment) is picture.
         if (track.kind !== 'video') {
           fail(
             'template.track_kind_mismatch',

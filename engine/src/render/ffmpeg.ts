@@ -1602,11 +1602,22 @@ export class FfmpegRenderer implements Renderer {
           args.push('-i', await nestFrame(clip, nested, nestAt));
           return inputIndex++;
         }
-        if (media.kind === 'text' || media.kind === 'shape') {
-          // A title or a shape has no source: draw onto a transparent canvas
-          // the size of the sequence, which the clip's text.basic /
-          // shape.basic effect then paints.
-          args.push('-f', 'lavfi', '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den},format=rgba`);
+        if (media.kind === 'text' || media.kind === 'shape' || media.kind === 'solid') {
+          // A title, shape or solid has no source: draw onto a canvas the size
+          // of the sequence, which the clip's text.basic / shape.basic /
+          // solid.basic effect then paints.
+          // A SOLID's canvas is OPAQUE and a title's or shape's is
+          // transparent, and the difference is load-bearing. `drawbox` writes
+          // the colour planes and leaves the ALPHA plane exactly as it found
+          // it — measured: filling a transparent canvas gives RGBA
+          // (34, 68, 255, 0), a perfectly correct blue that composites to
+          // nothing. Starting opaque makes the fill visible, and solid.basic
+          // then dials the layer back with colorchannelmixer — the same idiom
+          // `transform`'s opacity uses.
+          args.push(
+            '-f', 'lavfi', '-i',
+            `color=c=black@${media.kind === 'solid' ? 1 : 0}:s=${seqW}x${seqH}:r=${fps.num}/${fps.den},format=rgba`,
+          );
           return inputIndex++;
         }
         if (media.kind === 'video') {
@@ -2008,10 +2019,18 @@ export class FfmpegRenderer implements Renderer {
       const ensureInput = (clip: Clip, media: MediaItem): number => {
         const existing = inputIndexByClip.get(clip.id);
         if (existing !== undefined) return existing;
-        if (media.kind === 'text' || media.kind === 'shape') {
+        if (media.kind === 'text' || media.kind === 'shape' || media.kind === 'solid') {
+          // A SOLID's canvas is OPAQUE and a title's or shape's is
+          // transparent, and the difference is load-bearing. `drawbox` writes
+          // the colour planes and leaves the ALPHA plane exactly as it found
+          // it — measured: filling a transparent canvas gives RGBA
+          // (34, 68, 255, 0), a perfectly correct blue that composites to
+          // nothing. Starting opaque makes the fill visible, and solid.basic
+          // then dials the layer back with colorchannelmixer — the same idiom
+          // `transform`'s opacity uses.
           args.push(
             '-f', 'lavfi',
-            '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}:d=${sec(clip.dur)},format=rgba`,
+            '-i', `color=c=black@${media.kind === 'solid' ? 1 : 0}:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}:d=${sec(clip.dur)},format=rgba`,
           );
           const idx = nextInput++;
           inputIndexByClip.set(clip.id, idx);
@@ -2036,10 +2055,18 @@ export class FfmpegRenderer implements Renderer {
         sourceDur: RationalTime,
         timelineDur: RationalTime,
       ): number => {
-        if (media.kind === 'text' || media.kind === 'shape') {
+        if (media.kind === 'text' || media.kind === 'shape' || media.kind === 'solid') {
+          // A SOLID's canvas is OPAQUE and a title's or shape's is
+          // transparent, and the difference is load-bearing. `drawbox` writes
+          // the colour planes and leaves the ALPHA plane exactly as it found
+          // it — measured: filling a transparent canvas gives RGBA
+          // (34, 68, 255, 0), a perfectly correct blue that composites to
+          // nothing. Starting opaque makes the fill visible, and solid.basic
+          // then dials the layer back with colorchannelmixer — the same idiom
+          // `transform`'s opacity uses.
           args.push(
             '-f', 'lavfi',
-            '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}:d=${sec(timelineDur)},format=rgba`,
+            '-i', `color=c=black@${media.kind === 'solid' ? 1 : 0}:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}:d=${sec(timelineDur)},format=rgba`,
           );
         } else if (media.kind === 'image') {
           args.push('-loop', '1', '-t', sec(timelineDur), '-i', media.path);

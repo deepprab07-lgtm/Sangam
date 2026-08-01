@@ -47,6 +47,7 @@ import {
 import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
 import { AiJobError, runAiDoctor } from '@sangam/mcp/ai-jobs';
 import { aiWorkerSrc, pythonBin } from '@sangam/mcp/transcribe';
+import { catalogueSections, wantsMachine } from '@sangam/mcp/capabilities';
 import { MediaVisionError, ProjectSession, UrlImportError } from '@sangam/mcp/session';
 import { captionStyleInput, captionWordInput, editOpInput, type EditOpInput } from '@sangam/mcp/ops-schema';
 import {
@@ -1039,6 +1040,52 @@ export function createHandlers(state: HostState): CommandHandlers {
 
     list_luts: guarded(async (_args: Args<'list_luts'>) => {
       return { luts: await requireSession(state).listLuts() };
+    }),
+
+    /**
+     * The catalogue, plus what this machine can really do. NOT session-scoped:
+     * it is asked before a project exists, to decide what to build.
+     */
+    describe_capabilities: guarded(async (args: Args<'describe_capabilities'>) => {
+      // The catalogue half is composed in ONE place (mcp/src/capabilities.ts)
+      // and the standalone MCP server calls the same function, so an agent
+      // gets the same vocabulary whichever process it is talking to.
+      const out: CommandMap['describe_capabilities']['result'] = catalogueSections(args);
+
+      if (wantsMachine(args)) {
+        const [runtime, aiWorker, models, exportCaps] = await Promise.all([
+          resolveFfmpegRuntime(),
+          aiWorkerAvailable(),
+          listModels().catch(() => null),
+          // The SAME cached probe get_export_capabilities serves, not a second
+          // one that could answer differently. Null until somebody has asked
+          // for it, which the empty encoder map below then reports honestly.
+          encoderCapabilities ?? Promise.resolve(null),
+        ]);
+        const fontDir = process.env['SANGAM_FONT_DIR'] ?? null;
+        out.machine = {
+          ffmpeg: {
+            present: runtime.present,
+            source: runtime.ffmpeg.source,
+            license: runtime.build.license,
+            version: runtime.build.version,
+          },
+          python: { aiWorker, path: aiWorkerSrc() },
+          models:
+            models === null
+              ? []
+              : models.models.map((m: { id: string; installed: boolean; requires: string }) => ({
+                  id: m.id,
+                  installed: m.installed,
+                  requires: m.requires,
+                })),
+          // Honest rather than assumed: the bundled Devanagari face is only
+          // there when the font bundle resolved at boot.
+          fonts: { dir: fontDir, devanagari: fontDir !== null },
+          encoders: exportCaps === null ? {} : { ...exportCaps.encoders },
+        };
+      }
+      return out;
     }),
 
     get_job_status: guarded(async (args: Args<'get_job_status'>) => {

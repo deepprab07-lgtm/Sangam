@@ -149,6 +149,12 @@ export type TransformParams = {
   x: number;
   y: number;
   scale: number;
+  /**
+   * Per-axis MULTIPLIERS on `scale`, in percent — 100 means "no change on this
+   * axis". Squash and stretch is scaleY alone while scale holds.
+   */
+  scaleX: number;
+  scaleY: number;
   rotation: number;
   opacity: number;
   /**
@@ -257,6 +263,8 @@ export const DEFAULT_TRANSFORM: TransformParams = {
   x: 0,
   y: 0,
   scale: 100,
+  scaleX: 100,
+  scaleY: 100,
   rotation: 0,
   opacity: 100,
   anchorX: 0.5,

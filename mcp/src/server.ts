@@ -50,6 +50,7 @@ import {
   type AiJobParams,
 } from './ai-jobs.js';
 import { commandFirstLine } from './ffmpeg.js';
+import { catalogueSections, wantsMachine } from './capabilities.js';
 import type { Job } from './jobs.js';
 import { formatOtioResult } from './otio-report.js';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from './ops-schema.js';
@@ -1272,6 +1273,61 @@ export function createServer(): McpServer {
       description: 'Recent document history entries, oldest first (last 100).',
     },
     guarded(async () => jsonResult(requireSession().store.history().slice(-100))),
+  );
+
+  server.registerTool(
+    'describe_capabilities',
+    {
+      description:
+        'WHAT THIS BUILD CAN DO — call this before using an effect you have not used here before. ' +
+        'Effects are not tools (the tool list would be unusable at 60+ entries); they are ' +
+        'apply_edits { op: "add_effect", type } plus set_effect_params, so this is the only way to ' +
+        'learn which types exist and what params they take, with ranges, defaults and units. ' +
+        'Also reports what is real ON THIS MACHINE: which models are installed, whether ffmpeg is ' +
+        'the bundled build, which encoders exist, whether the Python worker is importable, whether ' +
+        'a Devanagari face is available. Each param carries an exportLane: "sendcmd"/"expression" ' +
+        'animate exactly per frame on export, "baked" takes the clip-midpoint value and the export ' +
+        'warns by name — so check it before promising a user an animation.',
+      inputSchema: {
+        section: z
+          .enum(['effects', 'transitions', 'blendModes', 'captionStyles', 'shapes', 'machine'])
+          .optional()
+          .describe('Omit for everything. Ask for one section to keep the reply small.'),
+        category: z
+          .string()
+          .optional()
+          .describe('Effects only: color | key | transform | text | shape | generate | audio.'),
+        detail: z
+          .enum(['summary', 'full'])
+          .optional()
+          .describe('"summary" drops per-param detail. Default is full.'),
+      },
+    },
+    guarded(async (args) => {
+      const out: Record<string, unknown> = { ...catalogueSections(args) };
+      if (wantsMachine(args)) {
+        const [ffmpeg, aiWorker] = await Promise.all([
+          commandFirstLine(ffmpegBin(), ['-version']),
+          aiWorkerAvailable(),
+        ]);
+        // The STANDALONE server's honest machine half. It has no model
+        // registry, no resolved font bundle and no encoder probe — those live
+        // in the desktop app — so it says which fields it cannot answer rather
+        // than returning empty ones that read as "none installed".
+        out['machine'] = {
+          mode: 'standalone',
+          ffmpeg: { present: ffmpeg !== null, version: ffmpeg },
+          python: { aiWorker: aiWorker.available, path: aiWorkerSrc() },
+          notAnswerableHere: [
+            'models (the desktop app owns the registry)',
+            'fonts (resolved by the app at boot)',
+            'encoders (probed by the app)',
+          ],
+          hint: 'Connect to a running Sangam app (SANGAM_CONNECT_URL) for the full machine report.',
+        };
+      }
+      return jsonResult(out);
+    }),
   );
 
   server.registerTool(

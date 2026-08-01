@@ -145,7 +145,7 @@ API**. Never build the agent path as a bolted-on side door.
   **live** (`SANGAM_CONNECT_URL` → 33-tool stdio proxy onto the running app's command
   API; Claude Desktop and the user share one timeline, UI refreshes via the
   `poll_state` seq/visionSeq protocol, viewer requests tagged `source:'ui'` don't
-  count as agent vision) and **standalone** (38 tools, own session,
+  count as agent vision) and **standalone** (41 tools, own session,
   `SANGAM_PROJECT_DIR`). Both register the four workflow prompts
   (/shorts_pass, /caption_pass, /rough_cut, /verify_edit). The desktop app's
   built-in Claude panel (BYO API key or zero-key demo mode) is a third client of

@@ -330,7 +330,11 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
 
       const media = doc.media[clip.media];
       const virtual =
-        media !== undefined && (media.kind === 'text' || media.kind === 'shape' || media.kind === 'adjustment');
+        media !== undefined &&
+        (media.kind === 'text' ||
+          media.kind === 'shape' ||
+          media.kind === 'solid' ||
+          media.kind === 'adjustment');
       if (virtual) virtualCount++;
 
       let name = media ? (media.path.split(/[\\/]/).pop() ?? media.path) : clip.id;

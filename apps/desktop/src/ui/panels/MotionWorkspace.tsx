@@ -36,7 +36,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { AlertTriangle, Diamond, Plus, Shapes, Timer, Trash2, Type, Wand2 } from 'lucide-react';
+import { AlertTriangle, Diamond, Plus, Shapes, Square, Timer, Trash2, Type, Wand2 } from 'lucide-react';
 import type { TimelineSummary } from '@sangam/engine';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
@@ -149,6 +149,9 @@ const TRANSFORM_ROWS: Array<{
   { param: 'x', labelKey: 'motion.prop.x', unit: 'px', step: 1 },
   { param: 'y', labelKey: 'motion.prop.y', unit: 'px', step: 1 },
   { param: 'scale', labelKey: 'motion.prop.scale', unit: '%', step: 1 },
+  // Per-axis multipliers ON scale, so all three stay live at once.
+  { param: 'scaleX', labelKey: 'motion.prop.scaleX', unit: '%', step: 1 },
+  { param: 'scaleY', labelKey: 'motion.prop.scaleY', unit: '%', step: 1 },
   { param: 'rotation', labelKey: 'motion.prop.rotation', unit: '°', step: 1 },
   { param: 'opacity', labelKey: 'motion.prop.opacity', unit: '%', step: 1 },
 ];
@@ -787,6 +790,18 @@ export function MotionWorkspace() {
             >
               <Shapes size={13} />
               <span>{t('motion.shapeLayer')}</span>
+            </button>
+            {/* A solid takes no options here: it is a full-frame colour, and
+                the colour is a row in the section it creates. */}
+            <button
+              className="ghost motion-layer-btn"
+              aria-label={t('motion.addSolidLayer')}
+              title={t('motion.addSolidLayer.title')}
+              disabled={busyLayer}
+              onClick={() => void addLayer({ op: 'add_solid_clip' }, 'add solid layer')}
+            >
+              <Square size={13} />
+              <span>{t('motion.solidLayer')}</span>
             </button>
             <select
               aria-label={t('motion.newShapeKind')}
