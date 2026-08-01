@@ -16,23 +16,33 @@ pnpm -C apps/desktop dev:all      # engine host + UI, one command
 
 ## Status
 
-Phases 0–2 are complete and Phase 3 (motion graphics) is under way.
+Phases 0–3 are complete; Phase 4 (launch) has an installer and is blocked on
+signing. [`docs/product/roadmap-status.md`](docs/product/roadmap-status.md) is
+the honest five-minute read, including what is built but unproven.
 
 **The editor** — Premiere-grammar timeline (unlimited V/A tracks, razor, ripple,
 roll, slip, slide, speed ramps, adjustment layers, snapping, drag-and-drop
-import), a frame-server program monitor with chunked playback, 20 transitions
-with real audio crossfades, crop + rounded crop with feather, 720p scrubbing
-proxies, and an export workspace with encoder/format/bitrate/fps/audio options
-and a live file-size estimate.
+import, marquee and multi-clip trimming, markers, three-point editing, track
+lock/mute/solo/targeting, linked A/V, and nested sequences), a frame-server
+program monitor with chunked playback, 20 transitions with real audio
+crossfades, crop + rounded crop with feather, 720p scrubbing proxies, and an
+export workspace with encoder/format/bitrate/fps/audio options and a live
+file-size estimate.
 
 **Color** — Lumetri-ordered sections (Input LUT via `.cube`, Basic, Creative,
 Curves, Wheels, Vignette), an Ultra Key chroma keyer, and
 waveform/vectorscope/histogram scopes.
 
-**Motion (Phase 3)** — a keyframe animation core with six easings including
+**Motion** — a keyframe animation core with six easings including
 author-controlled bezier, a transform effect (position/scale/rotation/opacity),
-text/title layers, 39 blend modes, shape masks, and a Motion workspace with
-keyframe lanes and After Effects-style stopwatch properties.
+text/title layers, shape layers, After Effects-style per-character text
+animators, kinetic caption styles built from real per-word text layers, 39 blend
+modes, shape masks, `.sgt` templates with fillable slots, and a Motion workspace
+with keyframe lanes and stopwatch properties.
+
+**Interchange** — OpenTimelineIO export for a Resolve / Premiere handoff (with
+the list of what OTIO could not carry as part of the result), subtitle import
+from `.srt` / `.vtt` / `.ass`, and caption export without re-encoding the video.
 
 **The AI suite** — Hinglish transcription with word timestamps and four caption
 styles, silence detection, auto-reframe, enhancement, voice cleanup, beat
@@ -43,7 +53,14 @@ exactly why a GPU path is or isn't active.
 
 **Claude as a co-editor** — the UI, the in-app Claude panel and Claude Desktop
 all drive one validated command API. Claude reads the timeline, applies
-transactional edit batches, and *looks at rendered frames* to check its own work.
+transactional edit batches, and *looks at rendered frames* to check its own
+work. `pnpm -C mcp bundle` builds the `.mcpb` Claude Desktop installs.
+
+**The app itself** — Hindi and Hinglish UI alongside English, a first-run
+capability check that says what this machine can actually do, and an installer
+that has been built and started (Linux; Windows and macOS need their own
+runners and a signing certificate — see
+[`docs/engineering/release.md`](docs/engineering/release.md)).
 
 ## Packages
 
@@ -51,7 +68,7 @@ transactional edit batches, and *looks at rendered frames* to check its own work
 |---|---|
 | `formats/` | The `.sangam` document: JSON Schema, rational time, validation, keyframe math |
 | `engine/` | Edit ops, store with undo/snapshots, FFmpeg frame server + export |
-| `engine-rs/` | Rust performance engine: persistent decoder pool + frame service |
+| `engine-rs/` | Rust performance engine: decoder pool, frame service, CPU compositor |
 | `mcp/` | The MCP server — see [`docs/engineering/mcp.md`](docs/engineering/mcp.md) |
 | `apps/desktop/` | Electron + React app: seven workspaces, the Claude panel, the engine host |
 | `ai-worker/` | Python AI modules — see [`docs/engineering/ai-jobs.md`](docs/engineering/ai-jobs.md) |
@@ -62,6 +79,12 @@ transactional edit batches, and *looks at rendered frames* to check its own work
 - [`ai-jobs.md`](docs/engineering/ai-jobs.md) — the AI CLI contract and backends
 - [`animation.md`](docs/engineering/animation.md) — the keyframe system, and exactly
   where export is more limited than preview
+- [`rendering.md`](docs/engineering/rendering.md) — the frame-server contract and
+  the three renderer bugs that shipped, with what caught each
+- [`packaging.md`](docs/engineering/packaging.md) · [`release.md`](docs/engineering/release.md)
+  — what shipping needs, and the procedure, with every step marked run or not run
+- [`open-decisions.md`](docs/product/open-decisions.md) — the five product
+  questions the plan is still assuming answers to
 
 ## Design rules that do not bend
 
