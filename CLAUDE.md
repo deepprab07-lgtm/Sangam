@@ -307,9 +307,11 @@ still do not, because a branch copies its own stream and cannot pull in a
 second layer. Anchor point, non-uniform scale, solid layers and **track
 mattes** are in; the colour fields are
 reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
-none of them. Still open and structural: **colour management is a FORMAT
-decision and the only unretrofittable one**; nothing stabilises anything;
-export is x264/NVENC/VP9 with no ProRes and no alpha. **Appendix A of that file
+none of them. Export now
+reaches a professional pipeline: **ProRes, DNxHR, lossless Animation and ALPHA**
+(ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. Still open and
+structural: **colour management is a FORMAT decision and the only
+unretrofittable one**; nothing stabilises anything; no MXF. **Appendix A of that file
 is the verified inventory of what ships** — read it before calling anything a
 gap, because the first external review listed fifteen shipping features as
 missing simply because no document named them.

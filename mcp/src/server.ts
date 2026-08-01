@@ -1104,7 +1104,10 @@ export function createServer(): McpServer {
         'Queue a full-quality export of the sequence to exports/<fileName> (default export.mp4). ' +
         'Returns a job id immediately — poll get_job_status. Refuses to overwrite an existing file ' +
         'unless overwrite=true. Rate control: crf (quality, default 20) or videoBitrateKbps (VBR). ' +
-        'Encoders: x264 (CPU, default) / h264_nvenc / hevc_nvenc (NVIDIA GPU) / vp9 (WebM). ' +
+        'Encoders: x264 (CPU, default) / h264_nvenc / hevc_nvenc (NVIDIA GPU) / vp9 (WebM). '
+        + 'MASTERING, for a hand-off rather than a delivery: prores (proresProfile) / dnxhr '
+        + '(dnxhrProfile) / qtrle — intra codecs, mov container, PCM audio, very large files. '
+        + 'alpha=true keeps transparency (prores 4444/4444xq, qtrle, or vp9 in webm). ' +
         'fps + fpsMode ("interpolate" = optical-flow, slow) retime the output. ' +
         'loudnessTargetLufs normalizes the finished mix in one pass: -14 (YouTube/Spotify), ' +
         '-16 (Apple Podcasts), -23 (EBU R128 broadcast). writeSrt writes SRT ' +
@@ -1113,8 +1116,24 @@ export function createServer(): McpServer {
         fileName: z.string().optional().describe('Plain file name inside exports/ (default export.mp4).'),
         crf: z.number().int().min(0).max(51).optional().describe('Quality-mode CRF (default 20; lower = larger/better).'),
         videoBitrateKbps: z.number().int().positive().optional().describe('Bitrate-mode target in kbps (overrides crf).'),
-        encoder: z.enum(['x264', 'h264_nvenc', 'hevc_nvenc', 'vp9']).optional().describe('Video encoder (default x264; *_nvenc need an NVIDIA GPU).'),
+        encoder: z.enum(['x264', 'h264_nvenc', 'hevc_nvenc', 'vp9', 'prores', 'dnxhr', 'qtrle']).optional().describe('Video encoder (default x264; *_nvenc need an NVIDIA GPU).'),
         format: z.enum(['mp4', 'mov', 'mkv', 'webm']).optional().describe('Container (default from fileName extension; webm implies vp9).'),
+        proresProfile: z
+          .enum(['proxy', 'lt', 'standard', 'hq', '4444', '4444xq'])
+          .optional()
+          .describe('ProRes flavour (default hq, or 4444 when alpha is asked for). Only 4444/4444xq carry alpha.'),
+        dnxhrProfile: z
+          .enum(['lb', 'sq', 'hq', 'hqx', '444'])
+          .optional()
+          .describe('DNxHR flavour (default hq). None of them carries alpha.'),
+        alpha: z
+          .boolean()
+          .optional()
+          .describe(
+            'Keep TRANSPARENCY instead of compositing onto black — for a lower third, a logo ' +
+              'sting or a keyed subject somebody else will composite. Needs prores (4444/4444xq), ' +
+              'qtrle, or vp9 in webm; anything else is refused rather than written opaque.',
+          ),
         fps: z.number().positive().optional().describe('Output frame rate, e.g. 24/30/60/90/120 (default: sequence fps).'),
         fpsMode: z.enum(['duplicate', 'interpolate']).optional().describe('How to reach a higher fps: duplicate frames (fast, default) or motion-interpolate (slow).'),
         audioBitrateKbps: z.number().int().positive().optional().describe('Audio bitrate in kbps (default 192).'),
@@ -1143,7 +1162,10 @@ export function createServer(): McpServer {
         fileName?: string | undefined;
         crf?: number | undefined;
         videoBitrateKbps?: number | undefined;
-        encoder?: 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9' | undefined;
+        encoder?: 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9' | 'prores' | 'dnxhr' | 'qtrle' | undefined;
+        proresProfile?: 'proxy' | 'lt' | 'standard' | 'hq' | '4444' | '4444xq' | undefined;
+        dnxhrProfile?: 'lb' | 'sq' | 'hq' | 'hqx' | '444' | undefined;
+        alpha?: boolean | undefined;
         format?: 'mp4' | 'mov' | 'mkv' | 'webm' | undefined;
         fps?: number | undefined;
         fpsMode?: 'duplicate' | 'interpolate' | undefined;

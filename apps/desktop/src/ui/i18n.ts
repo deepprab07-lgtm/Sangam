@@ -1067,6 +1067,15 @@ const en = {
   'export.webmVp9': 'WebM requires VP9 — other encoders do not fit this container.',
   'export.nvencNote':
     'NVENC needs an NVIDIA GPU with a working driver — the export reports an honest error if encoding fails.',
+  'export.proresProfile': 'ProRes profile',
+  'export.dnxhrProfile': 'DNxHR profile',
+  'export.masteringNote':
+    'A mastering codec\u2019s quality IS its profile, so CRF and bitrate do nothing here. Expect very large files and PCM audio \u2014 that is the point.',
+  'export.alpha': 'Keep transparency (alpha)',
+  'export.alphaNote':
+    'For a lower third, a logo sting or a keyed subject somebody else will composite over their own picture.',
+  'export.alphaUnavailable':
+    'Needs ProRes 4444/4444 XQ, Animation RLE, or VP9 in WebM. Every other encoder writes an opaque file.',
   'export.rate.crf': 'Quality (CRF)',
   'export.rate.bitrate': 'Bitrate',
   'export.qualityTier': 'Quality tier',
@@ -2095,6 +2104,15 @@ const hi: Catalogue = {
   'export.webmVp9': 'WebM को VP9 चाहिए — बाक़ी एनकोडर इस कंटेनर में नहीं आते।',
   'export.nvencNote':
     'NVENC के लिए NVIDIA GPU और चालू ड्राइवर चाहिए — एनकोडिंग नाकाम हुई तो एक्सपोर्ट साफ़-साफ़ बता देगा।',
+  'export.proresProfile': 'ProRes प्रोफ़ाइल',
+  'export.dnxhrProfile': 'DNxHR प्रोफ़ाइल',
+  'export.masteringNote':
+    'मास्टरिंग कोडेक की क्वालिटी उसकी प्रोफ़ाइल ही है, इसलिए CRF और बिटरेट यहाँ कुछ नहीं करते। फ़ाइलें बहुत बड़ी होंगी और ऑडियो PCM \u2014 यही मक़सद है।',
+  'export.alpha': 'पारदर्शिता (alpha) रखें',
+  'export.alphaNote':
+    'लोअर थर्ड, लोगो स्टिंग या की-किए सब्जेक्ट के लिए, जिसे कोई और अपनी तस्वीर पर कंपोज़िट करेगा।',
+  'export.alphaUnavailable':
+    'इसके लिए ProRes 4444/4444 XQ, Animation RLE, या WebM में VP9 चाहिए। बाक़ी हर एन्कोडर अपारदर्शी फ़ाइल लिखता है।',
   'export.rate.crf': 'क्वालिटी (CRF)',
   'export.rate.bitrate': 'बिटरेट',
   'export.qualityTier': 'क्वालिटी टियर',
@@ -3119,6 +3137,15 @@ const hiLatn: Catalogue = {
   'export.webmVp9': 'WebM ko VP9 chahiye — baaki encoders is container mein nahi aate.',
   'export.nvencNote':
     'NVENC ke liye NVIDIA GPU aur chalu driver chahiye — encoding fail hui to export saaf-saaf bata dega.',
+  'export.proresProfile': 'ProRes profile',
+  'export.dnxhrProfile': 'DNxHR profile',
+  'export.masteringNote':
+    'Mastering codec ki quality uski profile hi hai, isliye CRF aur bitrate yahan kuch nahi karte. Files bahut badi hongi aur audio PCM \u2014 yahi maqsad hai.',
+  'export.alpha': 'Transparency (alpha) rakhein',
+  'export.alphaNote':
+    'Lower third, logo sting ya keyed subject ke liye, jise koi aur apni picture par composite karega.',
+  'export.alphaUnavailable':
+    'Iske liye ProRes 4444/4444 XQ, Animation RLE, ya WebM mein VP9 chahiye. Baaki har encoder opaque file likhta hai.',
   'export.rate.crf': 'Quality (CRF)',
   'export.rate.bitrate': 'Bitrate',
   'export.qualityTier': 'Quality tier',

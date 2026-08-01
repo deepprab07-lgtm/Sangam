@@ -1250,8 +1250,8 @@ sidecar and burn-in. Everything a professional hand-off needs is missing.
 
 | Gap | What it does | Lands as |
 |---|---|---|
-| **Mastering codecs — ProRes 422/4444, DNxHR/DNxHD** | What every client, broadcaster and colourist asks for. mp4 is a delivery format, not a master | pipeline |
-| **Export with alpha** | A lower-third for someone else to composite. Track mattes ship (§1.5) with no way to deliver one | pipeline |
+| ~~**Mastering codecs — ProRes 422/4444, DNxHR/DNxHD**~~ **BUILT** | ProRes (all six profiles, `prores_ks`), DNxHR (five profiles) and lossless QuickTime Animation, in mov or mkv, with PCM audio. DNxHD (the fixed-raster ancestor of DNxHR) and MXF are still absent | — |
+| ~~**Export with alpha**~~ **BUILT** | `alpha: true` on ProRes 4444/4444XQ, QuickTime Animation, or VP9 in WebM — verified by decoding the written file, not by trusting the encoder. Anything else is refused rather than written opaque | — |
 | Image sequence export (PNG / EXR / DPX / TIFF) | Hand-off to any VFX or 3D pipeline | pipeline |
 | Still frame export | Thumbnail, poster frame, review still. `get_frame` returns a PNG already — this is a file path away | tool param |
 | Animated GIF / WebP | Social and documentation | pipeline |
@@ -1469,7 +1469,7 @@ stated user, in order:
 | 2 | **Warp stabilisation** | The target user shoots handheld. Nothing here stabilises anything |
 | 3 | **The effect library + `.sgfx`** | The format ships, 18 manifests with it (including the graph-shaped glow, drop shadow and soft focus), and it **loads from a user folder** — so it is a plugin story now, not a build-time list. Still the largest single gap by COUNT: 33 of ~60 |
 | ~~4~~ | ~~**Track mattes** (§1.5)~~ **DONE** | Unlocked more real compositing than any other single item, as expected. What is left is CHAINS and the AE gesture for reusing one matte across layers |
-| 5 | **Mastering codec + alpha export** | Without ProRes and alpha, output cannot enter a professional pipeline |
+| ~~5~~ | ~~**Mastering codec + alpha export**~~ **DONE** | Output can enter a professional pipeline now. What is left of the delivery story is MXF and DNxHD's fixed rasters |
 | 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |
 | 7 | **Expression controls** | Unblocks templates, rigging and §9.7. Cheap — they are just effects |
 | 8 | **Variable fonts + OpenType Devanagari shaping** | Directly load-bearing for the stated wedge |
@@ -1550,6 +1550,14 @@ templates built from selected clips, auto-exposing every `text.basic` layer as
 a text slot and the palette as colour slots. **This is substantially the
 "save an effect stack and reuse it" feature**; what it lacks is exposed numeric
 controls, which is §12.8's expression controls.
+
+**Export**: x264 / NVENC H.264+HEVC / VP9 for delivery, and **ProRes**
+(six profiles), **DNxHR** (five) and lossless **QuickTime Animation** for a
+master — mov or mkv, PCM audio, rate control by profile. **Alpha export** on
+ProRes 4444/4444XQ, Animation and VP9-in-WebM, so a lower third or a keyed
+subject leaves the app as something somebody else can composite. Plus fps
+override with optical-flow interpolation, one-pass LUFS normalization, SRT
+sidecars and burn-in.
 
 `export_otio` (with an explicit drop list) · `import_captions` (SRT/VTT/ASS,
 with estimate warnings) · `export_captions` (SRT/ASS) · `import_media` ·

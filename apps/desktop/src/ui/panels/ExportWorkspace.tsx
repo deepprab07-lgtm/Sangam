@@ -44,9 +44,23 @@ type OtioResult = CommandMap['export_otio']['result'];
 type PresetId = 'reels' | 'square' | 'landscape' | 'match';
 type QualityId = 'high' | 'balanced' | 'small';
 type FormatId = 'mp4' | 'mov' | 'mkv' | 'webm';
-type EncoderId = 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9';
+type EncoderId = 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9' | 'prores' | 'dnxhr' | 'qtrle';
+type ProResProfileId = 'proxy' | 'lt' | 'standard' | 'hq' | '4444' | '4444xq';
+type DnxhrProfileId = 'lb' | 'sq' | 'hq' | 'hqx' | '444';
+/** Encoders that can carry transparency — the engine refuses the rest. */
+const ALPHA_CAPABLE: EncoderId[] = ['prores', 'qtrle', 'vp9'];
+/** Encoders whose rate control is the PROFILE; crf and bitrate do nothing. */
+const FIXED_RATE: EncoderId[] = ['prores', 'dnxhr', 'qtrle'];
 type RateMode = 'crf' | 'bitrate';
-type EncoderCaps = { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean };
+type EncoderCaps = {
+  x264: boolean;
+  h264_nvenc: boolean;
+  hevc_nvenc: boolean;
+  vp9: boolean;
+  prores: boolean;
+  dnxhr: boolean;
+  qtrle: boolean;
+};
 
 const QUALITY_OPTIONS: Array<{ id: QualityId; label: string; crf: number }> = [
   { id: 'high', label: 'High (crf 18)', crf: 18 },
@@ -64,8 +78,11 @@ const FORMATS: Array<{ id: FormatId; label: string }> = [
 /** Container ⇔ encoder rules the engine enforces (webm is vp9-only; vp9 also fits mkv). */
 const FORMAT_ENCODERS: Record<FormatId, EncoderId[]> = {
   mp4: ['x264', 'h264_nvenc', 'hevc_nvenc'],
-  mov: ['x264', 'h264_nvenc', 'hevc_nvenc'],
-  mkv: ['x264', 'h264_nvenc', 'hevc_nvenc', 'vp9'],
+  // Mastering codecs are a QuickTime thing; mp4 is deliberately absent, and
+  // the engine refuses that combination rather than writing a file half the
+  // world cannot open.
+  mov: ['x264', 'h264_nvenc', 'hevc_nvenc', 'prores', 'dnxhr', 'qtrle'],
+  mkv: ['x264', 'h264_nvenc', 'hevc_nvenc', 'vp9', 'prores', 'dnxhr', 'qtrle'],
   webm: ['vp9'],
 };
 
@@ -74,7 +91,27 @@ const ENCODER_LABELS: Record<EncoderId, string> = {
   h264_nvenc: 'H.264 (GPU NVENC)',
   hevc_nvenc: 'HEVC (GPU NVENC)',
   vp9: 'VP9 (CPU)',
+  prores: 'ProRes (master)',
+  dnxhr: 'DNxHR (master)',
+  qtrle: 'Animation RLE (lossless)',
 };
+
+const PRORES_PROFILES: Array<{ id: ProResProfileId; label: string }> = [
+  { id: 'proxy', label: 'Proxy' },
+  { id: 'lt', label: 'LT' },
+  { id: 'standard', label: '422' },
+  { id: 'hq', label: '422 HQ' },
+  { id: '4444', label: '4444' },
+  { id: '4444xq', label: '4444 XQ' },
+];
+
+const DNXHR_PROFILES: Array<{ id: DnxhrProfileId; label: string }> = [
+  { id: 'lb', label: 'LB' },
+  { id: 'sq', label: 'SQ' },
+  { id: 'hq', label: 'HQ' },
+  { id: 'hqx', label: 'HQX (10-bit)' },
+  { id: '444', label: '444 (10-bit)' },
+];
 
 const FPS_CHOICES = [24, 30, 60, 90, 120] as const;
 const BITRATE_PRESETS_MBPS = [5, 10, 20, 40] as const;
@@ -196,6 +233,9 @@ export function ExportWorkspace() {
   const [format, setFormat] = useState<FormatId>('mp4');
   const [encoder, setEncoder] = useState<EncoderId>('x264');
   const [caps, setCaps] = useState<EncoderCaps | null>(null);
+  const [proresProfile, setProresProfile] = useState<ProResProfileId>('hq');
+  const [dnxhrProfile, setDnxhrProfile] = useState<DnxhrProfileId>('hq');
+  const [alpha, setAlpha] = useState(false);
   const [rateMode, setRateMode] = useState<RateMode>('crf');
   const [quality, setQuality] = useState<QualityId>('balanced');
   const [bitrateKbps, setBitrateKbps] = useState(10000);
@@ -252,7 +292,16 @@ export function ExportWorkspace() {
         if (!cancelled) setCaps(res.encoders);
       })
       .catch(() => {
-        if (!cancelled) setCaps({ x264: true, h264_nvenc: false, hevc_nvenc: false, vp9: true });
+        // The probe failing is not "no encoders": ffmpeg is almost certainly
+        // there and the command is what broke. Assume the CPU pair and the
+        // native mastering encoders, which every ffmpeg build has, and leave
+        // the GPU ones off since those genuinely might not be.
+        if (!cancelled) {
+          setCaps({
+            x264: true, h264_nvenc: false, hevc_nvenc: false, vp9: true,
+            prores: true, dnxhr: true, qtrle: true,
+          });
+        }
       });
     return () => {
       cancelled = true;
@@ -284,6 +333,34 @@ export function ExportWorkspace() {
     };
   }, []);
 
+  /*
+   * Whether transparency is even offerable right now.
+   *
+   * ProRes has to be at 4444/4444xq, VP9 has to be in WebM, and the engine
+   * refuses every other combination with a coded error. Disabling the box is
+   * better than letting someone tick it and be told no at export time — but
+   * the engine still refuses, because the UI is not the validation.
+   */
+  const alphaAvailable =
+    ALPHA_CAPABLE.includes(encoder) &&
+    (encoder !== 'prores' || proresProfile === '4444' || proresProfile === '4444xq') &&
+    (encoder !== 'vp9' || format === 'webm' || format === 'mkv');
+
+  // Never SEND alpha:true on an encoder that cannot carry it: an export that
+  // failed because a stale checkbox survived a format change would be the
+  // app's fault, not the user's.
+  useEffect(() => {
+    if (alpha && !alphaAvailable) setAlpha(false);
+  }, [alpha, alphaAvailable]);
+
+  // Picking ProRes for transparency should just work: 4444 is the flavour
+  // that has an alpha plane, and hq (the default) is not.
+  useEffect(() => {
+    if (alpha && encoder === 'prores' && proresProfile !== '4444' && proresProfile !== '4444xq') {
+      setProresProfile('4444');
+    }
+  }, [alpha, encoder, proresProfile]);
+
   const chooseFormat = (next: FormatId): void => {
     setFormat(next);
     setFileName((name) => withExtension(sanitizeFileName(name, next), next));
@@ -304,6 +381,8 @@ export function ExportWorkspace() {
     durationSeconds: duration,
     audioBitrateKbps,
     encoder,
+    proresProfile,
+    dnxhrProfile,
   });
 
   const runExport = async (): Promise<void> => {
@@ -314,7 +393,16 @@ export function ExportWorkspace() {
         fileName: withExtension(sanitizeFileName(fileName, format), format),
         format,
         encoder,
-        ...(rateMode === 'crf' ? { crf: activeCrf } : { videoBitrateKbps: bitrateKbps }),
+        ...(encoder === 'prores' ? { proresProfile } : {}),
+        ...(encoder === 'dnxhr' ? { dnxhrProfile } : {}),
+        ...(alpha ? { alpha: true } : {}),
+        // An intra codec's rate control IS its profile. Sending a crf would be
+        // accepted and ignored, and the size estimate beside it would be a lie.
+        ...(FIXED_RATE.includes(encoder)
+          ? {}
+          : rateMode === 'crf'
+            ? { crf: activeCrf }
+            : { videoBitrateKbps: bitrateKbps }),
         ...(fpsChoice !== 'match'
           ? {
               fps: fpsChoice,
@@ -494,6 +582,61 @@ export function ExportWorkspace() {
                 {(encoder === 'h264_nvenc' || encoder === 'hevc_nvenc') && (
                   <p className="muted export-hint">{t('export.nvencNote')}</p>
                 )}
+
+                {/*
+                  Mastering. The profile is the ONLY quality control an intra
+                  codec has, which is why it sits here beside the encoder
+                  rather than in the rate-control section — and why that
+                  section switches itself off below.
+                */}
+                {encoder === 'prores' && (
+                  <label className="export-field">
+                    {t('export.proresProfile')}
+                    <select
+                      value={proresProfile}
+                      disabled={busy}
+                      onChange={(e) => setProresProfile(e.target.value as ProResProfileId)}
+                    >
+                      {PRORES_PROFILES.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {encoder === 'dnxhr' && (
+                  <label className="export-field">
+                    {t('export.dnxhrProfile')}
+                    <select
+                      value={dnxhrProfile}
+                      disabled={busy}
+                      onChange={(e) => setDnxhrProfile(e.target.value as DnxhrProfileId)}
+                    >
+                      {DNXHR_PROFILES.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {FIXED_RATE.includes(encoder) && (
+                  <p className="muted export-hint">{t('export.masteringNote')}</p>
+                )}
+
+                <label className="export-toggle">
+                  <input
+                    type="checkbox"
+                    checked={alpha}
+                    disabled={busy || !alphaAvailable}
+                    onChange={(e) => setAlpha(e.target.checked)}
+                  />
+                  <span>{t('export.alpha')}</span>
+                </label>
+                <p className="muted export-hint">
+                  {alphaAvailable ? t('export.alphaNote') : t('export.alphaUnavailable')}
+                </p>
               </section>
 
               <section className="export-option-group">

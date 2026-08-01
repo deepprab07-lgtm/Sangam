@@ -129,6 +129,9 @@ import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
 import type {
   ContactSheetRequest,
+  DnxhrProfile,
+  ExportEncoder,
+  ProResProfile,
   ScopeRequest,
   ExportRequest,
   ExportResult,
@@ -138,6 +141,21 @@ import type {
 } from './types.js';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Extra `overlay` options that keep an alpha-carrying export transparent.
+ *
+ * `overlay` defaults to `format=yuv420`, which has no alpha plane — so every
+ * composite in an alpha export flattened the transparency the base canvas was
+ * carrying, and the file arrived opaque with a perfectly good alpha channel
+ * full of 255. Measured, not guessed: the corner of a 50%-cropped clip came
+ * back at alpha 255 through ProRes 4444, qtrle AND VP9, which is three
+ * encoders being blamed for one filter's default. `alpha=straight` matches
+ * the rest of the pipeline (see RENDERER_COLOR). Empty for an ordinary
+ * export, so the delivery graph is byte-identical to what it was.
+ */
+const alphaOverlayOpts = (alphaOut: boolean): string =>
+  alphaOut ? ':format=yuv444:alpha=straight' : '';
 
 /**
  * A renderer failure with a machine-readable code, so callers (the command
@@ -1070,6 +1088,54 @@ function inferFormat(outputPath: string, format?: string): 'mp4' | 'mov' | 'mkv'
  * Throws on impossible combinations (webm without vp9 and vice versa) rather
  * than letting ffmpeg fail with a cryptic mux error.
  */
+/** ProRes profile numbers, as `prores_ks -profile:v` wants them. */
+const PRORES_PROFILE_N: Record<NonNullable<ExportRequest['proresProfile']>, number> = {
+  proxy: 0, lt: 1, standard: 2, hq: 3, '4444': 4, '4444xq': 5,
+};
+
+/** The two ProRes flavours with an alpha plane. Everything else is 4:2:2. */
+const PRORES_ALPHA_PROFILES = new Set(['4444', '4444xq']);
+
+/** Encoders that can carry transparency, and the container each one needs. */
+const ALPHA_ENCODERS = 'prores (profile 4444 or 4444xq), qtrle, vp9';
+
+/**
+ * The pixel format the whole graph ends in.
+ *
+ * ONE source of truth, deliberately: it is applied as the last filter rather
+ * than as `-pix_fmt`, because a filter chain ending in `yuv420p` followed by
+ * an encoder asked for `yuva444p10le` converts twice and throws the alpha away
+ * in between — the file then has an alpha plane and nothing in it.
+ */
+export function outputPixFmt(
+  encoder: ExportEncoder,
+  opts: { alpha?: boolean; proresProfile?: ProResProfile; dnxhrProfile?: DnxhrProfile },
+): string {
+  const alpha = opts.alpha === true;
+  switch (encoder) {
+    case 'prores': {
+      const profile = opts.proresProfile ?? (alpha ? '4444' : 'hq');
+      if (PRORES_ALPHA_PROFILES.has(profile)) return alpha ? 'yuva444p10le' : 'yuv444p10le';
+      return 'yuv422p10le';
+    }
+    case 'dnxhr': {
+      const profile = opts.dnxhrProfile ?? 'hq';
+      if (profile === '444') return 'yuv444p10le';
+      if (profile === 'hqx') return 'yuv422p10le';
+      return 'yuv422p';
+    }
+    case 'qtrle':
+      // Lossless RGB. `argb` is what qtrle writes for the alpha case; rgb24
+      // otherwise, because a file with a constant-255 alpha plane is bytes
+      // nobody asked for.
+      return alpha ? 'argb' : 'rgb24';
+    case 'vp9':
+      return alpha ? 'yuva420p' : 'yuv420p';
+    default:
+      return 'yuv420p';
+  }
+}
+
 export function buildEncodeArgs(
   req: Pick<
     ExportRequest,
@@ -1081,6 +1147,9 @@ export function buildEncodeArgs(
     | 'audioBitrateKbps'
     | 'audioSampleRate'
     | 'audioChannels'
+    | 'alpha'
+    | 'proresProfile'
+    | 'dnxhrProfile'
   >,
   sequenceSampleRate: number,
 ): string[] {
@@ -1091,6 +1160,34 @@ export function buildEncodeArgs(
   }
   if (encoder === 'vp9' && format !== 'webm' && format !== 'mkv') {
     throw new Error(`vp9 needs a webm or mkv container, got "${format}"`);
+  }
+  // Mastering codecs are a QuickTime thing. Matroska carries them too and is
+  // allowed; mp4 does not, and an mp4 with ProRes inside is a file half the
+  // world cannot open even where the muxer accepts it.
+  if ((encoder === 'prores' || encoder === 'dnxhr' || encoder === 'qtrle') &&
+      format !== 'mov' && format !== 'mkv') {
+    throw new Error(
+      `${encoder} needs a mov (or mkv) container, got "${format}" — mastering codecs do not ` +
+        'belong in mp4',
+    );
+  }
+
+  // ALPHA, refused loudly rather than written wrong. An export that claims
+  // transparency and arrives opaque is discovered by the person you sent it
+  // to, in someone else's application.
+  if (req.alpha === true) {
+    const proresProfile = req.proresProfile ?? '4444';
+    if (encoder === 'prores' && !PRORES_ALPHA_PROFILES.has(proresProfile)) {
+      throw new Error(
+        `ProRes "${proresProfile}" is 4:2:2 and has no alpha plane — use 4444 or 4444xq`,
+      );
+    }
+    if (encoder !== 'prores' && encoder !== 'qtrle' && encoder !== 'vp9') {
+      throw new Error(`"${encoder}" cannot carry alpha — use one of: ${ALPHA_ENCODERS}`);
+    }
+    if (encoder === 'vp9' && format !== 'webm' && format !== 'mkv') {
+      throw new Error(`vp9 alpha needs a webm container, got "${format}"`);
+    }
   }
 
   const crf = req.crf ?? 20;
@@ -1129,16 +1226,42 @@ export function buildEncodeArgs(
         args.push('-crf', String(crf), '-b:v', '0');
       }
       break;
+    case 'prores': {
+      // `prores_ks` rather than `prores`/`prores_aw`: it is the one that
+      // implements 4444 and the alpha plane. `-vendor apl0` makes Final Cut
+      // and Resolve treat the file as Apple's own rather than "some ProRes".
+      const profile = req.proresProfile ?? (req.alpha === true ? '4444' : 'hq');
+      args.push('-c:v', 'prores_ks', '-profile:v', String(PRORES_PROFILE_N[profile]), '-vendor', 'apl0');
+      if (req.alpha === true) args.push('-alpha_bits', '16');
+      // No crf and no bitrate: ProRes rate control IS the profile. Passing
+      // either would be accepted and ignored, which is worse than absent.
+      break;
+    }
+    case 'dnxhr':
+      args.push('-c:v', 'dnxhd', '-profile:v', `dnxhr_${req.dnxhrProfile ?? 'hq'}`);
+      break;
+    case 'qtrle':
+      // Lossless, so there is nothing to tune. The size is the price.
+      args.push('-c:v', 'qtrle');
+      break;
   }
 
   if (format === 'mp4' || format === 'mov') {
     args.push('-movflags', '+faststart');
   }
 
-  // Audio: Opus in webm, AAC everywhere else. Opus only accepts 48 kHz.
+  /*
+   * Audio: Opus in webm, PCM alongside a mastering codec, AAC everywhere else.
+   *
+   * A ProRes master with AAC audio is a contradiction — the whole point of the
+   * file is that nothing in it has been thrown away, and a lossy 192k mix
+   * inside it is the one thing that has. 24-bit, because that is what the
+   * next application in the chain expects to be handed.
+   */
+  const mastering = encoder === 'prores' || encoder === 'dnxhr' || encoder === 'qtrle';
   const audioRate = format === 'webm' ? 48000 : (req.audioSampleRate ?? sequenceSampleRate);
-  args.push('-c:a', format === 'webm' ? 'libopus' : 'aac');
-  args.push('-b:a', `${req.audioBitrateKbps ?? 192}k`);
+  args.push('-c:a', format === 'webm' ? 'libopus' : mastering ? 'pcm_s24le' : 'aac');
+  if (!mastering || format === 'webm') args.push('-b:a', `${req.audioBitrateKbps ?? 192}k`);
   args.push('-ar', String(audioRate));
   if (req.audioChannels === 1) args.push('-ac', '1');
 
@@ -2130,13 +2253,23 @@ export class FfmpegRenderer implements Renderer {
       }
     }
     try {
+      // A transparent base when the export keeps alpha: compositing onto
+      // opaque black and then asking for an alpha plane writes a file whose
+      // transparency is uniformly "none", which looks correct here and is
+      // discovered by whoever you sent it to.
+      const alphaOut = req.alpha === true;
       const args: string[] = [
         '-f',
         'lavfi',
         '-t',
         durS,
         '-i',
-        `color=c=black:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}`,
+        // `-f lavfi -i` takes a filtergraph, so the format conversion rides
+        // along: a bare `color=black@0` source negotiates to yuv420p and the
+        // transparency is gone before the first overlay sees it.
+        alphaOut
+          ? `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den},format=yuva444p`
+          : `color=c=black:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}`,
         '-f',
         'lavfi',
         '-t',
@@ -2542,12 +2675,13 @@ export class FfmpegRenderer implements Renderer {
                   `[bp${i}][bs${i}b]blend=all_mode=${blendMode}:shortest=1,format=yuv420p[bx${i}]`,
                 );
                 filters.push(
-                  `[bs${i}a][bx${i}]overlay=x=0:y=0:eof_action=pass:` +
+                  `[bs${i}a][bx${i}]overlay=x=0:y=0:eof_action=pass${alphaOverlayOpts(alphaOut)}:` +
                     `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
                 );
               } else {
                 filters.push(
-                  `[${cur}][${layerLabel}]overlay=x='(W-w)/2+(${off.x})':y='(H-h)/2+(${off.y})':eof_action=pass:` +
+                  `[${cur}][${layerLabel}]overlay=x='(W-w)/2+(${off.x})':y='(H-h)/2+(${off.y})':` +
+                    `eof_action=pass${alphaOverlayOpts(alphaOut)}:` +
                     `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
                 );
               }
@@ -2623,7 +2757,7 @@ export class FfmpegRenderer implements Renderer {
           filters.push(`[${curChainLabel}]setpts=PTS+${sec(runStart)}/TB[${placedLabel}]`);
           const overlayLabel = `rb${token}`;
           filters.push(
-            `[${cur}][${placedLabel}]overlay=x=0:y=0:eof_action=pass:` +
+            `[${cur}][${placedLabel}]overlay=x=0:y=0:eof_action=pass${alphaOverlayOpts(alphaOut)}:` +
               `enable='gte(t,${sec(runStart)})*lt(t,${sec(runEnd)})'[${overlayLabel}]`,
           );
           cur = overlayLabel;
@@ -2649,7 +2783,16 @@ export class FfmpegRenderer implements Renderer {
             : `fps=${req.fps}`,
         );
       }
-      vTail.push('format=yuv420p');
+      // The graph's LAST filter sets the output pixel format, and nothing
+      // passes `-pix_fmt` — see outputPixFmt() for why one place rather than
+      // two. Unchanged for every delivery export: x264 still ends yuv420p.
+      vTail.push(
+        `format=${outputPixFmt(req.encoder ?? (inferFormat(req.outputPath, req.format) === 'webm' ? 'vp9' : 'x264'), {
+          ...(req.alpha !== undefined ? { alpha: req.alpha } : {}),
+          ...(req.proresProfile !== undefined ? { proresProfile: req.proresProfile } : {}),
+          ...(req.dnxhrProfile !== undefined ? { dnxhrProfile: req.dnxhrProfile } : {}),
+        })}`,
+      );
       filters.push(`[${cur}]${vTail.join(',')}[vout]`);
 
       // A transition on a cut also crossfades the audio: both sides extend

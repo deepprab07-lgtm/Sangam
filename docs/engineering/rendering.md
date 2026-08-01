@@ -109,6 +109,54 @@ Two things a reader should not assume:
   `padToSequence()` helper; the export path hand-writes it, and got it wrong
   first.
 
+## Mastering codecs, and keeping alpha
+
+Delivery encoders (x264, NVENC, VP9) sit beside three INTRA codecs — `prores`
+(`prores_ks`, all six profiles), `dnxhr` (`dnxhd`, five profiles) and `qtrle`
+(lossless QuickTime Animation). All three are ffmpeg's own native encoders, so
+nothing here needs `--enable-gpl` or `--enable-nonfree`.
+
+Three rules the export enforces rather than letting ffmpeg discover:
+
+- **mov or mkv only.** ProRes inside an mp4 is a file half the world cannot
+  open even where the muxer accepts it.
+- **PCM audio** (`pcm_s24le`) alongside a mastering codec. A master whose audio
+  is a lossy 192k mix is a contradiction: the point of the file is that nothing
+  in it was thrown away.
+- **No crf, no bitrate.** An intra codec's rate control IS its profile.
+  Passing either would be accepted and ignored, which is worse than absent, so
+  the UI hides rate control and the size estimate comes from the profile's
+  published data rate.
+
+### Alpha
+
+`alpha: true` keeps transparency instead of compositing onto black, for a lower
+third, a logo sting or a keyed subject somebody else will composite. It needs
+ProRes at 4444/4444XQ, `qtrle`, or VP9 in WebM; **anything else is refused with
+a coded error** rather than written opaque, because "the file arrived flat" is
+discovered by the person you sent it to.
+
+Three things had to be true at once, and the first two were not:
+
+1. **The base canvas.** `-f lavfi -i` takes a filtergraph, so the source is
+   `color=c=black@0:…,format=yuva444p`. A bare `color=black@0` negotiates to
+   `yuv420p` and the transparency is gone before the first overlay sees it.
+2. **Every `overlay`.** The filter defaults to `format=yuv420`, which has no
+   alpha plane, so each composite flattened what the canvas was carrying — and
+   ProRes 4444, qtrle AND VP9 all looked broken for one filter's default.
+   Alpha exports pass `:format=yuv444:alpha=straight`; ordinary ones pass
+   nothing, so the delivery graph is byte-identical to what it was.
+3. **The final `format=`.** One place, `outputPixFmt()`, applied as the last
+   filter rather than as `-pix_fmt`: a chain ending in `yuv420p` followed by an
+   encoder asked for `yuva444p10le` converts twice and drops the alpha in
+   between, leaving a file with an alpha plane and nothing in it.
+
+**Verifying WebM alpha needs `-c:v libvpx-vp9` explicitly.** ffmpeg's native
+vp9 decoder ignores the alpha side-stream, `ffprobe` reports the video stream
+as plain `yuv420p`, and the only evidence in the container is
+`TAG:alpha_mode=1`. A check that trusted the default decoder would have filed a
+working feature as broken — this one nearly did.
+
 ## Muted tracks contribute nothing
 
 `track.muted` is checked in all five places the renderer walks tracks: the

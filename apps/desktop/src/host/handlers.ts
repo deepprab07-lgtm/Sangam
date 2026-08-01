@@ -897,6 +897,9 @@ export function createHandlers(state: HostState): CommandHandlers {
         'crf',
         'videoBitrateKbps',
         'encoder',
+        'proresProfile',
+        'dnxhrProfile',
+        'alpha',
         'format',
         'fps',
         'fpsMode',
@@ -1003,7 +1006,22 @@ export function createHandlers(state: HostState): CommandHandlers {
             h264_nvenc: has('h264_nvenc'),
             hevc_nvenc: has('hevc_nvenc'),
             vp9: has('libvpx-vp9'),
+            // Mastering. `prores_ks` specifically — ffmpeg ships three ProRes
+            // encoders and it is the only one that implements 4444 and its
+            // alpha plane, so probing for "prores" would answer yes on a build
+            // that cannot do the thing this is mostly wanted for.
+            prores: has('prores_ks'),
+            dnxhr: has('dnxhd'),
+            qtrle: has('qtrle'),
           },
+          // Which of them can carry TRANSPARENCY, computed from the same probe
+          // rather than hard-coded, so a build without prores_ks does not
+          // offer an alpha export it cannot produce.
+          alphaEncoders: [
+            ...(has('prores_ks') ? ['prores'] : []),
+            ...(has('qtrle') ? ['qtrle'] : []),
+            ...(has('libvpx-vp9') ? ['vp9'] : []),
+          ],
         };
       })();
       return encoderCapabilities;

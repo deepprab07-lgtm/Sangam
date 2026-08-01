@@ -45,15 +45,49 @@ export interface ContactSheetRequest extends SequenceScoped {
 }
 
 /**
- * Encoders offered by the export pipeline. x264 is the CPU baseline; the
- * nvenc pair route through NVIDIA hardware (available only when the local
- * ffmpeg reports them — see get_export_capabilities); vp9 is the CPU WebM
- * path. Software HEVC (libx265) is deliberately absent per the license
- * guardrails — HEVC exports go through hardware only.
+ * Encoders offered by the export pipeline.
+ *
+ * DELIVERY: `x264` is the CPU baseline; the nvenc pair route through NVIDIA
+ * hardware (available only when the local ffmpeg reports them — see
+ * get_export_capabilities); `vp9` is the CPU WebM path. Software HEVC
+ * (libx265) is deliberately absent per the license guardrails — HEVC exports
+ * go through hardware only.
+ *
+ * MASTERING: `prores`, `dnxhr` and `qtrle` are INTRA codecs — every frame
+ * independent, huge files, and the thing a colourist, a broadcaster or the
+ * next application in the chain will actually accept. Until these existed the
+ * only way out of Sangam was a delivery codec, which is why
+ * `feature-spec.md` ranked "mastering codec + alpha export" fifth: a long-GOP
+ * H.264 is not a hand-off.
+ *
+ * All three are ffmpeg's own native encoders — LGPL, no `--enable-gpl`, no
+ * `--enable-nonfree`, nothing fetched. `prores_ks` is a clean-room
+ * implementation of Apple's format; `dnxhd` covers Avid's DNxHR; `qtrle` is
+ * lossless QuickTime Animation.
  */
-export type ExportEncoder = 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9';
+export type ExportEncoder =
+  | 'x264'
+  | 'h264_nvenc'
+  | 'hevc_nvenc'
+  | 'vp9'
+  | 'prores'
+  | 'dnxhr'
+  | 'qtrle';
 
 export type ExportFormat = 'mp4' | 'mov' | 'mkv' | 'webm';
+
+/**
+ * ProRes flavours, in the order Apple lists them. `4444` and `4444xq` are the
+ * two that carry ALPHA; the rest are 4:2:2 and cannot, whatever `alpha` says.
+ */
+export type ProResProfile = 'proxy' | 'lt' | 'standard' | 'hq' | '4444' | '4444xq';
+
+/**
+ * DNxHR flavours. `lb`/`sq`/`hq` are 8-bit 4:2:2, `hqx` is 10-bit 4:2:2, and
+ * `444` is 10-bit 4:4:4. None of them carries alpha — that is DNxHR, not this
+ * implementation.
+ */
+export type DnxhrProfile = 'lb' | 'sq' | 'hq' | 'hqx' | '444';
 
 export interface ExportRequest extends SequenceScoped {
   outputPath: string;
@@ -66,6 +100,21 @@ export interface ExportRequest extends SequenceScoped {
   videoBitrateKbps?: number;
   /** Video encoder (default 'x264'). */
   encoder?: ExportEncoder;
+  /** ProRes flavour (default 'hq', or '4444' when alpha is asked for). */
+  proresProfile?: ProResProfile;
+  /** DNxHR flavour (default 'hq'). */
+  dnxhrProfile?: DnxhrProfile;
+  /**
+   * Keep TRANSPARENCY in the file instead of compositing onto black.
+   *
+   * What a lower third, a logo sting or a keyed subject is for: the person
+   * you hand it to composites it over their own picture. The base canvas goes
+   * transparent, the pixel format keeps an alpha plane, and the encoder must
+   * be one that can carry it — `prores` at 4444/4444xq, `qtrle`, or `vp9` in
+   * WebM. Anything else is REFUSED with the list, rather than writing a file
+   * that looks right in the app and arrives opaque.
+   */
+  alpha?: boolean;
   /**
    * Container (default: inferred from outputPath's extension, falling back
    * to mp4). webm requires the vp9 encoder and vice versa.

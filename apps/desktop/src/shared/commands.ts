@@ -480,7 +480,17 @@ export interface CommandMap {
       /** Bitrate-mode rate control: average video bitrate in kbps. */
       videoBitrateKbps?: number;
       /** x264 = CPU H.264 (default); *_nvenc = NVIDIA GPU; vp9 = CPU WebM. */
-      encoder?: 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9';
+      encoder?: 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9' | 'prores' | 'dnxhr' | 'qtrle';
+      /** ProRes flavour (default 'hq', or '4444' when alpha is asked for). */
+      proresProfile?: 'proxy' | 'lt' | 'standard' | 'hq' | '4444' | '4444xq';
+      /** DNxHR flavour (default 'hq'); none of them carries alpha. */
+      dnxhrProfile?: 'lb' | 'sq' | 'hq' | 'hqx' | '444';
+      /**
+       * Keep transparency instead of compositing onto black. Needs an encoder
+       * that can carry it (prores 4444/4444xq, qtrle, vp9 in webm) — anything
+       * else is refused rather than written opaque.
+       */
+      alpha?: boolean;
       format?: 'mp4' | 'mov' | 'mkv' | 'webm';
       /** Output frame rate (24/30/60/90/120…); default = sequence fps. */
       fps?: number;
@@ -617,7 +627,22 @@ export interface CommandMap {
   get_export_capabilities: {
     args: Record<string, never>;
     result: {
-      encoders: { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean };
+      encoders: {
+        x264: boolean;
+        h264_nvenc: boolean;
+        hevc_nvenc: boolean;
+        vp9: boolean;
+        /** Mastering: intra codecs the next application in the chain accepts. */
+        prores: boolean;
+        dnxhr: boolean;
+        qtrle: boolean;
+      };
+      /**
+       * The subset that can carry an alpha channel, in preference order.
+       * Computed from the same probe, so a build missing `prores_ks` never
+       * offers an alpha export it cannot produce.
+       */
+      alphaEncoders: string[];
       ffmpeg: {
         present: boolean;
         /** 'bundle' | 'env' | 'path' | 'missing' — where the binary came from. */

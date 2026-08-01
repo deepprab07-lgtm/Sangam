@@ -19,13 +19,13 @@ const harness = vi.hoisted(() => {
     startExportError: string | null;
     jobResponses: Array<Record<string, unknown>>;
     waveformError: string | null;
-    encoderCaps: { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean };
+    encoderCaps: Record<string, boolean>;
   } = {
     summary: null,
     startExportError: null,
     jobResponses: [],
     waveformError: null,
-    encoderCaps: { x264: true, h264_nvenc: true, hevc_nvenc: true, vp9: true },
+    encoderCaps: { x264: true, h264_nvenc: true, hevc_nvenc: true, vp9: true, prores: true, dnxhr: true, qtrle: true },
   };
   return { sent, state };
 });
@@ -128,7 +128,7 @@ beforeEach(() => {
   harness.state.startExportError = null;
   harness.state.jobResponses = [];
   harness.state.waveformError = null;
-  harness.state.encoderCaps = { x264: true, h264_nvenc: true, hevc_nvenc: true, vp9: true };
+  harness.state.encoderCaps = { x264: true, h264_nvenc: true, hevc_nvenc: true, vp9: true, prores: true, dnxhr: true, qtrle: true };
 });
 
 afterEach(() => {
@@ -298,10 +298,73 @@ describe('ExportWorkspace', () => {
     expect(screen.getByText(/WebM requires VP9/)).toBeTruthy();
     expect(screen.getByText(/Opus requires 48 kHz/)).toBeTruthy();
 
-    // Back to MKV: all four encoders allowed, extension follows again.
+    // Back to MKV: every encoder is allowed there — the three delivery ones,
+    // VP9, and the three mastering codecs — and the extension follows again.
     fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'mkv' } });
     expect((screen.getByLabelText('File name') as HTMLInputElement).value).toBe('export.mkv');
-    expect(within(screen.getByRole('radiogroup', { name: 'Encoder' })).getAllByRole('radio').length).toBe(4);
+    const mkvRadios = within(screen.getByRole('radiogroup', { name: 'Encoder' })).getAllByRole('radio');
+    expect(mkvRadios.map((r) => r.textContent)).toEqual([
+      'H.264 (CPU x264)',
+      'H.264 (GPU NVENC)',
+      'HEVC (GPU NVENC)',
+      'VP9 (CPU)',
+      'ProRes (master)',
+      'DNxHR (master)',
+      'Animation RLE (lossless)',
+    ]);
+
+    // mp4 has NO mastering codec: ProRes in an mp4 is a file half the world
+    // cannot open, and the engine refuses it, so the UI must not offer it.
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'mp4' } });
+    const mp4Labels = within(screen.getByRole('radiogroup', { name: 'Encoder' }))
+      .getAllByRole('radio')
+      .map((r) => r.textContent);
+    expect(mp4Labels).not.toContain('ProRes (master)');
+  });
+
+  it('offers a ProRes profile and sends it, with no crf — the rate IS the profile', async () => {
+    await renderWorkspace();
+    // ProRes lives in mov, not mp4.
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'mov' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'ProRes (master)' }));
+
+    fireEvent.change(await screen.findByLabelText('ProRes profile'), { target: { value: '4444' } });
+    fireEvent.click(screen.getByRole('button', { name: /^export$/i }));
+
+    await vi.waitFor(() => {
+      expect(harness.sent.some((e) => e.cmd === 'start_export')).toBe(true);
+    });
+    const call = harness.sent.find((e) => e.cmd === 'start_export')!;
+    expect(call.args['encoder']).toBe('prores');
+    expect(call.args['proresProfile']).toBe('4444');
+    // Sending a crf would be accepted and IGNORED by the encoder, and the
+    // size estimate beside it would be a lie.
+    expect(call.args).not.toHaveProperty('crf');
+    expect(call.args).not.toHaveProperty('videoBitrateKbps');
+  });
+
+  it('offers alpha only where it can actually be carried, and switches ProRes to 4444 for it', async () => {
+    await renderWorkspace();
+    const alphaBox = (): HTMLInputElement =>
+      screen.getByLabelText('Keep transparency (alpha)') as HTMLInputElement;
+
+    // H.264 in mp4: the box is there, and disabled, with the reason beside it.
+    expect(alphaBox().disabled).toBe(true);
+    expect(screen.getByText(/Needs ProRes 4444/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'mov' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'ProRes (master)' }));
+    // Default profile is hq, which is 4:2:2 and has no alpha plane…
+    expect(alphaBox().disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('ProRes profile'), { target: { value: '4444' } });
+    expect(alphaBox().disabled).toBe(false);
+    fireEvent.click(alphaBox());
+    fireEvent.click(screen.getByRole('button', { name: /^export$/i }));
+    await vi.waitFor(() => {
+      expect(harness.sent.some((e) => e.cmd === 'start_export')).toBe(true);
+    });
+    expect(harness.sent.find((e) => e.cmd === 'start_export')!.args['alpha']).toBe(true);
   });
 
   it('passes every chosen option to start_export (bitrate mode, fps 60 interpolate, audio)', async () => {

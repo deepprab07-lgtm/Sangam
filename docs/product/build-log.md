@@ -1162,3 +1162,42 @@ changelog written from commit subjects would lose.
   - 1220 TS tests (89 formats + 541 engine + 129 mcp + 461 desktop, 1 skipped)
     + 15 golden cases (`graphfx@2_5` re-recorded and looked at:
     soft focus deepens and blooms, with no colour cast). `docs/engineering/effects.md` is new.
+
+- **2026-08-01 (mastering + alpha): output can enter a professional pipeline.**
+  `feature-spec.md` ranked this fifth with the reason in one line — "without
+  ProRes and alpha, output cannot enter a professional pipeline" — and a
+  long-GOP H.264 is a delivery file, not a hand-off. Three INTRA codecs now sit
+  beside the delivery encoders: **ProRes** (all six profiles via `prores_ks`),
+  **DNxHR** (five) and lossless **QuickTime Animation**. All ffmpeg-native, so
+  nothing needed `--enable-gpl` or `--enable-nonfree`. Full account in
+  `docs/engineering/rendering.md`.
+  - Refused rather than discovered: mastering codecs are mov/mkv only (ProRes
+    in an mp4 is a file half the world cannot open), they take **PCM audio**
+    (a master with a lossy 192k mix inside it is a contradiction), and they
+    take **no crf and no bitrate** — an intra codec's rate control IS its
+    profile, so passing either would be accepted and ignored. The UI hides rate
+    control for them and estimates size from the published data rate.
+  - **`alpha: true`** keeps transparency for a lower third, a logo sting or a
+    keyed subject. ProRes 4444/4444XQ, qtrle, or VP9 in WebM; everything else
+    refused with a coded error rather than written opaque.
+  - Three things had to be true at once and two were not. The lavfi base needed
+    `,format=yuva444p` appended (a bare `color=black@0` negotiates to yuv420p);
+    every `overlay` needed `:format=yuv444:alpha=straight`, because the filter
+    **defaults to `format=yuv420`** and flattened what the canvas was carrying
+    — three encoders looking broken for one filter's default; and the final
+    `format=` had to be the single source of truth rather than a `-pix_fmt`
+    beside it, or the chain converts twice and drops the alpha in between.
+  - **Verifying WebM alpha needs `-c:v libvpx-vp9` explicitly.** ffmpeg's
+    native vp9 decoder ignores the alpha side-stream, ffprobe reports plain
+    `yuv420p`, and the only evidence is `TAG:alpha_mode=1`. The first check
+    trusted the default decoder and nearly filed a working feature as broken.
+  - Surfaced everywhere: `get_export_capabilities` probes `prores_ks`
+    specifically (ffmpeg ships three ProRes encoders and only that one does
+    4444) and returns an `alphaEncoders` list; `start_export` takes
+    `proresProfile` / `dnxhrProfile` / `alpha` in both MCP modes; the Export
+    workspace offers the profiles, disables the alpha box where it cannot be
+    honoured, and switches ProRes to 4444 when you tick it.
+  - 1231 TS tests (89 formats + 550 engine + 129 mcp + 463 desktop, 1 skipped)
+    + 15 golden cases. `engine/test/mastering-export.test.ts` measures alpha
+    out of the ENCODED FILE at two points, and pins that an ordinary export is
+    still opaque everywhere.
