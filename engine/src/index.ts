@@ -30,6 +30,7 @@ export type {
   ScopeRequest,
 } from './render/types.js';
 export { ffmpegBin, ffprobeBin } from './render/bin.js';
+export { SAMPLE_MEDIA, sampleMediaPath } from './render/sample.js';
 /**
  * Which path served the last frames — the fast Rust compositor or the ffmpeg
  * fallback, and why it fell back. Exported so a host or a UI can SHOW that

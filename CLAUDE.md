@@ -316,7 +316,7 @@ What remains, and what each waits on:
 | A Python runtime on the user's machine | shipping source, not a frozen binary — `check_health.aiWorkerPath` says where it looked |
 | A real LGPL ffmpeg bundle | producing and verifying the build per platform |
 | Licence enforcement, cloud metering | the indie-vs-venture decision (Doc 05 §7) |
-| The bundled sample project, the Hinglish WER benchmark, Phase 0's kill check | **real creator footage** |
+| The bundled sample project, the Hinglish WER benchmark, Phase 0's kill check | **real creator AUDIO** — `assets/sample/mountain-road.mp4` is the first real footage in the repo but has no audio track, so it unblocks rendering, not any of these |
 | GPU model backends (rembg/BiRefNet, RIFE, Real-ESRGAN) | an NVIDIA machine — the code paths exist and are guarded |
 | Rust milestone 3 beyond colour: blend modes, adjustment layers, transitions, the wgpu path | engineering |
 
