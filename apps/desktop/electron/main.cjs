@@ -87,6 +87,18 @@ async function registerTsLoader() {
 }
 
 async function main() {
+  // The smoke check drives FIRST-RUN behaviour, and first run is a
+  // localStorage fact (has the setup dialog been seen, which projects are in
+  // the recents list). Give it its own profile — before whenReady, which is
+  // the only time setPath('userData') has any effect — so the check starts
+  // from a true first run every time and never reads or writes a developer's
+  // real preferences. Fixed path rather than a unique one: the smoke clears
+  // its own storage on entry, and a timestamped profile per run would leave a
+  // pile of directories behind.
+  if (process.env.SANGAM_SMOKE) {
+    app.setPath('userData', path.join(require('node:os').tmpdir(), 'sangam-smoke-profile'));
+  }
+
   await app.whenReady();
 
   const flavour = pickHostFlavour(HOST_DIRS);

@@ -21,7 +21,7 @@
 
 'use strict';
 
-const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { access, mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
@@ -42,12 +42,71 @@ function fail(step, detail) {
   throw new Error(`${step}: ${detail}`);
 }
 
+/** Evaluate an expression in the renderer until it is truthy, or give up. */
+async function waitFor(win, expression, what, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  let last;
+  for (;;) {
+    last = await win.webContents.executeJavaScript(expression, true);
+    if (last) return last;
+    if (Date.now() > deadline) fail('wait', `${what} (last value: ${JSON.stringify(last)})`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+/**
+ * Click something by its visible text, from inside the renderer.
+ *
+ * Text rather than a test id because these are the words a person reads, and
+ * the harness should fail when they stop being there. The catalogue is
+ * English here — Electron's `navigator.language` in CI is en-US and prefs.ts
+ * defaults from it — and the check below asserts that rather than assuming it.
+ */
+function clickByTextJs(selector, text) {
+  return `(() => {
+    const el = [...document.querySelectorAll(${JSON.stringify(selector)})]
+      .find((n) => (n.textContent || '').trim().includes(${JSON.stringify(text)}));
+    if (!el) return false;
+    el.click();
+    return true;
+  })()`;
+}
+
+/**
+ * Type into a React-controlled input.
+ *
+ * Assigning `.value` does not reach React: it installs its own value setter on
+ * the element and listens for the native input event, so the component would
+ * re-render straight back to its old state. This is the standard escape —
+ * call the PROTOTYPE setter, then dispatch the event React is listening for.
+ */
+function typeIntoJs(selector, value) {
+  return `(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el) return false;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(el, ${JSON.stringify(value)});
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`;
+}
+
 /**
  * @param {import('electron').BrowserWindow} win
  * @param {string} shotPath where to write the PNG of the real window
  */
 async function runSmoke(win, shotPath) {
   const checks = [];
+
+  // 0. Start from a true first run. main.cjs already points this process at a
+  //    throwaway profile, but that profile survives between runs, and the
+  //    checks below depend on there being no remembered projects and no
+  //    "setup already seen" flag. Clearing and reloading is what makes the
+  //    run repeatable; without it the SECOND smoke would reopen the project
+  //    the FIRST one made and never see the panel at all.
+  await win.webContents.executeJavaScript('localStorage.clear(); true', true);
+  await win.webContents.reload();
+  await new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
 
   // 1. The preload bridge exists at all. A renderer with no window.sangam
   //    means contextIsolation or the preload path is wrong, and every other
@@ -102,12 +161,106 @@ async function runSmoke(win, shotPath) {
     checks.push(`MCP switch closed and reopened ${on.url} (verified by probe)`);
   }
 
-  // 3. A write command, then a read that must observe it. This is the part
-  //    that proves the window and the HTTP command API share ONE handler map
-  //    and one session — the thing main.cjs's single flavour pick is for.
   const dir = await mkdtemp(path.join(tmpdir(), 'sangam-electron-smoke-'));
   const projectDir = path.join(dir, 'project');
+  const panelDir = path.join(dir, 'From the panel');
   try {
+    // 2c. THE WAY IN. The installed app used to open on a banner reading
+    //     "restart it as pnpm -C apps/desktop dev:all" with no alternative:
+    //     nothing in the UI called create_project or open_project, and the
+    //     only door was SANGAM_PROJECT_DIR, which a Start Menu shortcut
+    //     cannot set. Nothing but a real boot can prove that is fixed —
+    //     jsdom has no window, no preload and no native dialog.
+    //
+    //     The launcher deliberately does NOT set SANGAM_PROJECT_DIR, and
+    //     main.cjs gives the smoke its own profile, so this is a true first
+    //     run: setup dialog, then the first-run panel.
+    const shell = await viaRenderer(win, 'get_shell_info', {});
+    if (!shell || shell.error) fail('get_shell_info', JSON.stringify(shell));
+    if (shell.kind !== 'electron') fail('get_shell_info', `kind is "${shell.kind}", not electron`);
+    if (shell.canPickDirectory !== true) fail('get_shell_info', 'the shell does not offer a folder chooser');
+    if (typeof shell.suggestedProjectDir !== 'string') {
+      fail('get_shell_info', `no suggested project folder: ${JSON.stringify(shell.suggestedProjectDir)}`);
+    }
+    const hasPicker = await win.webContents.executeJavaScript(
+      'typeof window.sangam.pickDirectory === "function"',
+      true,
+    );
+    if (hasPicker !== true) fail('preload', 'window.sangam.pickDirectory is not exposed');
+    checks.push(`shell declares itself electron, picker present, suggests ${shell.suggestedProjectDir}`);
+
+    // The Doc 04 §6 setup dialog comes first on a fresh profile. Dismiss it
+    // the way a person would, which also proves it renders.
+    const dismissed = await win.webContents.executeJavaScript(
+      '(() => { const b = document.querySelector(".onboarding-close"); if (!b) return "absent"; b.click(); return "clicked"; })()',
+      true,
+    );
+    checks.push(`first-run setup dialog ${dismissed}`);
+
+    await waitFor(
+      win,
+      '!!document.querySelector(".firstrun-card")',
+      'the first-run panel never appeared with no project open',
+    );
+    const offers = await win.webContents.executeJavaScript(
+      '(document.querySelector(".firstrun-card")?.innerText || "")',
+      true,
+    );
+    // Case-insensitive: `innerText` reports rendered text, and the section
+    // headings are upper-cased by CSS (text-transform), not in the catalogue.
+    const shown = offers.toLowerCase();
+    for (const wanted of ['new project', 'open project', 'recent projects']) {
+      if (!shown.includes(wanted)) fail('first-run', `the panel does not offer "${wanted}": ${offers}`);
+    }
+    if (/pnpm/.test(offers)) fail('first-run', `the desktop app is still naming a build command: ${offers}`);
+    // Photograph it. The final screenshot is taken with a project open, so
+    // without this one nobody can LOOK at the panel that is the whole point of
+    // this check — and "the DOM contains the words" is not the same claim as
+    // "a person can see them".
+    const panelShot = shotPath.replace(/\.png$/, '-firstrun.png');
+    const panelImage = await win.webContents.capturePage();
+    if (panelImage.isEmpty()) fail('first-run', 'the panel produced an empty image');
+    await writeFile(panelShot, panelImage.toPNG());
+    checks.push(`first-run panel offers New / Open / Recent, names no build command → ${panelShot}`);
+
+    // 2d. Create a project FROM THE PANEL — the whole point. The folder is a
+    //     typed path in both shells (FirstRun.tsx says why), which is exactly
+    //     what makes this drivable: a native modal cannot be clicked from
+    //     here, and a flow only reachable through one would be untestable.
+    if (!(await win.webContents.executeJavaScript(clickByTextJs('.firstrun-card button', 'New project'), true))) {
+      fail('first-run', 'no "New project" button in the panel');
+    }
+    await waitFor(win, '!!document.querySelector("#firstrun-dir")', 'the new-project form did not open');
+    if (!(await win.webContents.executeJavaScript(typeIntoJs('#firstrun-dir', panelDir), true))) {
+      fail('first-run', 'could not type the folder path');
+    }
+    if (!(await win.webContents.executeJavaScript(clickByTextJs('.firstrun-card button', 'Create project'), true))) {
+      fail('first-run', 'no "Create project" button');
+    }
+    await waitFor(win, '!document.querySelector(".firstrun-card")', 'the panel stayed up after Create');
+
+    // On disk, not just in the UI.
+    await access(path.join(panelDir, 'project.sangam')).catch(() => {
+      fail('first-run', `no project.sangam under ${panelDir} after creating from the panel`);
+    });
+    const panelSummary = await viaRenderer(win, 'get_summary', {});
+    if (!panelSummary || panelSummary.error) fail('first-run', JSON.stringify(panelSummary));
+    if (panelSummary.name !== 'From the panel') {
+      fail('first-run', `the project is named "${panelSummary.name}", not after its folder`);
+    }
+    // The wedge preset is the default and it NAMES the format, so the first
+    // import cannot reshape the sequence (Sequence.autoConform).
+    if (panelSummary.settings.width !== 1080 || panelSummary.settings.height !== 1920) {
+      fail(
+        'first-run',
+        `the default preset produced ${panelSummary.settings.width}x${panelSummary.settings.height}, not 1080x1920`,
+      );
+    }
+    checks.push(`created "${panelSummary.name}" (1080x1920) from the panel → ${panelDir}/project.sangam`);
+
+    // 3. A write command, then a read that must observe it. This is the part
+    //    that proves the window and the HTTP command API share ONE handler map
+    //    and one session — the thing main.cjs's single flavour pick is for.
     const created = await viaRenderer(win, 'create_project', {
       directory: projectDir,
       name: 'Electron Smoke',
