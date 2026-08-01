@@ -1122,6 +1122,52 @@ BYO API keys always allowed at zero markup.
     app with Playwright: a marquee mid-drag catching a linked V/A pair across
     two rows, a two-clip trim with two ghosts, and a clamped drag reading
     `Trim +8.50s · 2 clips · limited`.
+- **2026-08-01 (i18n wave 2): Doc 04 §8's "externalized strings, Hindi +
+  Hinglish UI" is CLOSED for the editor chrome.** `apps/desktop/src/ui/i18n.ts`
+  went 523 → **766 keys**, complete in all three catalogues (`missingKeys` is
+  empty for `hi` and `hi-Latn`, test-enforced).
+  - Converted: ClaudePanel (incl. the starter chips, which are SENT in the UI
+    language — asking in Hindi IS the product, so `MockProvider`'s demo matcher
+    learned `कैप्शन` too), Timeline (title, every tool tooltip, layer chips,
+    marker strip, trim/slip/slide readouts, all twelve refusals), MediaBin,
+    MediaWorkspace, ExportWorkspace, TrackHeader, CropControls, SpeedControls,
+    TransitionControls, and the two helpers everything else routes through —
+    `hooks/errors.ts` and `hooks/useAiJob.ts` — plus `hooks/fillerOps.ts`'s
+    plan warnings.
+  - **`tNow(key, vars)`** (new, in i18n.ts) is the non-render translator:
+    `useT()` needs a component, and an error formatter called from a catch
+    block or a pure planner has none. It reads the preference at call time,
+    which is also the honest behaviour — the sentence is fixed at the moment
+    the failure happened.
+  - **What deliberately stays English, and why.** (1) `apply_edits`
+    DESCRIPTIONS ('razor at playhead', 'trim 2 clips (in)') — they land in the
+    document history `get_history` serves to agents, so they are a log, not
+    chrome. (2) Machine-readable payloads: an `ApiError.code`, the engine's own
+    message, op and command names. `error.withCode` ('{code}: {message}') is
+    therefore identical in all three catalogues and says so. (3) Parity
+    vocabulary — the 20 transition names, Ultra Key, LUT, CRF, MP4, LUFS.
+    (4) DEFAULT SEQUENCE NAMES ('Sequence 2'), because the MCP `sequence` arg
+    addresses a sequence by NAME; marker names ARE translated, because nothing
+    addresses a marker by name.
+  - **The Hindi UI now ships its own font.** `theme.css` declares
+    `@font-face` for the bundled `assets/fonts/NotoSansDevanagari-{Regular,Bold}`
+    (the same OFL files the renderer uses) with a `unicode-range` limited to
+    Devanagari, and `--font-ui` lists it AFTER Inter — so Latin never leaves
+    Inter and an English or Hinglish session never even fetches the face
+    (`document.fonts` reports it `unloaded` in en/hi-Latn, `loaded` in hi).
+    Cost **494,748 bytes** in the bundle. Bold is included on evidence: with
+    only the Regular face, 600-weight panel headers render at Regular weight
+    while their Latin neighbours render bold — screenshotted side by side.
+    The url is a real relative path so vite emits it as
+    `assets/NotoSansDevanagari-<hash>.ttf` and rewrites the CSS to `./…`;
+    `vite.config.ts` gained `server.fs.allow: [repoRoot]`, and
+    `electron/smoke.cjs` now asserts the face loads over `file://` — the one
+    failure mode that cannot show up under the dev server.
+  - 1042 TS tests (88 formats + 448 engine + 125 mcp + 381 desktop). New:
+    `apps/desktop/test/i18n-panels.test.tsx` (7). Verified by driving the real
+    app in Chromium in all three languages: toolbar tooltips, a live trim
+    readout (`ट्रिम -1.46s`), a refusal (`यहाँ पहले से एक मार्कर है।`), and the
+    history staying English (`trim clip tail`) while the UI was Hindi.
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

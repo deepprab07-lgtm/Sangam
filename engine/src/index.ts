@@ -30,6 +30,14 @@ export type {
   ScopeRequest,
 } from './render/types.js';
 export { ffmpegBin, ffprobeBin } from './render/bin.js';
+/**
+ * Which path served the last frames — the fast Rust compositor or the ffmpeg
+ * fallback, and why it fell back. Exported so a host or a UI can SHOW that
+ * ("served by the fast path") rather than leaving the user to guess why a
+ * scrub is smooth in one project and not another.
+ */
+export { resetRustPathTrace, rustPathTrace } from './render/ffmpeg.js';
+export type { RustPathTrace } from './render/ffmpeg.js';
 export { FfmpegRenderer, buildEncodeArgs, roundedMaskSteps } from './render/ffmpeg.js';
 export {
   animatableCommand,

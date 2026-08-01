@@ -149,6 +149,21 @@ function isServiceRefusal(err: unknown): boolean {
   return err instanceof RustServiceRefusal;
 }
 
+/**
+ * A child's stdio pipes are Sockets on every platform Node supports piping on,
+ * but the stream types do not promise ref/unref, so both are called defensively
+ * rather than cast away.
+ */
+type Refable = { ref?: () => void; unref?: () => void };
+
+function ref(stream: unknown): void {
+  (stream as Refable).ref?.();
+}
+
+function unref(stream: unknown): void {
+  (stream as Refable).unref?.();
+}
+
 function defaultBinaryPath(): string {
   // engine/src/render/ → repo root → engine-rs/target/release.
   const here = dirname(fileURLToPath(import.meta.url));
@@ -185,13 +200,24 @@ export class RustFrameService {
     const child = spawn(this.binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
     child.stderr.resume(); // never let a chatty stderr block the service
-    child.on('exit', () => {
-      const err = new Error('sangam-frames exited');
+    unref(child.stderr); // stderr never carries a response, so never hold on it
+    const dead = (err: Error): void => {
       for (const p of this.pending.values()) p.reject(err);
       this.pending.clear();
       this.buffer = Buffer.alloc(0);
       this.awaiting = null;
-    });
+      this.refIdle();
+      // Drop it so the next request spawns a fresh process rather than
+      // writing into a corpse — a service that crashed on one composition
+      // must not disable the fast path for the rest of the session.
+      if (this.child === child) this.child = null;
+    };
+    child.on('exit', () => dead(new Error('sangam-frames exited')));
+    // A binary that exists but cannot be executed (wrong architecture, no +x)
+    // emits 'error' and may never emit 'exit'. Without this the pending
+    // promise never settles and the RENDERER hangs — a fast path taking the
+    // whole viewer down with it, which is the one thing it must never do.
+    child.on('error', (err) => dead(err));
     process.once('exit', () => {
       try {
         child.kill();
@@ -200,7 +226,36 @@ export class RustFrameService {
       }
     });
     this.child = child;
+    this.refIdle();
     return child;
+  }
+
+  /**
+   * Hold the event loop open only while a request is in flight.
+   *
+   * A long-lived child with piped stdio keeps Node alive forever, so the
+   * FIRST version of this class quietly turned every CLI that rendered one
+   * frame — the goldens runner, a script, an MCP one-shot — into a process
+   * that never exits. Unconditionally unref'ing is the other wrong answer: a
+   * pending promise does not itself hold the loop open, so a program whose
+   * only remaining work is `await compose(…)` would exit mid-render.
+   *
+   * So: referenced while `pending` is non-empty, unreferenced when idle. The
+   * exit handler above kills the child, so an unreferenced service does not
+   * leak a process.
+   */
+  private refIdle(): void {
+    const child = this.child;
+    if (child === null) return;
+    if (this.pending.size > 0) {
+      child.ref();
+      ref(child.stdin);
+      ref(child.stdout);
+    } else {
+      child.unref();
+      unref(child.stdin);
+      unref(child.stdout);
+    }
   }
 
   private onData(chunk: Buffer): void {
@@ -215,6 +270,7 @@ export class RustFrameService {
         this.awaiting = null;
         const p = this.pending.get(id);
         this.pending.delete(id);
+        this.refIdle();
         p?.resolve({
           width,
           height,
@@ -256,6 +312,7 @@ export class RustFrameService {
       }
       const p = this.pending.get(id);
       this.pending.delete(id);
+      this.refIdle();
       p?.reject(new RustServiceRefusal(header.error ?? 'sangam-frames error'));
     }
   }
@@ -266,9 +323,11 @@ export class RustFrameService {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
+      this.refIdle();
       child.stdin.write(`${JSON.stringify({ id, ...body })}\n`, (err) => {
         if (err) {
           this.pending.delete(id);
+          this.refIdle();
           reject(err);
         }
       });

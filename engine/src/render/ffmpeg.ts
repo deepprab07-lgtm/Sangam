@@ -1234,7 +1234,13 @@ function shapeScratchDir(): string {
 async function shapeRasterFile(params: ShapeRasterParams): Promise<string> {
   const key = createHash('sha1').update(JSON.stringify(params)).digest('hex').slice(0, 16);
   const cached = shapeFiles.get(key);
-  if (cached !== undefined && existsSync(cached)) return cached;
+  if (cached !== undefined && existsSync(cached)) {
+    // Refresh LRU order, or a shape held on screen for a whole scrub could be
+    // evicted by the keyframed ones passing through beside it.
+    shapeFiles.delete(key);
+    shapeFiles.set(key, cached);
+    return cached;
+  }
 
   const dir = shapeScratchDir();
   const path = join(dir, `shape_${key}.png`);
@@ -1466,9 +1472,11 @@ export class FfmpegRenderer implements Renderer {
     const flags = req.quality === 'draft' ? 'fast_bilinear' : 'bicubic';
 
     // Rust fast path (milestone 3, SANGAM_RUST_FRAMES=1): the persistent
-    // decoder+compositor service serves plain compositions ~40x faster than
-    // an ffmpeg spawn. Falls back to ffmpeg for anything it can't express
-    // (fx, transitions, captions, stills, adjustment layers) or on error.
+    // decoder+compositor service serves video layers, rounded/zoom crops,
+    // color.basic + color.lut grades and shape-layer rasters several times
+    // faster than an ffmpeg spawn. What it cannot express — and it says so
+    // itself, through the capabilities handshake — falls back here.
+    // docs/engineering/rust-path.md is the routing table.
     const rust = await this.tryRustFrame(doc, seq, req, outW, outH);
     if (rust !== null) return rust;
 

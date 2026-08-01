@@ -401,26 +401,35 @@ remaining 29 modes of `FFMPEG_BLEND_BY_MODE` (engine/src/render/transitions.ts)
 are not implemented yet — a compose request naming one errors, and the TS
 renderer keeps sending those compositions to ffmpeg.
 
-### Two divergences from the current TS graph (deliberate, flagged)
+### One divergence left from the current TS graph (deliberate, flagged)
 
-Neither can regress anything today: `tryRustFrame` bails to ffmpeg for any
-clip with fx or a blend mode, so it never sends `transform` or `blend`.
+**Transform order.** ffmpeg.ts applies the `transform` effect's
+scale/rotation *before* the fit scale, which makes `scale` a near no-op (the
+fit undoes it). The compositor applies the transform *after* the fit, about
+the layer centre — the After Effects semantic, where 50 % means half the
+frame. Reconcile before wiring `transform` through this path.
 
-1. **Transform order.** ffmpeg.ts applies the `transform` effect's
-   scale/rotation *before* the fit scale, which makes `scale` a near no-op
-   (the fit undoes it). The compositor applies the transform *after* the fit,
-   about the layer centre — the After Effects semantic, where 50 % means half
-   the frame. Reconcile before wiring transforms through this path.
-2. **Blend operand order.** ffmpeg.ts wires `[composite][layer]blend=…`, so
-   the composite is ffmpeg's *top* input and the new layer its *bottom* —
-   inverted for asymmetric modes (`overlay`, `burn`, `dodge`, `subtract`…).
-   The compositor treats the layer as the top, as Photoshop/AE define it.
+It cannot regress anything today, but **not for the reason this section used
+to give**: `tryRustFrame` no longer bails on every clip with fx. It bails on
+this one because `transform` is not in `capabilities.effects`, so the service
+declines it and the caller falls back. That is the mechanism keeping the
+divergence unreachable, and it is worth knowing, because widening
+`capabilities.effects` to include `transform` without doing the reconciliation
+first would silently start rendering it the other way round.
 
-Note that `transform` is a `.sangam` **effect type** but is *not* in the
+Note that `transform` is a `.sangam` **effect type** but would *not* go in the
 `effects` array on the wire — it is the layer's own `transform` object, since
 it is geometry rather than colour and is resolved in the placement resample
-(step 6). A TS wiring pass that meets a `transform` effect should map it onto
-that field, and only after reconciling divergence 1 above.
+(step 6).
+
+**Blend operand order — RECONCILED.** ffmpeg.ts used to wire
+`[composite][layer]blend=…`, making the composite ffmpeg's *top* input and the
+new layer its *bottom*, inverted for every asymmetric mode. The
+renderer-correctness wave fixed ffmpeg.ts to put the layer first, which is what
+`compose.rs` already did and what Photoshop/AE define. `goldens/cases/09-blend-modes.mjs`
+now pins it on the ffmpeg side. The two paths agree in *order*; nobody has
+measured them mode by mode, which is why `tryRustFrame` still declines a
+blended clip.
 
 ### Honest limits of this slice
 
@@ -448,7 +457,9 @@ each one an explicit error from this service, never a quiet wrong picture:
   somebody else produced; `shape.basic`'s geometry, `text.basic`'s glyph
   layout and the per-character text animators all still live in TS. That is
   the right split — HarfBuzz shaping and font resolution are not compositor
-  work — but it means the TS side must rasterize before it can send.
+  work. The TS side rasterizes and sends: `tryRustFrame` calls the existing
+  `rasterizeShape()` into the render scratch dir and passes the PNG as
+  `{kind:"still", fit:"none"}`.
 - **Still adjustment layers are not expressible.** An adjustment layer applies
   its effects to the *composite below it*, and every effect here is per layer.
   That needs a compose-level `effects` array (or a layer flagged
@@ -556,20 +567,32 @@ these is a reason `tryRustFrame` still falls back to ffmpeg:
   gaps above close, then moving the frame server + export behind the command
   API — with the document format and MCP tool surface unchanged (the day-one
   rule).
-- **What slice 1 unlocks for `tryRustFrame`** (TS-side work, not done here):
-  1. Ask `capabilities` once per service process and cache the answer. Route
-     on it — never on a hard-coded list, or the two will drift.
-  2. Stop bailing on `clip.fx.length > 0`. Instead, map each effect through
-     `effectAt(doc, effect, tInClip)` (so keyframed params are already
-     resolved to the instant) into `{type, params}` and send it. If the
-     service refuses, fall back — a refusal is the designed answer, not a bug.
-     Send only the five `color.basic` params it renders; strip nothing else,
-     because an unknown param is exactly the case that must fall back.
-  3. Send `crop.radius`/`feather` scaled by out ÷ seq as today, and the same
-     factor as `transform.scale` for any `fit:"none"` layer.
-  4. For a shape clip: rasterize with `rasterizeShape()` into the render
-     scratch dir (it already does this for the ffmpeg path), then send it as
-     `{kind:"still", fit:"none", transform:{x, y, rotation, opacity}}`.
-     Reconcile transform divergence 1 first.
-  5. Keep bailing on transitions, captions, adjustment layers, nests, and any
-     crop with `zoom !== true` that cuts edges.
+- **Slice 1 IS wired.** All five steps below are done — see
+  `docs/engineering/rust-path.md` for the eligibility rules, the capabilities
+  negotiation, the golden comparison and the measured numbers. In summary:
+  `capabilities` is asked once per process and every eligibility test reads it;
+  `color.basic` and `color.lut` route through, keyframed params included
+  (`effectAt` resolves the curve to the instant, so the wire carries plain
+  numbers); shape clips rasterize to a PNG and ride as `kind:"still"`.
+
+  **Measured end to end**, 640x360, one graded layer, 30-frame scrub — this is
+  the whole round trip including protocol framing and the PNG encode, so it is
+  not comparable to the in-process 17.6 ms above and should not be read as
+  contradicting it:
+
+  | | graded | ungraded |
+  |---|---|---|
+  | ffmpeg, spawn per frame | 166-173 ms | 99-105 ms |
+  | this service | **43-45 ms** | 31-33 ms |
+
+  The PNG encode is 3.1 ms of the 44, so **decode-time downscale is the next
+  win, not raw-pixel return**.
+
+  What still declines, in the order worth doing: **blend modes** (ten are
+  implemented and the operand order now agrees, but nothing measures the pair
+  mode by mode — `goldens/cases/09-blend-modes.mjs` is the harness), the
+  **generated-LUT effects** (`color.hue_curves`, `color.hsl_secondary`,
+  `key.ultra` Desaturate — the TS side already writes the `.cube` and `Lut3d`
+  already reads it, so what is missing is the branch/`alphamerge` structure),
+  **adjustment layers** (a compose-level `effects` array), **transitions**, and
+  **shape masks**.
