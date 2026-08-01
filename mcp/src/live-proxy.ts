@@ -48,8 +48,28 @@ const aiWord = z.object({
   line: z.number().int().min(0).optional(),
 });
 
+/**
+ * The app's base URL, from whatever the user actually typed.
+ *
+ * SANGAM_CONNECT_URL is meant to be the BASE (`http://127.0.0.1:5175`) and
+ * this proxy appends `/api/command`. But the endpoint is what everything else
+ * names — the host prints it at boot, the packaged manifest describes it, and
+ * the 404 the host returns when you get it wrong literally says
+ * "POST /api/command … are the only routes". So pasting the full endpoint is
+ * not a careless mistake, it is the obvious reading, and it used to produce
+ * `/api/command/api/command` and a `not_found` on EVERY tool call — an error
+ * that looks like the app is broken rather than like a URL with one segment
+ * too many.
+ *
+ * Accepting both is the fix. There is exactly one endpoint, so there is
+ * nothing ambiguous to preserve.
+ */
+export function normalizeConnectUrl(connectUrl: string): string {
+  return connectUrl.trim().replace(/\/+$/, '').replace(/\/api\/command$/, '');
+}
+
 export function createLiveProxyServer(connectUrl: string): McpServer {
-  const base = connectUrl.replace(/\/$/, '');
+  const base = normalizeConnectUrl(connectUrl);
 
   async function call(cmd: string, args: unknown): Promise<CallToolResult> {
     let payload: unknown;

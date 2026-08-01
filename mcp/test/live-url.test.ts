@@ -12,6 +12,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { liveUrlFromEnv } from '../src/server.ts';
+import { normalizeConnectUrl } from '../src/live-proxy.ts';
 
 describe('liveUrlFromEnv', () => {
   it('an unset, empty or whitespace value means standalone', () => {
@@ -53,5 +54,28 @@ describe('liveUrlFromEnv', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('normalizeConnectUrl', () => {
+  /**
+   * Everything else in the system names the ENDPOINT — the host prints it at
+   * boot, the packaged manifest describes it, and the 404 you get when it is
+   * wrong says "POST /api/command … are the only routes". So pasting the full
+   * endpoint is the obvious reading, and it used to build
+   * /api/command/api/command and fail EVERY tool call with not_found.
+   */
+  it('accepts the base URL and the full endpoint alike', () => {
+    expect(normalizeConnectUrl('http://127.0.0.1:5175')).toBe('http://127.0.0.1:5175');
+    expect(normalizeConnectUrl('http://127.0.0.1:5175/')).toBe('http://127.0.0.1:5175');
+    expect(normalizeConnectUrl('http://127.0.0.1:5175/api/command')).toBe('http://127.0.0.1:5175');
+    expect(normalizeConnectUrl('http://127.0.0.1:5175/api/command/')).toBe('http://127.0.0.1:5175');
+    expect(normalizeConnectUrl('  http://127.0.0.1:5175/api/command  ')).toBe('http://127.0.0.1:5175');
+  });
+
+  it('leaves a path that is not the endpoint alone', () => {
+    // Somebody behind a reverse proxy on a sub-path meant that path.
+    expect(normalizeConnectUrl('https://box.local/sangam')).toBe('https://box.local/sangam');
+    expect(normalizeConnectUrl('https://box.local/sangam/api/command')).toBe('https://box.local/sangam');
   });
 });
