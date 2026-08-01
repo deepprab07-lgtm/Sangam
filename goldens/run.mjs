@@ -141,8 +141,15 @@ async function runCase(testCase, sources) {
       throw new Error(`${testCase.name}: ${batch.label} rejected: ${JSON.stringify(result.issues)}`);
     }
     result.results.forEach((r, i) => {
-      const key = batch.names?.[i];
-      if (key !== undefined && r.created[0] !== undefined) built.ids[key] = r.created[0];
+      // A name is normally the first id an op created. Ops that mint a virtual
+      // media item first (text, shape, nest) create several, so a name may
+      // also be { key, index } — index -1 being "the clip itself".
+      const name = batch.names?.[i];
+      if (name === undefined) return;
+      const key = typeof name === 'string' ? name : name.key;
+      const at = typeof name === 'string' ? 0 : name.index;
+      const id = at < 0 ? r.created.at(at) : r.created[at];
+      if (id !== undefined) built.ids[key] = id;
     });
   }
   await store.save(join(projectDir, 'project.sangam'));

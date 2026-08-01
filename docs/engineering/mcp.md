@@ -109,7 +109,38 @@ today. Second candidate: fold `get_clip` into `get_timeline` behind a
 `clipId` filter (−1). Neither is worth doing yet; both beat quietly shipping 45
 tools.
 
-**Three features landed in this wave WITHOUT taking a tool slot**, which is the
+**Nesting (multi-sequence) landed with ZERO new tools** — the clearest case yet
+for the pattern above. A project now holds many timelines, and:
+
+- creating, renaming, opening, deleting and NESTING one are **ops on
+  `apply_edits`** (`create_sequence`, `set_sequence_props`,
+  `set_active_sequence`, `delete_sequence`, `add_nested_clip`);
+- discovering them is **a field on the summary**: `get_project_summary` /
+  `get_timeline` describe one sequence in full and carry `sequences[]`, one
+  ~15-token line each (id, name, format, duration, counts, `nests`,
+  `nestedIn`), so twenty Shorts cost ~300 tokens against the ~1.5k a single
+  frame costs;
+- reading or rendering *another* one is **an argument, not a tool**: an
+  optional `sequence` (id **or** exact name) on `get_project_summary`,
+  `get_timeline`, `get_frame`, `get_contact_sheet`, `get_scope`,
+  `render_preview`, `start_export` and `export_otio`. Omitted, they all mean
+  the sequence the user has open — `doc.activeSequence`, which is in the
+  DOCUMENT precisely so that every client agrees about it without a new command
+  (the reasoning is in `docs/engineering/timeline.md § Wave 3`).
+
+A clip that is a nest carries `nestOf` in the summary, so an agent can ask for
+the inner timeline by id instead of inferring it from a picture.
+
+**Live mode caveat, stated rather than hidden:** the live proxy forwards to the
+running app's command API, and the host's render commands do not yet accept a
+`sequence` passthrough. In live mode an agent therefore works in the OPEN
+sequence and switches with `apply_edits set_active_sequence` — which is the
+right default anyway (Claude Desktop and the user stay on the same timeline),
+and which works today because `apply_edits` shares this package's op schema.
+Cross-sequence rendering without switching needs one field added to
+`apps/desktop/src/shared/commands.ts` and `apps/desktop/src/host/handlers.ts`.
+
+**Three features landed in an earlier wave WITHOUT taking a tool slot**, which is the
 pattern to keep repeating: `duck_audio` and `instantiate_template` are ops on
 `apply_edits`, and `create_template` / `list_templates` are **UI-only host
 commands** — the `get_waveform` / `get_media_thumbnail` precedent. Authoring a

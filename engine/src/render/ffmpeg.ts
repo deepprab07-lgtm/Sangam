@@ -45,8 +45,11 @@ import {
   mul,
   readRangeSelector,
   rt,
+  nestedSequenceOfMedia,
+  sequenceOrActive,
   sub,
   toSeconds,
+  MAX_NEST_DEPTH,
   type CaptionTrack,
   type Clip,
   type CropParams,
@@ -56,6 +59,7 @@ import {
   type MediaItem,
   type RationalTime,
   type SangamDocument,
+  type Sequence,
   type Track,
   type Transition,
 } from '@sangam/formats';
@@ -1013,10 +1017,10 @@ function transitionSegmentSteps(
 }
 
 /** Visible clips at time t, bottom-up. Muted (and un-soloed) tracks are hidden. */
-function activeVideoClipsAt(doc: SangamDocument, at: RationalTime): ClipWithMedia[] {
+function activeVideoClipsAt(doc: SangamDocument, seq: Sequence, at: RationalTime): ClipWithMedia[] {
   const active: ClipWithMedia[] = [];
-  for (const track of videoTracksBottomUp(doc)) {
-    if (!trackVisible(doc, track)) continue;
+  for (const track of videoTracksBottomUp(seq)) {
+    if (!trackVisible(seq, track)) continue;
     const clip = clipAt(doc, track, at);
     if (!clip) continue;
     const media = doc.media[clip.media];
@@ -1134,6 +1138,7 @@ export class FfmpegRenderer implements Renderer {
    */
   private async tryRustFrame(
     doc: SangamDocument,
+    seq: Sequence,
     req: FrameRequest,
     outW: number,
     outH: number,
@@ -1142,15 +1147,15 @@ export class FfmpegRenderer implements Renderer {
     const service = sharedRustFrames();
     if (!service.available()) return null;
     const wantCaptions = req.includeCaptions !== false;
-    if (wantCaptions && doc.captionTracks.some((t) => t.items.length > 0)) return null;
+    if (wantCaptions && seq.captionTracks.some((t) => t.items.length > 0)) return null;
 
-    const { width: seqW } = doc.settings;
+    const { width: seqW } = seq.settings;
     // Crop radius/feather are authored in sequence pixels; this compose
     // renders directly at the output size, so scale them accordingly.
     const maskScale = outW / seqW;
     const layers: ComposeLayer[] = [];
-    for (const track of videoTracksBottomUp(doc)) {
-      if (!trackVisible(doc, track)) continue;
+    for (const track of videoTracksBottomUp(seq)) {
+      if (!trackVisible(seq, track)) continue;
       if (transitionAt(doc, track, req.at)) return null;
       const clip = clipAt(doc, track, req.at);
       if (!clip) continue;
@@ -1195,7 +1200,8 @@ export class FfmpegRenderer implements Renderer {
 
   async renderFrame(doc: SangamDocument, req: FrameRequest): Promise<FrameResult> {
     assertRationalTime(req.at, 'renderFrame: req.at');
-    const { width: seqW, height: seqH, fps } = doc.settings;
+    const seq = sequenceOrActive(doc, req.sequence);
+    const { width: seqW, height: seqH, fps } = seq.settings;
     // Never upscale beyond the sequence size.
     const outW = Math.min(req.width ?? 1280, seqW);
     const outH = Math.max(1, Math.round((outW * seqH) / seqW));
@@ -1205,7 +1211,7 @@ export class FfmpegRenderer implements Renderer {
     // decoder+compositor service serves plain compositions ~40x faster than
     // an ffmpeg spawn. Falls back to ffmpeg for anything it can't express
     // (fx, transitions, captions, stills, adjustment layers) or on error.
-    const rust = await this.tryRustFrame(doc, req, outW, outH);
+    const rust = await this.tryRustFrame(doc, seq, req, outW, outH);
     if (rust !== null) return rust;
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-frame-'));
@@ -1243,7 +1249,45 @@ export class FfmpegRenderer implements Renderer {
         return steps;
       };
 
-      const addClipInput = (clip: (typeof doc.clips)[string], media: MediaItem, at: RationalTime): number => {
+      /**
+       * A NEST in the frame server: render one frame of the inner sequence at
+       * the source time this clip is reading, write it beside the LUTs, and
+       * feed it in as a still. That is one extra ffmpeg process per nest per
+       * frame — the honest cost of the CLI path, and the reason MAX_NEST_DEPTH
+       * exists (see formats/src/sequences.ts).
+       *
+       * A still is exactly right here even inside a transition window: the
+       * frame server composes one instant, and `nestAt` is the instant we want
+       * the inner picture from, whatever xfade does with the blend factor.
+       */
+      const nestFrame = async (clip: Clip, nested: string, nestAt: RationalTime): Promise<string> => {
+        const inner = doc.sequences[nested];
+        if (!inner) {
+          throw new RenderError('render.bad_params', `nested sequence ${nested} does not exist`);
+        }
+        const sourceAt = sourceTimeAt(clip, nestAt);
+        const path = join(tmp, `nest-${clip.id}-${sourceAt.num}_${sourceAt.den}.png`);
+        const frame = await this.renderFrame(doc, {
+          at: sourceAt.num < 0 ? rt(0, 1) : sourceAt,
+          sequence: inner.id,
+          width: inner.settings.width,
+          ...(req.quality !== undefined ? { quality: req.quality } : {}),
+        });
+        await writeFile(path, frame.png);
+        return path;
+      };
+
+      const addClipInput = async (
+        clip: (typeof doc.clips)[string],
+        media: MediaItem,
+        at: RationalTime,
+        nestAt: RationalTime = at,
+      ): Promise<number> => {
+        const nested = nestedSequenceOfMedia(media);
+        if (nested !== undefined) {
+          args.push('-i', await nestFrame(clip, nested, nestAt));
+          return inputIndex++;
+        }
         if (media.kind === 'text' || media.kind === 'shape') {
           // A title or a shape has no source: draw onto a transparent canvas
           // the size of the sequence, which the clip's text.basic /
@@ -1264,8 +1308,8 @@ export class FfmpegRenderer implements Renderer {
         return inputIndex++;
       };
 
-      for (const track of videoTracksBottomUp(doc)) {
-        if (!trackVisible(doc, track)) continue;
+      for (const track of videoTracksBottomUp(seq)) {
+        if (!trackVisible(seq, track)) continue;
 
         const active = transitionAt(doc, track, req.at);
         if (active) {
@@ -1277,8 +1321,8 @@ export class FfmpegRenderer implements Renderer {
           const fromMedia = doc.media[fromClip.media];
           const toMedia = doc.media[toClip.media];
           if (!fromMedia || !toMedia || fromMedia.kind === 'audio' || toMedia.kind === 'audio') continue;
-          const a = addClipInput(fromClip, fromMedia, windowStart);
-          const b = addClipInput(toClip, toMedia, windowStart);
+          const a = await addClipInput(fromClip, fromMedia, windowStart, req.at);
+          const b = await addClipInput(toClip, toMedia, windowStart, req.at);
           const pad = `,pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black,fps=${fps.num}/${fps.den},format=yuv420p`;
           const tail = (clip: Clip): string => {
             const after = cropAfterFit(clip.crop);
@@ -1320,7 +1364,7 @@ export class FfmpegRenderer implements Renderer {
           }
           continue;
         }
-        const k = addClipInput(clip, media, req.at);
+        const k = await addClipInput(clip, media, req.at);
         const mask = [
           ...cropAfterFit(clip.crop),
           ...(clip.mask ? maskSteps(clip.mask) : []),
@@ -1358,9 +1402,9 @@ export class FfmpegRenderer implements Renderer {
       }
 
       const tail: string[] = [];
-      if (req.includeCaptions !== false && doc.captionTracks.length > 0) {
+      if (req.includeCaptions !== false && seq.captionTracks.length > 0) {
         const assPath = join(tmp, 'captions.ass');
-        await writeFile(assPath, generateAss(doc), 'utf8');
+        await writeFile(assPath, generateAss(seq), 'utf8');
         // The composed frame carries PTS 0; shift it to the requested timeline
         // time so the ass filter picks the events active at that time.
         tail.push(`setpts=PTS+${sec(req.at)}/TB`, `ass=filename='${filterPath(assPath)}'`);
@@ -1396,9 +1440,11 @@ export class FfmpegRenderer implements Renderer {
     assertRationalTime(req.at, 'renderScope: req.at');
     // Two passes keep this simple and exact: compose the frame at full
     // sequence resolution, then run ffmpeg's video-analysis filter over it.
+    const scopeSeq = sequenceOrActive(doc, req.sequence);
     const frame = await this.renderFrame(doc, {
       at: req.at,
-      width: doc.settings.width,
+      ...(req.sequence !== undefined ? { sequence: req.sequence } : {}),
+      width: scopeSeq.settings.width,
       includeCaptions: false,
     });
     const scopeFilter =
@@ -1447,7 +1493,7 @@ export class FfmpegRenderer implements Renderer {
       times = [...req.times].sort(cmp);
     } else {
       const count = Math.max(1, req.count ?? 9);
-      const dur = sequenceDuration(doc);
+      const dur = sequenceDuration(doc, sequenceOrActive(doc, req.sequence));
       // Frame centers of `count` equal slices: dur * (2i+1) / (2*count).
       times = Array.from({ length: count }, (_, i) => mul(dur, rt(2 * i + 1, 2 * count)));
     }
@@ -1458,7 +1504,11 @@ export class FfmpegRenderer implements Renderer {
       let tileW = 0;
       let tileH = 0;
       for (let i = 0; i < times.length; i++) {
-        const frame = await this.renderFrame(doc, { at: times[i]!, width: tileWidth });
+        const frame = await this.renderFrame(doc, {
+          at: times[i]!,
+          ...(req.sequence !== undefined ? { sequence: req.sequence } : {}),
+          width: tileWidth,
+        });
         tileW = frame.widthPx;
         tileH = frame.heightPx;
         await writeFile(join(tmp, `tile_${String(i).padStart(3, '0')}.png`), frame.png);
@@ -1492,29 +1542,100 @@ export class FfmpegRenderer implements Renderer {
     }
   }
 
-  async exportSequence(doc: SangamDocument, req: ExportRequest): Promise<ExportResult> {
+  async exportSequence(
+    doc: SangamDocument,
+    req: ExportRequest,
+    /** Recursion guard for nests; callers never pass it. */
+    nestDepth = 0,
+  ): Promise<ExportResult> {
     const startedAt = Date.now(); // wall-time reporting only, never composition
+    const seq = sequenceOrActive(doc, req.sequence);
     // An export takes hours of machine time; check the times that build the
     // graph up front rather than discovering "NaN" in an encoder log.
-    assertRationalTime(doc.settings.fps, 'exportSequence: doc.settings.fps');
+    assertRationalTime(seq.settings.fps, 'exportSequence: sequence fps');
     for (const clip of Object.values(doc.clips)) {
       assertRationalTime(clip.in, `exportSequence: clip ${clip.id} .in`);
       assertRationalTime(clip.dur, `exportSequence: clip ${clip.id} .dur`);
       assertRationalTime(clip.start, `exportSequence: clip ${clip.id} .start`);
       assertRationalTime(clip.speed, `exportSequence: clip ${clip.id} .speed`);
     }
-    const { width: seqW, height: seqH, fps, sampleRate } = doc.settings;
-    const dur = sequenceDuration(doc);
+    const { width: seqW, height: seqH, fps, sampleRate } = seq.settings;
+    const dur = sequenceDuration(doc, seq);
     if (dur.num <= 0) {
       throw new Error('exportSequence: sequence is empty (zero duration)');
     }
     const durS = sec(dur);
 
+    const nestScratch = await mkdtemp(join(tmpdir(), 'sangam-nest-'));
+    // NESTS. An encoder cannot be handed "another timeline", so every nested
+    // sequence used here is exported FIRST, to an intermediate file in the
+    // scratch directory, and its media entry is then rewritten to point at
+    // that file. From there the graph below treats it as an ordinary video
+    // source — transitions, crops, fx, blends and the audio mix all work with
+    // no special case.
+    //
+    // WHAT IT COSTS, plainly: one extra full encode + decode per DISTINCT
+    // nested sequence per export (deduplicated here — three clips of the same
+    // nest render it once), and one generation of lossy re-encode per level of
+    // nesting. CRF 14 keeps that generation visually clean but it is not free.
+    // The Rust compositor removes both costs: a nest becomes a sub-graph
+    // rendered into an offscreen texture at the same frame time, no process
+    // and no encode. See docs/engineering/timeline.md § Nesting.
+    const nestWarnings: string[] = [];
+    let exportDoc = doc;
+    const nestedIds = new Set<string>();
+    for (const track of seq.tracks) {
+      for (const cid of track.clips) {
+        const clip = doc.clips[cid];
+        if (!clip) continue;
+        const nested = nestedSequenceOfMedia(doc.media[clip.media]);
+        if (nested !== undefined) nestedIds.add(nested);
+      }
+    }
+    if (nestedIds.size > 0) {
+      if (nestDepth + 1 > MAX_NEST_DEPTH) {
+        throw new RenderError(
+          'render.bad_params',
+          `nesting deeper than ${MAX_NEST_DEPTH} levels: refusing to export`,
+        );
+      }
+      const media = { ...doc.media };
+      for (const nested of [...nestedIds].sort()) {
+        const inner = doc.sequences[nested];
+        if (!inner) {
+          throw new RenderError('render.bad_params', `nested sequence ${nested} does not exist`);
+        }
+        const innerDur = sequenceDuration(doc, inner);
+        if (innerDur.num <= 0) {
+          throw new RenderError(
+            'render.bad_params',
+            `nested sequence ${nested} ("${inner.name}") is empty, so it renders nothing`,
+          );
+        }
+        const path = join(nestScratch, `nest-${nested}.mp4`);
+        const innerResult = await this.exportSequence(
+          doc,
+          { outputPath: path, sequence: nested, crf: 14 },
+          nestDepth + 1,
+        );
+        for (const w of innerResult.warnings ?? []) nestWarnings.push(`nest ${inner.name}: ${w}`);
+        for (const item of Object.values(media)) {
+          if (item.kind === 'sequence' && item.sequence === nested) {
+            const { sequence: _dropped, ...rest } = item;
+            media[item.id] = { ...rest, kind: 'video', path, dur: innerDur, hasAudio: true };
+          }
+        }
+      }
+      exportDoc = { ...doc, media };
+    }
+    // Everything below reads the (possibly nest-rewritten) document.
+    doc = exportDoc;
+
     // Audible clips across every track that is not muted or soloed out
     // (video-track clips may carry audio).
     const audioEntries: ClipWithMedia[] = [];
-    for (const track of doc.tracks) {
-      if (!trackAudible(doc, track)) continue;
+    for (const track of seq.tracks) {
+      if (!trackAudible(seq, track)) continue;
       for (const clip of clipsByStart(doc, track)) {
         const media = doc.media[clip.media];
         if (!media || !media.hasAudio || clip.volume <= 0) continue;
@@ -1602,8 +1723,8 @@ export class FfmpegRenderer implements Renderer {
       // Unique label namespace per chained transition run.
       let runToken = 0;
 
-      for (const track of videoTracksBottomUp(doc)) {
-        if (!trackVisible(doc, track)) continue;
+      for (const track of videoTracksBottomUp(seq)) {
+        if (!trackVisible(seq, track)) continue;
         const trackClips = clipsByStart(doc, track).filter((c) => {
           const media = doc.media[c.media];
           return media !== undefined && media.kind !== 'audio';
@@ -1907,11 +2028,11 @@ export class FfmpegRenderer implements Renderer {
         }
       }
 
-      const burnCaptions = req.burnCaptions !== false && doc.captionTracks.length > 0;
+      const burnCaptions = req.burnCaptions !== false && seq.captionTracks.length > 0;
       const vTail: string[] = [];
       if (burnCaptions) {
         const assPath = join(tmp, 'captions.ass');
-        await writeFile(assPath, generateAss(doc), 'utf8');
+        await writeFile(assPath, generateAss(seq), 'utf8');
         vTail.push(`ass=filename='${filterPath(assPath)}'`);
       }
       if (req.fps !== undefined) {
@@ -1945,7 +2066,7 @@ export class FfmpegRenderer implements Renderer {
       };
 
       audioEntries.forEach(({ clip, media }, i) => {
-        const track = doc.tracks.find((t) => t.id === clip.track);
+        const track = seq.tracks.find((t) => t.id === clip.track);
         const trAfter = track ? transitionAfterClip(doc, track, clip) : undefined;
         const trBefore = transitionBeforeClip(clip);
 
@@ -2025,8 +2146,8 @@ export class FfmpegRenderer implements Renderer {
 
       const srtPaths: string[] = [];
       if (req.writeSrt) {
-        const multiple = doc.captionTracks.length > 1;
-        for (const cap of doc.captionTracks) {
+        const multiple = seq.captionTracks.length > 1;
+        for (const cap of seq.captionTracks) {
           const path = srtPathFor(req.outputPath, cap, multiple);
           await writeFile(path, generateSrt(cap), 'utf8');
           srtPaths.push(path);
@@ -2038,12 +2159,13 @@ export class FfmpegRenderer implements Renderer {
         srtPaths,
         durationSeconds: toSeconds(dur),
         wallTimeSeconds: (Date.now() - startedAt) / 1000,
-        ...(bakedAnimations.length > 0 || layerWarnings.length > 0
+        ...(bakedAnimations.length > 0 || layerWarnings.length > 0 || nestWarnings.length > 0
           ? {
               warnings: [
                 ...new Set([
                   ...bakedAnimations.map((p) => `animation baked: ${p}`),
                   ...layerWarnings,
+                  ...nestWarnings,
                 ]),
               ],
             }
@@ -2051,6 +2173,7 @@ export class FfmpegRenderer implements Renderer {
       };
     } finally {
       await rm(tmp, { recursive: true, force: true });
+      await rm(nestScratch, { recursive: true, force: true });
     }
   }
 }

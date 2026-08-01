@@ -223,6 +223,26 @@
 
 /* ---------- timeline ---------- */
 
+/*
+ * Sequence tabs (Doc 01 §4.12 nesting): one project holds many timelines — a
+ * 9:16 Short and a 16:9 master are peers, so these read as tabs, not as a
+ * hierarchy. The open one is `toggled`, the same affordance the tool buttons
+ * use; red stays reserved for the playhead (Doc 04).
+ */
+.tl-sequences {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+.tl-sequences .ghost {
+  white-space: nowrap;
+}
+
 .tl-toolbar {
   flex: none;
   display: flex;

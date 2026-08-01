@@ -8,6 +8,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
   emptyDocument,
+  migrateDocument,
   newProjectId,
   validateDocument,
   type ProjectSettings,
@@ -57,8 +58,15 @@ export class ProjectStore {
     return new ProjectStore(emptyDocument(newProjectId(), name, settings));
   }
 
+  /**
+   * Read a project from disk. Older format versions are converted HERE, at the
+   * parse boundary, so exactly one document shape ever exists in memory
+   * (formats/src/migrate.ts explains why that is the whole point). The
+   * converted document is then validated like any other — a v1 file that was
+   * already broken is still refused, with the same machine-readable issues.
+   */
   static async load(path: string): Promise<ProjectStore> {
-    const raw = JSON.parse(await readFile(path, 'utf8')) as unknown;
+    const raw = migrateDocument(JSON.parse(await readFile(path, 'utf8')) as unknown);
     const validation = validateDocument(raw);
     if (!validation.ok) {
       throw new DocumentError(`refusing to load invalid document at ${path}`, validation.issues);

@@ -12,6 +12,7 @@ import {
   type MediaId,
   type RationalTime,
   type SangamDocument,
+  activeSequence,
 } from '@sangam/formats';
 import { FfmpegRenderer } from '../src/render/ffmpeg.js';
 
@@ -135,7 +136,7 @@ function makeDoc(opts: {
     id: 'm_still', path: stillPng, kind: 'image', dur: rt(1, 1),
     width: 640, height: 360, hasAudio: false,
   };
-  doc.tracks.push({
+  activeSequence(doc).tracks.push({
     id: 't_v1', kind: 'video', name: 'V1',
     clips: opts.clips.map((c) => c.id), muted: false, locked: false,
   });
@@ -147,7 +148,7 @@ function makeDoc(opts: {
       ...(c.crop !== undefined ? { crop: c.crop } : {}),
     };
   }
-  if (opts.captions) doc.captionTracks = opts.captions;
+  if (opts.captions) activeSequence(doc).captionTracks = opts.captions;
   return doc;
 }
 
@@ -186,7 +187,7 @@ const grainStack = (): SangamDocument => {
     id: 'm_g192', path: join(mediaDir, 'grey192.mp4'), kind: 'video', dur: rt(10, 1),
     width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
   };
-  doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+  activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
   doc.clips['c_top'] = {
     id: 'c_top', track: 't_v2', media: 'm_g192', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
     fx: [], speed: rt(1, 1), volume: 1, blend: 'grain_extract' as never,
@@ -457,7 +458,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       dur: rt(5, 1),
       hasAudio: false,
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
     doc.clips['c_fg'] = {
       id: 'c_fg',
       track: 't_v2',
@@ -561,7 +562,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       dur: rt(5, 1),
       hasAudio: false,
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
     doc.clips['c_fg'] = {
       id: 'c_fg', track: 't_v2', media: 'm_green', in: rt(0, 1), dur: rt(5, 1),
       start: rt(0, 1), fx: ['fx_key'], speed: rt(1, 1), volume: 1,
@@ -604,7 +605,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       id: 'm_green', path: doc.media['m_red']!.path.replace('red', 'green'),
       kind: 'video', dur: rt(5, 1), hasAudio: false,
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
     doc.clips['c_fg'] = {
       id: 'c_fg', track: 't_v2', media: 'm_green', in: rt(0, 1), dur: rt(5, 1),
       start: rt(0, 1), fx: ['fx_key'], speed: rt(1, 1), volume: 1,
@@ -730,7 +731,7 @@ describe('FfmpegRenderer.renderFrame', () => {
         id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
         width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
       };
-      doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+      activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
       doc.clips['c_top'] = {
         id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
         fx: [], speed: rt(1, 1), volume: 1,
@@ -764,7 +765,7 @@ describe('FfmpegRenderer.renderFrame', () => {
     });
     // Adjustment layer 2s–4s on a higher track, fully desaturating.
     doc.media['m_adj'] = { id: 'm_adj', path: 'adjustment', kind: 'adjustment', dur: rt(86400, 1), hasAudio: false };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
     doc.clips['c_adj'] = {
       id: 'c_adj', track: 't_v2', media: 'm_adj', in: rt(0, 1), dur: rt(2, 1), start: rt(2, 1),
       fx: ['fx_desat'], speed: rt(1, 1), volume: 1,
@@ -797,7 +798,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(6, 1) }],
     });
     doc.media['m_adj'] = { id: 'm_adj', path: 'adjustment', kind: 'adjustment', dur: rt(86400, 1), hasAudio: false };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
     doc.clips['c_adj'] = {
       id: 'c_adj', track: 't_v2', media: 'm_adj', in: rt(0, 1), dur: rt(6, 1), start: rt(0, 1),
       fx: ['fx_desat'], speed: rt(1, 1), volume: 1,
@@ -806,7 +807,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       id: 'fx_desat', type: 'color.basic',
       params: { temperature: 0, tint: 0, exposure: 0, contrast: 0, saturation: -100 },
     };
-    doc.tracks.push({ id: 't_v3', kind: 'video', name: 'V3', clips: ['c_top'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v3', kind: 'video', name: 'V3', clips: ['c_top'], muted: false, locked: false });
     doc.clips['c_top'] = {
       id: 'c_top', track: 't_v3', media: 'm_test', in: rt(0, 1), dur: rt(6, 1), start: rt(0, 1),
       fx: [], speed: rt(1, 1), volume: 1,
@@ -926,7 +927,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       id: 'fx_txt', type: 'text.basic',
       params: { text: 'HELLO', fontSize: 48, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0 },
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
     doc.clips['c_txt'] = {
       id: 'c_txt', track: 't_v2', media: 'm_text', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
       fx: ['fx_txt'], speed: rt(1, 1), volume: 1,
@@ -953,7 +954,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       id: 'fx_txt', type: 'text.basic',
       params: { text: 'FADE', fontSize: 60, color: '0xFFFFFF', x: 0, y: 0, opacity: 0, borderWidth: 0 },
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
     doc.clips['c_txt'] = {
       id: 'c_txt', track: 't_v2', media: 'm_text', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
       fx: ['fx_txt'], speed: rt(1, 1), volume: 1,
@@ -992,7 +993,7 @@ describe('FfmpegRenderer.renderFrame', () => {
         id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
         width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
       };
-      doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+      activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
       doc.clips['c_top'] = {
         id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
         fx: [], speed: rt(1, 1), volume: 1, blend: blend as never,
@@ -1036,7 +1037,7 @@ describe('FfmpegRenderer.renderFrame', () => {
         id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
         width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
       };
-      doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+      activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
       doc.clips['c_top'] = {
         id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
         fx: [], speed: rt(1, 1), volume: 1,
@@ -1098,7 +1099,7 @@ describe('FfmpegRenderer.renderFrame', () => {
       id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
       width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
     doc.clips['c_top'] = {
       id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
       fx: [], speed: rt(1, 1), volume: 1,
@@ -1259,7 +1260,7 @@ describe('FfmpegRenderer.exportSequence', () => {
       id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
       width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
     doc.clips['c_top'] = {
       id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(2, 1), start: rt(0, 1),
       fx: [], speed: rt(1, 1), volume: 1,
@@ -1307,7 +1308,7 @@ describe('FfmpegRenderer.exportSequence', () => {
       clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
     });
     doc.media['m_adj'] = { id: 'm_adj', path: 'adjustment', kind: 'adjustment', dur: rt(86400, 1), hasAudio: false };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'ADJ', clips: ['c_adj'], muted: false, locked: false });
     doc.clips['c_adj'] = {
       id: 'c_adj', track: 't_v2', media: 'm_adj', in: rt(0, 1), dur: rt(2, 1), start: rt(1, 1),
       fx: ['fx_desat'], speed: rt(1, 1), volume: 1,
@@ -1366,7 +1367,7 @@ describe('FfmpegRenderer.exportSequence', () => {
       id: 'm_green', path: doc.media['m_red']!.path.replace('red', 'green'),
       kind: 'video', dur: rt(5, 1), hasAudio: false,
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_fg'], muted: false, locked: false });
     doc.clips['c_fg'] = {
       id: 'c_fg', track: 't_v2', media: 'm_green', in: rt(0, 1), dur: rt(2, 1),
       start: rt(0, 1), fx: ['fx_key'], speed: rt(1, 1), volume: 1,
@@ -1505,7 +1506,7 @@ describe('FfmpegRenderer.exportSequence', () => {
       id: 'fx_txt', type: 'text.basic',
       params: { text: 'FADE', fontSize: 56, color: '0xFFFFFF', x: 0, y: 0, opacity: 0, borderWidth: 0 },
     };
-    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
+    activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'TXT', clips: ['c_txt'], muted: false, locked: false });
     doc.clips['c_txt'] = {
       id: 'c_txt', track: 't_v2', media: 'm_text', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
       fx: ['fx_txt'], speed: rt(1, 1), volume: 1,
@@ -1786,7 +1787,7 @@ function docWithLayer(
   const mediaId = `m_${kind}` as MediaId;
   doc.media[mediaId] = { id: mediaId, path: kind, kind, dur: rt(86400, 1), hasAudio: false };
   Object.assign(doc.effects, fx);
-  doc.tracks.push({ id: 't_v2', kind: 'video', name: 'LAYER', clips: ['c_layer'], muted: false, locked: false });
+  activeSequence(doc).tracks.push({ id: 't_v2', kind: 'video', name: 'LAYER', clips: ['c_layer'], muted: false, locked: false });
   doc.clips['c_layer' as ClipId] = {
     id: 'c_layer' as ClipId, track: 't_v2', media: mediaId,
     in: rt(0, 1), dur, start: rt(0, 1),

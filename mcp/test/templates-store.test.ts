@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTemplate } from '@sangam/engine';
 import { ProjectStore, applyEdits } from '@sangam/engine';
-import { rt, type SangamDocument, type SangamTemplate } from '@sangam/formats';
+import { activeSequence, rt, type SangamDocument, type SangamTemplate } from '@sangam/formats';
 import { editOpInput } from '../src/ops-schema.js';
 import {
   TemplateStoreError,
@@ -180,6 +180,6 @@ describe('resolveOps — the pre-pass every apply_edits entry point runs', () =>
     for (const prefix of ['tt_', 'tc_', 'tfx_', 'tan_', 'ttr_', 'sl_', 'sgt_']) {
       expect(json.includes(`"${prefix}`)).toBe(false);
     }
-    expect(outcome.doc.tracks.length).toBe(2);
+    expect(activeSequence(outcome.doc).tracks.length).toBe(2);
   });
 });

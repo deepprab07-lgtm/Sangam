@@ -12,13 +12,25 @@
 
 import {
   add,
+  allSequences,
+  childSequences,
   cmp,
+  findTrack,
   lt,
   lte,
   mul,
+  nestDepthBelow,
+  nestHeightAbove,
+  nestedSequenceOfMedia,
+  nestingPath,
+  newSequenceId,
+  resolveSequenceRef,
+  sequenceOfTrack,
   sub,
   toSeconds,
   validateDocument,
+  MAIN_SEQUENCE_ID,
+  MAX_NEST_DEPTH,
   ZERO,
   newCaptionItemId,
   newCaptionTrackId,
@@ -41,8 +53,11 @@ import {
   type EaseKind,
   type KineticCaptionStyle,
   type MaskParams,
+  type MediaItem,
   type RangeShape,
   type RangeUnits,
+  type Sequence,
+  type SequenceId,
   type ShapeKind,
   type TransitionKind,
   type RationalTime,
@@ -55,11 +70,19 @@ import {
   type SangamTemplate,
 } from '@sangam/formats';
 import { KINETIC_STYLES } from './kinetic.js';
+import { sequenceDuration } from './timeline.js';
 import { duckCurve, DUCK_DEFAULTS, MAX_GAIN_DB, MIN_GAIN_DB, type DuckOptions } from './ducking.js';
 import { applyTemplate, TemplateError } from './template.js';
 
 export type EditOp =
-  | { op: 'add_track'; opId?: string; kind: 'video' | 'audio'; name?: string }
+  | {
+      op: 'add_track';
+      opId?: string;
+      kind: 'video' | 'audio';
+      name?: string;
+      /** Which timeline gets the track (id or name); default: the active one. */
+      sequence?: string;
+    }
   | {
       op: 'add_clip';
       opId?: string;
@@ -145,6 +168,8 @@ export type EditOp =
   | {
       op: 'add_caption_track';
       opId?: string;
+      /** Which timeline the captions belong to; default: the active one. */
+      sequence?: string;
       style: CaptionStyleId;
       lang: string;
       verticalPosition?: number;
@@ -367,6 +392,8 @@ export type EditOp =
       time: RationalTime;
       /** Pin to a clip; `time` then counts from that clip's start. */
       clip?: string;
+      /** Sequence marker: which timeline (ignored when `clip` is set). */
+      sequence?: string;
       name?: string;
       color?: MarkerColor;
       /** Span marker; omit for a point marker. */
@@ -394,6 +421,8 @@ export type EditOp =
       }>;
       /** Default scope for entries that do not name a clip. */
       clip?: string;
+      /** Which timeline the sequence-scoped entries sit on. */
+      sequence?: string;
       /** Default colour for entries that do not name one. */
       color?: MarkerColor;
       /** Unnamed entries become "<prefix> <n>", 1-based over the whole list. */
@@ -418,6 +447,8 @@ export type EditOp =
        */
       op: 'set_marks';
       opId?: string;
+      /** Which timeline's marks; default: the active one. */
+      sequence?: string;
       in?: RationalTime | null;
       out?: RationalTime | null;
     }
@@ -489,6 +520,78 @@ export type EditOp =
       values?: Record<string, string | number>;
       /** Template lane id → existing track id; unmapped lanes get new tracks. */
       tracks?: Record<string, string>;
+      /** Which timeline the new lanes land in; default: the active one. */
+      sequence?: string;
+    }
+  | {
+      /**
+       * A new, empty timeline in the same project (Doc 01 §4.12 nesting). Its
+       * settings default to the active sequence's, which is what makes "give
+       * me a 9:16 version" one op plus an override.
+       */
+      op: 'create_sequence';
+      opId?: string;
+      name: string;
+      width?: number;
+      height?: number;
+      fps?: RationalTime;
+      sampleRate?: number;
+      /** Open it immediately (default true — you asked for it to work in it). */
+      activate?: boolean;
+    }
+  | {
+      /**
+       * Delete a timeline and everything that belongs to it (its tracks, their
+       * clips, those clips' effects, animations and markers, its caption
+       * tracks and its transitions).
+       *
+       * REFUSES when the sequence is nested somewhere else — deleting it would
+       * silently blank a clip in another timeline, and cascading instead would
+       * mean one op could quietly destroy work in a sequence the caller never
+       * named. The error lists the clips that hold it.
+       */
+      op: 'delete_sequence';
+      opId?: string;
+      sequence: string;
+    }
+  | {
+      op: 'set_sequence_props';
+      opId?: string;
+      sequence: string;
+      name?: string;
+      width?: number;
+      height?: number;
+      fps?: RationalTime;
+      sampleRate?: number;
+    }
+  | {
+      /**
+       * Open a different timeline for editing. See SangamDocument.activeSequence
+       * for why this is a document change rather than host state.
+       */
+      op: 'set_active_sequence';
+      opId?: string;
+      sequence: string;
+    }
+  | {
+      /**
+       * Place a NEST: a clip that plays another sequence of this project,
+       * composited down. Mints (or reuses) the nest media item, then places a
+       * clip the length of the inner sequence unless told otherwise.
+       *
+       * Cycles and depth are refused here, before anything is written — see
+       * assertNestPlaceable.
+       */
+      op: 'add_nested_clip';
+      opId?: string;
+      track: string;
+      /** The sequence to nest (id or name). */
+      sequence: string;
+      start: RationalTime;
+      /** Offset into the inner timeline; defaults to 0. */
+      in?: RationalTime;
+      /** Defaults to the inner sequence's current duration. */
+      dur?: RationalTime;
     }
   | {
       /**
@@ -539,9 +642,51 @@ function fail(code: string, path: string, message: string): never {
 }
 
 function getTrack(doc: SangamDocument, id: string): Track {
-  const track = doc.tracks.find((t) => t.id === id);
+  const track = findTrack(doc, id);
   if (!track) fail('ref.missing_track', `/tracks/${id}`, `track ${id} does not exist`);
   return track;
+}
+
+/**
+ * The sequence an op is addressing. Almost no op needs this: track and clip
+ * ids are unique across the whole document, so the sequence is DERIVED from
+ * the id the op already carries. Only ops that create a track, or that address
+ * the timeline itself (markers, marks, captions), take an explicit reference —
+ * and they default to the active sequence.
+ */
+function getSequence(doc: SangamDocument, ref?: string): Sequence {
+  if (ref === undefined) {
+    const active = doc.sequences[doc.activeSequence];
+    if (!active) {
+      fail(
+        'ref.missing_sequence',
+        '/activeSequence',
+        `activeSequence ${doc.activeSequence} does not exist`,
+      );
+    }
+    return active;
+  }
+  const found = resolveSequenceRef(doc, ref);
+  if (!found) {
+    const known = allSequences(doc)
+      .map((s) => `${s.id} (${s.name})`)
+      .join(', ');
+    fail(
+      'ref.missing_sequence',
+      `/sequences/${ref}`,
+      `no sequence "${ref}" in this project — sequences are: ${known}`,
+    );
+  }
+  return found;
+}
+
+/** The sequence a track lives in. A track always has one in a valid document. */
+function sequenceOf(doc: SangamDocument, track: Track): Sequence {
+  const seq = sequenceOfTrack(doc, track.id);
+  if (!seq) {
+    fail('ref.missing_sequence', `/tracks/${track.id}`, `track ${track.id} is in no sequence`);
+  }
+  return seq;
 }
 
 function getClip(doc: SangamDocument, id: string): Clip {
@@ -748,7 +893,10 @@ function rippleTracks(
 ): void {
   rippleShift(doc, primary, at, delta);
   const linkRemap = new Map<string, LinkId>();
-  for (const lane of doc.tracks.filter((t) => t.id !== primary.id && t.targeted === true)) {
+  // Targeting is a within-sequence interlock: a ripple in the Short must never
+  // move anything in the master, however the master's tracks are toggled.
+  const lanes = sequenceOf(doc, primary).tracks;
+  for (const lane of lanes.filter((t) => t.id !== primary.id && t.targeted === true)) {
     if (lane.locked) {
       result.warnings.push(
         `track ${lane.name} is targeted but locked — it did not ripple and is now out of sync`,
@@ -877,6 +1025,83 @@ function laneKindForMedia(kind: string): 'video' | 'audio' {
 }
 
 /**
+ * Refuse a nest that would make the graph illegal — AT THE OP, before anything
+ * is written, with a coded error naming the chain. Detecting this at render
+ * time instead means the symptom is a stack overflow (or, worse, an export
+ * that runs until the disk fills), which tells the person nothing about what
+ * they did.
+ *
+ * Two rules, both checked here and re-checked by the document validator (a
+ * document can also arrive from a file, a snapshot or a template):
+ *  - no cycles: the host sequence must not be reachable from the nested one;
+ *  - bounded depth: height above the host plus depth below the nest must stay
+ *    within MAX_NEST_DEPTH (see formats/src/sequences.ts for why 4).
+ */
+function assertNestPlaceable(doc: SangamDocument, track: Track, media: MediaItem): void {
+  const child = nestedSequenceOfMedia(media);
+  if (child === undefined) return;
+  const host = sequenceOf(doc, track);
+
+  const loop = nestingPath(doc, child, host.id);
+  if (loop) {
+    fail(
+      'sequence.cycle',
+      `/sequences/${host.id}`,
+      `nesting ${child} inside ${host.id} would make a loop: ${[host.id, ...loop].join(' → ')}`,
+    );
+  }
+
+  const depth = nestHeightAbove(doc, host.id) + nestDepthBelow(doc, child);
+  if (depth > MAX_NEST_DEPTH) {
+    fail(
+      'sequence.too_deep',
+      `/sequences/${host.id}`,
+      `nesting ${child} inside ${host.id} would be ${depth} levels deep; the limit is ` +
+        `${MAX_NEST_DEPTH} (every level is a full extra render on the ffmpeg path)`,
+    );
+  }
+}
+
+/**
+ * How long this source really is, for choosing a default clip length.
+ *
+ * For a nest that is the inner sequence's CURRENT duration, computed on
+ * demand — `media.dur` stays the nominal 24h so the outer document never has
+ * to be re-validated when somebody edits the inner timeline. A nest clip may
+ * still be trimmed longer than this on purpose; past the inner end it reads
+ * black and silence, exactly like a title stretched past its own content.
+ */
+function naturalDuration(doc: SangamDocument, media: MediaItem): RationalTime {
+  const nested = nestedSequenceOfMedia(media);
+  if (nested === undefined) return media.dur;
+  const seq = doc.sequences[nested];
+  return seq ? sequenceDuration(doc, seq) : media.dur;
+}
+
+/** The nest media item for a sequence, minted on first use (one per sequence). */
+function ensureNestMedia(doc: SangamDocument, seqId: string, result: OpResult): MediaItem {
+  const existing = Object.values(doc.media).find(
+    (m) => m.kind === 'sequence' && m.sequence === seqId,
+  );
+  if (existing) return existing;
+  const id = newMediaId();
+  const media: MediaItem = {
+    id,
+    // Placeholder: nothing parses it. The reference lives in `sequence`.
+    path: 'sequence',
+    kind: 'sequence',
+    // Nominal, like every other virtual kind — see MediaItem.sequence for why
+    // the inner sequence's real length is deliberately NOT stored here.
+    dur: { num: 86400, den: 1 },
+    hasAudio: true,
+    sequence: seqId as SequenceId,
+  };
+  doc.media[id] = media;
+  result.created.push(id);
+  return media;
+}
+
+/**
  * Three-point editing (Doc 01 §4.12). The three points are the source
  * in-point, the sequence in-mark and the sequence out-mark; the fourth
  * (source out) is derived. `insert` ripples the target track right and splits
@@ -900,12 +1125,16 @@ function threePointEdit(
       `${media.kind} media cannot be edited onto ${track.kind} track ${track.id}`,
     );
   }
+  assertNestPlaceable(doc, track, media);
 
-  const marks = doc.marks;
+  // Marks belong to the sequence the destination track lives in — a three-point
+  // edit into the Short reads the Short's marks, never the master's.
+  const editSeq = sequenceOf(doc, track);
+  const marks = editSeq.marks;
   if (marks?.in === undefined) {
     fail(
       'edit.no_marks',
-      '/marks',
+      `/sequences/${editSeq.id}/marks`,
       `three-point editing needs a sequence in-mark — set one with set_marks first`,
     );
   }
@@ -914,7 +1143,7 @@ function threePointEdit(
   let dur: RationalTime;
   if (op.dur !== undefined) dur = op.dur;
   else if (marks.out !== undefined) dur = sub(marks.out, start);
-  else dur = media.kind === 'image' ? { num: 5, den: 1 } : sub(media.dur, inPoint);
+  else dur = media.kind === 'image' ? { num: 5, den: 1 } : sub(naturalDuration(doc, media), inPoint);
   if (dur.num <= 0) {
     fail('edit.bad_range', '/marks', `the target range is empty (out mark must be after the in mark)`);
   }
@@ -964,9 +1193,19 @@ function threePointEdit(
  * per instant). Scope is the clip for a clip marker and the sequence
  * otherwise: 3.0s on two different clips is two different instants.
  */
-function markerAt(doc: SangamDocument, time: RationalTime, clip?: string, exceptId?: string) {
+function markerAt(
+  doc: SangamDocument,
+  time: RationalTime,
+  clip?: string,
+  sequence?: string,
+  exceptId?: string,
+) {
   return Object.values(doc.markers ?? {}).find(
-    (m) => m.id !== exceptId && m.clip === clip && cmp(m.time, time) === 0,
+    (m) =>
+      m.id !== exceptId &&
+      m.clip === clip &&
+      (clip !== undefined || m.sequence === sequence) &&
+      cmp(m.time, time) === 0,
   );
 }
 
@@ -998,18 +1237,158 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
   if (op.opId !== undefined) result.opId = op.opId;
 
   switch (op.op) {
+    case 'create_sequence': {
+      const from = getSequence(doc);
+      const id = newSequenceId();
+      const name = op.name.trim();
+      if (name === '') fail('sequence.bad_name', '/sequences', 'a sequence needs a name');
+      if (allSequences(doc).some((s) => s.name.toLowerCase() === name.toLowerCase())) {
+        // Names are the reference an agent will actually use (like templates),
+        // so two sequences called "Short" would make that reference ambiguous.
+        fail('sequence.duplicate_name', '/sequences', `a sequence called "${name}" already exists`);
+      }
+      doc.sequences[id] = {
+        id,
+        name,
+        settings: {
+          width: op.width ?? from.settings.width,
+          height: op.height ?? from.settings.height,
+          fps: op.fps ?? from.settings.fps,
+          sampleRate: op.sampleRate ?? from.settings.sampleRate,
+        },
+        tracks: [],
+        captionTracks: [],
+      };
+      if (op.activate !== false) doc.activeSequence = id;
+      result.created.push(id);
+      return result;
+    }
+
+    case 'set_active_sequence': {
+      doc.activeSequence = getSequence(doc, op.sequence).id;
+      return result;
+    }
+
+    case 'set_sequence_props': {
+      const seq = getSequence(doc, op.sequence);
+      if (op.name !== undefined) {
+        const name = op.name.trim();
+        if (name === '') fail('sequence.bad_name', `/sequences/${seq.id}`, 'a sequence needs a name');
+        if (
+          allSequences(doc).some((s) => s.id !== seq.id && s.name.toLowerCase() === name.toLowerCase())
+        ) {
+          fail(
+            'sequence.duplicate_name',
+            `/sequences/${seq.id}`,
+            `a sequence called "${name}" already exists`,
+          );
+        }
+        seq.name = name;
+      }
+      if (op.width !== undefined) seq.settings.width = op.width;
+      if (op.height !== undefined) seq.settings.height = op.height;
+      if (op.fps !== undefined) seq.settings.fps = op.fps;
+      if (op.sampleRate !== undefined) seq.settings.sampleRate = op.sampleRate;
+      return result;
+    }
+
+    case 'delete_sequence': {
+      const seq = getSequence(doc, op.sequence);
+      if (Object.keys(doc.sequences).length === 1) {
+        fail(
+          'sequence.last',
+          `/sequences/${seq.id}`,
+          `${seq.id} is the only sequence in this project and cannot be deleted`,
+        );
+      }
+      const holders = Object.values(doc.clips).filter(
+        (c) => nestedSequenceOfMedia(doc.media[c.media]) === seq.id,
+      );
+      if (holders.length > 0) {
+        fail(
+          'sequence.in_use',
+          `/sequences/${seq.id}`,
+          `${seq.id} is nested by clip(s) ${holders.map((c) => c.id).join(', ')}; ` +
+            `remove those first`,
+        );
+      }
+
+      const trackIds = new Set(seq.tracks.map((t) => t.id as string));
+      const clipIds = new Set(seq.tracks.flatMap((t) => t.clips as string[]));
+      for (const clipId of clipIds) {
+        const clip = doc.clips[clipId];
+        if (!clip) continue;
+        for (const fxId of clip.fx) {
+          for (const anim of Object.values(doc.animations ?? {})) {
+            if (anim.effect === fxId) delete doc.animations![anim.id];
+          }
+          delete doc.effects[fxId];
+        }
+        delete doc.clips[clipId];
+      }
+      for (const marker of Object.values(doc.markers ?? {})) {
+        const orphaned =
+          marker.sequence === seq.id || (marker.clip !== undefined && clipIds.has(marker.clip));
+        if (orphaned) delete doc.markers![marker.id];
+      }
+      for (const tr of Object.values(doc.transitions ?? {})) {
+        if (trackIds.has(tr.track)) delete doc.transitions![tr.id];
+      }
+      // The nest media item is now unreferenced; keeping it would leave a
+      // dangling sequence reference the validator rejects.
+      for (const media of Object.values(doc.media)) {
+        if (media.kind === 'sequence' && media.sequence === seq.id) delete doc.media[media.id];
+      }
+      delete doc.sequences[seq.id];
+      if (doc.activeSequence === seq.id) {
+        doc.activeSequence = allSequences(doc)[0]!.id;
+        result.warnings.push(`opened ${doc.activeSequence}: the active sequence was deleted`);
+      }
+      return result;
+    }
+
+    case 'add_nested_clip': {
+      const track = getTrack(doc, op.track);
+      assertUnlocked(track);
+      const inner = getSequence(doc, op.sequence);
+      if (track.kind !== 'video') {
+        fail(
+          'edit.kind_mismatch',
+          `/tracks/${track.id}`,
+          `a nest carries picture and sound and goes on a video track, not ${track.id}`,
+        );
+      }
+      const media = ensureNestMedia(doc, inner.id, result);
+      assertNestPlaceable(doc, track, media);
+      const inPoint = op.in ?? ZERO;
+      const dur = op.dur ?? sub(sequenceDuration(doc, inner), inPoint);
+      if (dur.num <= 0) {
+        fail(
+          'sequence.empty',
+          `/sequences/${inner.id}`,
+          `sequence ${inner.id} is empty, so there is nothing to nest`,
+        );
+      }
+      assertNoOverlap(doc, track, op.start, dur);
+      const id = addVirtualClip(doc, track, media.id, op.start, dur, []);
+      doc.clips[id]!.in = inPoint;
+      result.created.push(id);
+      return result;
+    }
+
     case 'add_track': {
+      const seq = getSequence(doc, op.sequence);
       const id = newTrackId();
-      const count = doc.tracks.filter((t) => t.kind === op.kind).length + 1;
+      const count = seq.tracks.filter((t) => t.kind === op.kind).length + 1;
       const name = op.name ?? (op.kind === 'video' ? `V${count}` : `A${count}`);
       const track: Track = { id, kind: op.kind, name, clips: [], muted: false, locked: false };
       if (op.kind === 'video') {
         // Video tracks stack bottom-up before all audio tracks.
-        const firstAudio = doc.tracks.findIndex((t) => t.kind === 'audio');
-        if (firstAudio === -1) doc.tracks.push(track);
-        else doc.tracks.splice(firstAudio, 0, track);
+        const firstAudio = seq.tracks.findIndex((t) => t.kind === 'audio');
+        if (firstAudio === -1) seq.tracks.push(track);
+        else seq.tracks.splice(firstAudio, 0, track);
       } else {
-        doc.tracks.push(track);
+        seq.tracks.push(track);
       }
       result.created.push(id);
       return result;
@@ -1023,7 +1402,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       const inPoint = op.in ?? { num: 0, den: 1 };
       let dur = op.dur;
       if (!dur) {
-        dur = media.kind === 'image' ? { num: 5, den: 1 } : sub(media.dur, inPoint);
+        dur = media.kind === 'image' ? { num: 5, den: 1 } : sub(naturalDuration(doc, media), inPoint);
       }
       if (dur.num <= 0) {
         fail('clip.empty', `/media/${op.media}`, `computed clip duration is zero or negative`);
@@ -1038,14 +1417,33 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         }
       }
       assertNoOverlap(doc, track, op.start, dur);
-      // Auto-conform (Doc 01 §4.12): the FIRST clip on an empty timeline sets
+      assertNestPlaceable(doc, track, media);
+      // Auto-conform (Doc 01 §4.12): the FIRST clip in an EMPTY PROJECT sets
       // the sequence format — a horizontal source makes a horizontal sequence.
-      if (Object.keys(doc.clips).length === 0 && media.width && media.height) {
+      //
+      // TWO conditions now that a project can hold several timelines, and the
+      // second one is the important one:
+      //  - the project has no clips at all (the v1 rule, unchanged), and
+      //  - the target is the sequence the project STARTED with (MAIN_SEQUENCE_ID
+      //    — the fixed id `emptyDocument` and the v1 migration both use).
+      // Every other sequence exists because someone asked for it and NAMED its
+      // format ("give me a 9:16 version"). Conforming that to the first clip
+      // dropped into it would silently undo the request, which is the whole
+      // point of multi-sequence for this audience. Caught by driving the real
+      // command API, not by a unit test: a 360x640 Short came back 640x360.
+      // In a one-sequence project this is byte-identical to v1.
+      const seq = sequenceOf(doc, track);
+      if (
+        Object.keys(doc.clips).length === 0 &&
+        seq.id === MAIN_SEQUENCE_ID &&
+        media.width &&
+        media.height
+      ) {
         const changed =
-          doc.settings.width !== media.width || doc.settings.height !== media.height;
-        doc.settings.width = media.width;
-        doc.settings.height = media.height;
-        if (media.fps) doc.settings.fps = media.fps;
+          seq.settings.width !== media.width || seq.settings.height !== media.height;
+        seq.settings.width = media.width;
+        seq.settings.height = media.height;
+        if (media.fps) seq.settings.fps = media.fps;
         if (changed) {
           result.warnings.push(
             `sequence conformed to first clip: ${media.width}x${media.height}` +
@@ -1082,6 +1480,21 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
           'move.kind_mismatch',
           `/clips/${clip.id}`,
           `cannot move a ${fromTrack.kind} clip to ${toTrack.kind} track ${toTrack.id}`,
+        );
+      }
+      // Moving BETWEEN sequences is refused, not supported. Two reasons, both
+      // load-bearing: it is the only way a plain move could create a nesting
+      // cycle (drag the nest into the timeline it nests), and the times mean
+      // different things on either side — a clip at 12s in a 20s Short is not
+      // at 12s in the master it was cut from. Premiere does not do it either;
+      // copy-and-paste is the operation people actually want, and that is an
+      // add_clip.
+      if (sequenceOf(doc, fromTrack).id !== sequenceOf(doc, toTrack).id) {
+        fail(
+          'move.cross_sequence',
+          `/clips/${clip.id}`,
+          `cannot move ${clip.id} from sequence ${sequenceOf(doc, fromTrack).id} to ` +
+            `${sequenceOf(doc, toTrack).id} — place a new clip there instead`,
         );
       }
       assertNoOverlap(doc, toTrack, op.start, clip.dur, clip.id);
@@ -1366,7 +1779,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_caption_track': {
       const id = newCaptionTrackId();
-      doc.captionTracks.push({
+      getSequence(doc, op.sequence).captionTracks.push({
         id,
         style: op.style,
         lang: op.lang,
@@ -1384,7 +1797,9 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     }
 
     case 'set_caption_style': {
-      const track = doc.captionTracks.find((t) => t.id === op.captionTrack);
+      const track = allSequences(doc)
+        .flatMap((s) => s.captionTracks)
+        .find((t) => t.id === op.captionTrack);
       if (!track) {
         fail(
           'ref.missing_caption_track',
@@ -1969,7 +2384,8 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       }
       // A clip marker's time is CLIP-RELATIVE, so its scope is that clip.
       if (op.clip !== undefined) getClip(doc, op.clip);
-      const clash = markerAt(doc, op.time, op.clip);
+      const markerSeq = op.clip !== undefined ? undefined : getSequence(doc, op.sequence).id;
+      const clash = markerAt(doc, op.time, op.clip, markerSeq);
       if (clash) {
         fail(
           'marker.duplicate_time',
@@ -1983,7 +2399,9 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       doc.markers[id] = {
         id,
         time: op.time,
-        ...(op.clip !== undefined ? { clip: op.clip as `c_${string}` } : {}),
+        ...(op.clip !== undefined
+          ? { clip: op.clip as `c_${string}` }
+          : { sequence: markerSeq as SequenceId }),
         name: op.name ?? `Marker ${Object.keys(doc.markers).length + 1}`,
         color,
         ...(op.dur !== undefined ? { dur: op.dur } : {}),
@@ -2003,6 +2421,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       const prefix = op.namePrefix ?? 'Marker';
       let skipped = 0;
       if (op.clip !== undefined) getClip(doc, op.clip);
+      const bulkSeq = getSequence(doc, op.sequence).id;
       op.markers.forEach((entry, i) => {
         if (entry.time.num < 0) fail('marker.bad_time', '/markers', `marker time must be >= 0`);
         if (entry.dur !== undefined && entry.dur.num <= 0) {
@@ -2011,7 +2430,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         const scope = entry.clip ?? op.clip;
         if (entry.clip !== undefined) getClip(doc, entry.clip);
         // Re-running a beat pass must not stack a second grid on the first.
-        if (markerAt(doc, entry.time, scope)) {
+        if (markerAt(doc, entry.time, scope, scope === undefined ? bulkSeq : undefined)) {
           skipped++;
           return;
         }
@@ -2021,7 +2440,9 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         doc.markers![id] = {
           id,
           time: entry.time,
-          ...(scope !== undefined ? { clip: scope as `c_${string}` } : {}),
+          ...(scope !== undefined
+            ? { clip: scope as `c_${string}` }
+            : { sequence: bulkSeq as SequenceId }),
           name: entry.name ?? `${prefix} ${i + 1}`,
           color,
           ...(entry.dur !== undefined ? { dur: entry.dur } : {}),
@@ -2042,7 +2463,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       }
       if (op.time !== undefined) {
         if (op.time.num < 0) fail('marker.bad_time', `/markers/${marker.id}`, `marker time must be >= 0`);
-        const clash = markerAt(doc, op.time, marker.clip, marker.id);
+        const clash = markerAt(doc, op.time, marker.clip, marker.sequence, marker.id);
         if (clash) {
           fail(
             'marker.duplicate_time',
@@ -2082,24 +2503,25 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     }
 
     case 'set_marks': {
-      const marks = doc.marks ?? {};
+      const seq = getSequence(doc, op.sequence);
+      const marks = seq.marks ?? {};
       if (op.in !== undefined) {
         if (op.in === null) delete marks.in;
         else {
-          if (op.in.num < 0) fail('marks.bad_time', '/marks', `mark in must be >= 0`);
+          if (op.in.num < 0) fail('marks.bad_time', `/sequences/${seq.id}/marks`, `mark in must be >= 0`);
           marks.in = op.in;
         }
       }
       if (op.out !== undefined) {
         if (op.out === null) delete marks.out;
         else {
-          if (op.out.num < 0) fail('marks.bad_time', '/marks', `mark out must be >= 0`);
+          if (op.out.num < 0) fail('marks.bad_time', `/sequences/${seq.id}/marks`, `mark out must be >= 0`);
           marks.out = op.out;
         }
       }
       // An empty marks object is noise in the file; drop it.
-      if (marks.in === undefined && marks.out === undefined) delete doc.marks;
-      else doc.marks = marks;
+      if (marks.in === undefined && marks.out === undefined) delete seq.marks;
+      else seq.marks = marks;
       return result;
     }
 
@@ -2233,9 +2655,12 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
     }
 
     case 'remove_caption_track': {
-      const before = doc.captionTracks.length;
-      doc.captionTracks = doc.captionTracks.filter((t) => t.id !== op.captionTrack);
-      if (doc.captionTracks.length === before) {
+      const owner = allSequences(doc).find((s) =>
+        s.captionTracks.some((t) => t.id === op.captionTrack),
+      );
+      const before = owner?.captionTracks.length ?? 0;
+      if (owner) owner.captionTracks = owner.captionTracks.filter((t) => t.id !== op.captionTrack);
+      if (!owner || owner.captionTracks.length === before) {
         fail(
           'ref.missing_caption_track',
           `/captionTracks/${op.captionTrack}`,
@@ -2274,7 +2699,7 @@ export function applyEdits(doc: SangamDocument, ops: EditOp[]): ApplyResult | Ap
   const swept: string[] = [];
   for (const tr of Object.values(draft.transitions ?? {})) {
     const from = draft.clips[tr.fromClip];
-    const track = draft.tracks.find((t) => t.id === tr.track);
+    const track = findTrack(draft, tr.track);
     let stillValid = false;
     if (from && track && from.track === tr.track) {
       const sorted = track.clips

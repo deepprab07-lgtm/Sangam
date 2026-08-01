@@ -9,9 +9,11 @@ export {
   sourceTimeAt,
   videoTracksBottomUp,
   audioTracks,
+  trackAudible,
+  trackVisible,
   remapWordsToTimeline,
 } from './timeline.js';
-export type { TimelineSummary, SourceWord } from './timeline.js';
+export type { TimelineSummary, SequenceBrief, SourceWord } from './timeline.js';
 export { probeMedia, importMedia, ImportError, MAX_IMPORT_BYTES } from './probe.js';
 export type {
   Renderer,

@@ -982,6 +982,83 @@ BYO API keys always allowed at zero markup.
     Content-Length, a body that never ends, a 500 whose secret body must not
     leak) and `apps/desktop/test/url-import-host.test.ts` (7 cases through the
     handler map and the HTTP dev server).
+- **2026-08-01 (nesting wave): `.sangam` v2 — MANY SEQUENCES, and a clip can
+  play one. Doc 01 §4.12's last item, and the last thing in the planning
+  documents that needed a format change.** Full record in
+  `docs/engineering/timeline.md § Wave 3`.
+  - **Format v2.** `doc.sequences: Record<SequenceId, Sequence>` (flat map) +
+    `doc.activeSequence`. A `Sequence` holds the four fields that used to sit
+    at the document root, unchanged in shape: `settings`, `tracks`,
+    `captionTracks`, `marks`. Everything else STAYED a project-wide flat map —
+    `media`, `clips`, `effects`, `transitions`, `animations`, `markers` — since
+    each already carries the id that scopes it (a clip names its track, a track
+    lives in exactly one sequence, so **a clip's sequence is derived, never
+    stored twice**). `Marker` gained `sequence`: exactly one of `clip` or
+    `sequence` is set (`marker.bad_scope`); markers stayed flat because
+    `set_marker`/`remove_marker` address by id.
+  - **Migration: bump the version and convert on load.** The two alternatives
+    (additive-optional `sequences?`, or an accessor hiding both shapes) were
+    rejected in writing — both leave two code paths through the most-tested
+    part of the system forever. `migrateDocument` runs inside
+    `ProjectStore.load` before validation: pure, total, deterministic (fixed id
+    `s_main`, so two machines migrate a file identically) and lossless. We read
+    v1 and always WRITE v2; the one-time upgrade is stated rather than hidden.
+    **Proof, not assertion:** the real `dev-project/project.sangam` (v1) loads
+    and summarizes, and **all seven pre-existing goldens still match
+    byte-for-byte (mean 0.00)**.
+  - **A nest is MEDIA, not a Clip variant** — `MediaKind 'sequence'` +
+    `MediaItem.sequence`, the way Premiere and Resolve model it. So `in`,
+    `dur`, `speed`, crop, fx, blend, masks, transitions and three-point editing
+    all work on a nest with no special case. `media.dur` stays the nominal 24h:
+    storing the inner length would be a second copy of a fact that goes stale
+    and could invalidate outer documents on an inner trim. `add_nested_clip`
+    sizes the CLIP instead; past the inner end a nest reads black (Premiere
+    does the same).
+  - **Cycles and depth refused AT THE OP**, before anything is written, with
+    the loop written out (`sequence.cycle`: `s_main → s_a → s_main`) — never a
+    stack overflow at render time. One gate, `assertNestPlaceable`, on every
+    path that can put a nest on a track. `MAX_NEST_DEPTH = 4`, measured from
+    BOTH directions (height above + depth below), with the cost model as the
+    reason: on the ffmpeg path each level is one extra full render per frame
+    (get_frame's 300ms/1s budget is spent by level 3) and one generation of
+    lossy re-encode on export. The Rust compositor deletes that cost model —
+    that, not a complaint, is the trigger to raise the number.
+  - **`move_clip` refuses to cross sequences** (`move.cross_sequence`): the
+    only way a plain move could create a cycle, and times mean different things
+    on the two sides.
+  - **Render cost, written down rather than discovered.** Frame server:
+    recursive `renderFrame` of the inner sequence into the scratch dir, pulled
+    in as a still — one extra ffmpeg process per nest per frame. Export: each
+    DISTINCT nested sequence is exported to an intermediate mp4 (CRF 14, deduped)
+    and its media entry rewritten to that file, so the ordinary graph handles
+    it — one extra encode+decode per nest and one generation per level; inner
+    warnings surface prefixed in the outer `ExportResult.warnings`. Correct and
+    slow, by design, until engine-rs milestone 3.
+  - **What an agent sees:** ONE sequence in full (the open one unless asked) +
+    `sequences[]`, ~15 tokens each (`id, name, w, h, fps, duration, counts,
+    active, nests, nestedIn`). Nest clips carry `nestOf`. Reading/rendering
+    another sequence is an optional `sequence` ARG (id or name) on
+    get_project_summary/get_timeline/get_frame/get_contact_sheet/get_scope/
+    render_preview/start_export/export_otio. **Tool count UNCHANGED at 39
+    standalone / 34 live** — sequences ride `apply_edits` and the summary index.
+  - **`activeSequence` lives in the DOCUMENT**, not host state (where selection
+    lives): the selection argument is about frequency (hundreds of clicks a
+    minute), switching sequences is a few times an hour like `marks`; a reload
+    must reopen the timeline you were in; and one source means the UI, the
+    Claude panel, the live proxy and standalone all agree with no new command.
+    Cost accepted: it dirties the project and lands in undo. There is
+    deliberately NO "main" sequence — peers, not a hierarchy.
+  - **UI:** sequence tab strip above the timeline toolbar (+ new sequence),
+    nest chips labelled `"<name> (nest)"`, double-click a nest to open it.
+  - 954 TS tests (87 formats + 422 engine + 117 mcp + 328 desktop) + 8 golden
+    cases + 125 Python. New: `formats/test/sequences.test.ts`,
+    `engine/test/nesting.test.ts` (4 of them real renders),
+    `apps/desktop/test/sequences-ui.test.tsx`,
+    `goldens/cases/08-nested-sequence.mjs`.
+  - **Needs the host agent:** one `sequence` passthrough in
+    `apps/desktop/src/shared/commands.ts` + `src/host/handlers.ts` so LIVE mode
+    can render a sequence without opening it. Everything else in live mode
+    works today (apply_edits shares this repo's op schema).
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

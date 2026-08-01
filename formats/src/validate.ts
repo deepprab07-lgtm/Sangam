@@ -6,8 +6,9 @@
 
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import type { ErrorObject } from 'ajv';
-import { SANGAM_SCHEMA_V1 } from './schema.js';
+import { SANGAM_SCHEMA_V2 } from './schema.js';
 import type { SangamDocument, Track } from './types.js';
+import { MAX_NEST_DEPTH, findCycleFrom, nestDepthBelow } from './sequences.js';
 import { add, cmp, lt, lte, mul, toSeconds } from './time.js';
 
 export interface ValidationIssue {
@@ -24,7 +25,7 @@ export interface ValidationResult {
 }
 
 const ajv = new Ajv2020({ allErrors: true, allowUnionTypes: true });
-const schemaValidate = ajv.compile(SANGAM_SCHEMA_V1 as object);
+const schemaValidate = ajv.compile(SANGAM_SCHEMA_V2 as object);
 
 function schemaIssue(e: ErrorObject): ValidationIssue {
   return {
@@ -76,11 +77,101 @@ export function validateDocument(doc: unknown): ValidationResult {
 
   const d = doc as SangamDocument;
 
-  // Referential integrity.
-  const trackIds = new Set(d.tracks.map((t) => t.id));
+  // ---- Sequences ---------------------------------------------------------
+  const allTracks: Track[] = [];
+  const trackIds = new Set<string>();
+  const trackOwner = new Map<string, string>();
+
+  for (const [key, seq] of Object.entries(d.sequences)) {
+    if (seq.id !== key) {
+      issues.push({
+        code: 'sequence.id_mismatch',
+        path: `/sequences/${key}`,
+        message: `sequence stored under ${key} claims id ${seq.id}`,
+      });
+    }
+    for (const track of seq.tracks) {
+      if (trackIds.has(track.id)) {
+        issues.push({
+          code: 'track.in_multiple_sequences',
+          path: `/sequences/${seq.id}`,
+          message:
+            `track ${track.id} appears in sequence ${trackOwner.get(track.id)} and ${seq.id}; ` +
+            `a track belongs to exactly one sequence`,
+        });
+        continue;
+      }
+      trackIds.add(track.id);
+      trackOwner.set(track.id, seq.id);
+      allTracks.push(track);
+    }
+  }
+
+  if (!(d.activeSequence in d.sequences)) {
+    issues.push({
+      code: 'sequence.missing_active',
+      path: '/activeSequence',
+      message: `activeSequence ${d.activeSequence} does not exist`,
+    });
+  }
+
+  // Nest media must name a real sequence, and only nest media may name one.
+  for (const media of Object.values(d.media)) {
+    if (media.kind === 'sequence') {
+      if (media.sequence === undefined) {
+        issues.push({
+          code: 'media.nest_without_sequence',
+          path: `/media/${media.id}`,
+          message: `media ${media.id} is a nest but names no sequence`,
+        });
+      } else if (!(media.sequence in d.sequences)) {
+        issues.push({
+          code: 'ref.missing_sequence',
+          path: `/media/${media.id}`,
+          message: `media ${media.id} nests sequence ${media.sequence}, which does not exist`,
+        });
+      }
+    } else if (media.sequence !== undefined) {
+      issues.push({
+        code: 'media.sequence_on_non_nest',
+        path: `/media/${media.id}`,
+        message: `media ${media.id} is ${media.kind} media but carries a sequence reference`,
+      });
+    }
+  }
+
+  // Nesting graph: no cycles, bounded depth. Checked here as well as at the op
+  // because a document can also arrive from a file, a snapshot or a template.
+  for (const seqId of Object.keys(d.sequences)) {
+    const cycle = findCycleFrom(d, seqId);
+    if (cycle) {
+      issues.push({
+        code: 'sequence.cycle',
+        path: `/sequences/${seqId}`,
+        message: `nesting cycle: ${cycle.join(' → ')}`,
+      });
+      break;
+    }
+  }
+  if (!issues.some((i) => i.code === 'sequence.cycle')) {
+    for (const seqId of Object.keys(d.sequences)) {
+      const depth = nestDepthBelow(d, seqId);
+      if (depth > MAX_NEST_DEPTH) {
+        issues.push({
+          code: 'sequence.too_deep',
+          path: `/sequences/${seqId}`,
+          message:
+            `sequence ${seqId} nests ${depth} levels deep; the limit is ${MAX_NEST_DEPTH} ` +
+            `(each level is a full extra render on the ffmpeg path)`,
+        });
+      }
+    }
+  }
+
+  // ---- Referential integrity --------------------------------------------
   const clipsSeenOnTracks = new Set<string>();
 
-  for (const track of d.tracks) {
+  for (const track of allTracks) {
     for (const cid of track.clips) {
       if (!(cid in d.clips)) {
         issues.push({
@@ -147,10 +238,10 @@ export function validateDocument(doc: unknown): ValidationResult {
     }
   }
 
-  for (const track of d.tracks) checkTrackClips(d, track, issues);
+  for (const track of allTracks) checkTrackClips(d, track, issues);
 
   for (const tr of Object.values(d.transitions ?? {})) {
-    const track = d.tracks.find((t) => t.id === tr.track);
+    const track = allTracks.find((t) => t.id === tr.track);
     const from = d.clips[tr.fromClip];
     if (!track || !from || from.track !== tr.track) {
       issues.push({
@@ -279,7 +370,25 @@ export function validateDocument(doc: unknown): ValidationResult {
         message: `marker ${marker.id} is pinned to clip ${marker.clip}, which does not exist`,
       });
     }
-    const scope = marker.clip ?? 'sequence';
+    // Exactly one scope: a clip marker names its clip (and its sequence is
+    // derived from that clip's track), a sequence marker names its sequence.
+    if ((marker.clip === undefined) === (marker.sequence === undefined)) {
+      issues.push({
+        code: 'marker.bad_scope',
+        path: `/markers/${marker.id}`,
+        message:
+          `marker ${marker.id} must name exactly one of clip or sequence ` +
+          `(it names ${marker.clip !== undefined ? 'both' : 'neither'})`,
+      });
+    }
+    if (marker.sequence !== undefined && !(marker.sequence in d.sequences)) {
+      issues.push({
+        code: 'ref.missing_sequence',
+        path: `/markers/${marker.id}`,
+        message: `marker ${marker.id} sits on sequence ${marker.sequence}, which does not exist`,
+      });
+    }
+    const scope = marker.clip ?? marker.sequence ?? 'sequence';
     const key = `${scope}@${marker.time.num / marker.time.den}`;
     const prior = markerTimes.get(key);
     if (prior !== undefined) {
@@ -297,15 +406,17 @@ export function validateDocument(doc: unknown): ValidationResult {
   }
 
   // Sequence marks: an out before (or on) an in is not a range.
-  const marks = d.marks;
-  if (marks?.in !== undefined && marks.out !== undefined && !lt(marks.in, marks.out)) {
-    issues.push({
-      code: 'marks.inverted',
-      path: '/marks',
-      message:
-        `sequence out mark (${toSeconds(marks.out).toFixed(3)}s) must be after the in mark ` +
-        `(${toSeconds(marks.in).toFixed(3)}s)`,
-    });
+  for (const seq of Object.values(d.sequences)) {
+    const marks = seq.marks;
+    if (marks?.in !== undefined && marks.out !== undefined && !lt(marks.in, marks.out)) {
+      issues.push({
+        code: 'marks.inverted',
+        path: `/sequences/${seq.id}/marks`,
+        message:
+          `sequence out mark (${toSeconds(marks.out).toFixed(3)}s) must be after the in mark ` +
+          `(${toSeconds(marks.in).toFixed(3)}s)`,
+      });
+    }
   }
 
   return { ok: issues.length === 0, issues };

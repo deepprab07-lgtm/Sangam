@@ -26,7 +26,9 @@ import {
   type FrameRequest,
 } from '@sangam/engine';
 import {
+  activeSequence,
   rt,
+  sequenceOrActive,
   toSeconds,
   type Clip,
   type MediaItem,
@@ -163,14 +165,15 @@ function clipDetail(clip: Clip): Record<string, unknown> {
   };
 }
 
-function timelineDetail(doc: SangamDocument): Record<string, unknown> {
+function timelineDetail(doc: SangamDocument, sequence?: string): Record<string, unknown> {
+  const seq = sequenceOrActive(doc, sequence);
   return {
-    summary: summarizeTimeline(doc),
+    summary: summarizeTimeline(doc, sequence !== undefined ? { sequence } : undefined),
     // Track FLAGS are the summary's job — it already carries muted, locked,
     // solo and targeted. Re-listing them here was a second copy that went
     // stale the moment solo and targeting landed, so this level adds only
     // what the summary omits: the per-clip detail.
-    tracks: doc.tracks.map((track) => ({
+    tracks: seq.tracks.map((track) => ({
       id: track.id,
       kind: track.kind,
       name: track.name,
@@ -179,7 +182,7 @@ function timelineDetail(doc: SangamDocument): Record<string, unknown> {
         .filter((c): c is Clip => c !== undefined)
         .map(clipDetail),
     })),
-    captionTracks: doc.captionTracks.map((cap) => ({
+    captionTracks: seq.captionTracks.map((cap) => ({
       id: cap.id,
       style: cap.style,
       lang: cap.lang,
@@ -268,10 +271,20 @@ export function createServer(): McpServer {
     'get_project_summary',
     {
       description:
-        'Compact JSON summary of the active project (settings, duration, per-track clip list, caption ' +
-        'tracks). Cheapest orientation call — read this before deciding what to inspect in detail.',
+        'Compact JSON summary of ONE timeline (settings, duration, per-track clip list, caption ' +
+        'tracks) plus a one-line index of EVERY sequence in the project. Cheapest orientation call — ' +
+        'read this before deciding what to inspect in detail. Defaults to the sequence currently ' +
+        'open; pass `sequence` to describe another without switching to it.',
+      inputSchema: { sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.') },
     },
-    guarded(async () => jsonResult(summarizeTimeline(requireSession().store.doc))),
+    guarded(async (args: { sequence?: string | undefined }) =>
+      jsonResult(
+        summarizeTimeline(
+          requireSession().store.doc,
+          args.sequence !== undefined ? { sequence: args.sequence } : undefined,
+        ),
+      ),
+    ),
   );
 
   server.registerTool(
@@ -280,9 +293,12 @@ export function createServer(): McpServer {
       description:
         'Timeline summary PLUS full per-clip detail (exact rational times with seconds equivalents, ' +
         'volume, crop, effects). Heavier than get_project_summary; use it when you need exact clip ' +
-        'geometry to compute an edit.',
+        'geometry to compute an edit. One sequence at a time — pass `sequence` for another.',
+      inputSchema: { sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.') },
     },
-    guarded(async () => jsonResult(timelineDetail(requireSession().store.doc))),
+    guarded(async (args: { sequence?: string | undefined }) =>
+      jsonResult(timelineDetail(requireSession().store.doc, args.sequence)),
+    ),
   );
 
   server.registerTool(
@@ -498,7 +514,9 @@ export function createServer(): McpServer {
               ok: true,
               autoSnapshotId: snapshotId,
               results: outcome.results,
-              sequenceDurationSeconds: round3(toSeconds(sequenceDuration(s.store.doc))),
+              sequenceDurationSeconds: round3(
+                toSeconds(sequenceDuration(s.store.doc, activeSequence(s.store.doc))),
+              ),
             }),
           },
         ];
@@ -671,6 +689,7 @@ export function createServer(): McpServer {
         width: z.number().int().min(16).max(3840).optional().describe('Output width px (default 1280, capped at sequence width).'),
         quality: z.enum(['draft', 'full']).optional().describe('draft = fast scale for iteration; full = final quality.'),
         includeCaptions: z.boolean().optional().describe('Burn captions into the frame (default true).'),
+        sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.'),
       },
     },
     guarded(
@@ -679,9 +698,11 @@ export function createServer(): McpServer {
         width?: number | undefined;
         quality?: 'draft' | 'full' | undefined;
         includeCaptions?: boolean | undefined;
+        sequence?: string | undefined;
       }) => {
         const s = requireSession();
         const req: FrameRequest = { at: toRational(args.at) };
+        if (args.sequence !== undefined) req.sequence = args.sequence;
         if (args.width !== undefined) req.width = args.width;
         if (args.quality !== undefined) req.quality = args.quality;
         if (args.includeCaptions !== undefined) req.includeCaptions = args.includeCaptions;
@@ -707,6 +728,7 @@ export function createServer(): McpServer {
         count: z.number().int().min(1).max(25).optional().describe('Evenly sampled tile count (default 9).'),
         columns: z.number().int().min(1).max(6).optional().describe('Grid columns (default 3).'),
         tileWidth: z.number().int().min(64).max(960).optional().describe('Per-tile width px (default 426).'),
+        sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.'),
       },
     },
     guarded(
@@ -715,6 +737,7 @@ export function createServer(): McpServer {
         count?: number | undefined;
         columns?: number | undefined;
         tileWidth?: number | undefined;
+        sequence?: string | undefined;
       }) => {
         const s = requireSession();
         const req: ContactSheetRequest = {};
@@ -722,6 +745,7 @@ export function createServer(): McpServer {
         else req.count = args.count ?? 9;
         if (args.columns !== undefined) req.columns = args.columns;
         if (args.tileWidth !== undefined) req.tileWidth = args.tileWidth;
+        if (args.sequence !== undefined) req.sequence = args.sequence;
         const tiles = req.times ? req.times.length : (req.count ?? 9);
         const sheet = await s.renderer.renderContactSheet(s.store.doc, req);
         return imageResult(
@@ -768,15 +792,22 @@ export function createServer(): McpServer {
         at: timeInput.describe(TIME_DESC),
         kind: z.enum(['waveform', 'vectorscope', 'histogram']),
         width: z.number().int().min(160).max(1280).optional().describe('Output width (default 640).'),
+        sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.'),
       },
     },
     guarded(
-      async (args: { at: TimeInput; kind: 'waveform' | 'vectorscope' | 'histogram'; width?: number | undefined }) => {
+      async (args: {
+        at: TimeInput;
+        kind: 'waveform' | 'vectorscope' | 'histogram';
+        width?: number | undefined;
+        sequence?: string | undefined;
+      }) => {
         const s = requireSession();
         const scope = await s.renderer.renderScope(s.store.doc, {
           at: toRational(args.at),
           kind: args.kind,
           ...(args.width !== undefined ? { width: args.width } : {}),
+          ...(args.sequence !== undefined ? { sequence: args.sequence } : {}),
         });
         return imageResult(
           scope.png,
@@ -932,14 +963,22 @@ export function createServer(): McpServer {
         start: timeInput.describe(TIME_DESC),
         end: timeInput.describe(`Exclusive end. ${TIME_DESC}`),
         width: z.number().int().min(64).max(1920).optional().describe('Preview width px (default 480).'),
+        sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.'),
       },
     },
-    guarded(async (args: { start: TimeInput; end: TimeInput; width?: number | undefined }) => {
+    guarded(
+      async (args: {
+        start: TimeInput;
+        end: TimeInput;
+        width?: number | undefined;
+        sequence?: string | undefined;
+      }) => {
       const s = requireSession();
       const preview = await s.renderPreview(
         toRational(args.start),
         toRational(args.end),
         args.width,
+        args.sequence,
       );
       return jsonResult({ ok: true, ...preview });
     }),
@@ -983,6 +1022,7 @@ export function createServer(): McpServer {
         writeSrt: z.boolean().optional().describe('Also write SRT sidecar(s) (default false).'),
         burnCaptions: z.boolean().optional().describe('Burn captions into the picture (default true).'),
         overwrite: z.boolean().optional().describe('Allow replacing an existing output file (default false).'),
+        sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.'),
       },
     },
     guarded(
@@ -1002,6 +1042,7 @@ export function createServer(): McpServer {
         writeSrt?: boolean | undefined;
         burnCaptions?: boolean | undefined;
         overwrite?: boolean | undefined;
+        sequence?: string | undefined;
       }) => {
         const s = requireSession();
         const { fileName, ...rest } = args;
@@ -1039,9 +1080,15 @@ export function createServer(): McpServer {
               'Pass 1000 to keep millisecond-authored cuts exact, at the cost of a rate no editor ' +
               'recognises as a frame rate.',
           ),
+        sequence: z.string().optional().describe('Which timeline (sequence id or exact name). Omit for the one currently open — get_project_summary lists every sequence.'),
       },
     },
-    guarded(async (args: { fileName?: string | undefined; rate?: number | undefined }) => {
+    guarded(
+      async (args: {
+        fileName?: string | undefined;
+        rate?: number | undefined;
+        sequence?: string | undefined;
+      }) => {
       const s = requireSession();
       const result = await s.exportOtio(args);
       return { content: [{ type: 'text', text: formatOtioResult(result) }] };

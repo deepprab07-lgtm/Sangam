@@ -26,6 +26,7 @@ export const newTransitionId = (): `tr_${string}` => `tr_${shortId()}`;
 export const newAnimationId = (): `anim_${string}` => `anim_${shortId()}`;
 export const newMarkerId = (): `mk_${string}` => `mk_${shortId()}`;
 export const newLinkId = (): `lk_${string}` => `lk_${shortId()}`;
+export const newSequenceId = (): `s_${string}` => `s_${shortId()}`;
 export const newProjectId = (): string => `proj_${shortId(10)}`;
 
 // `.sgt` template ids live in their own namespace so a template-local id can

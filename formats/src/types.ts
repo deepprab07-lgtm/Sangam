@@ -1,5 +1,5 @@
 /**
- * The .sangam project document, format version 1 (Phase 0 scope).
+ * The .sangam project document, format version 2 (multi-sequence / nesting).
  *
  * Design rules (Doc 02 §4 — non-negotiable):
  *  - Stable immutable IDs everywhere; nothing is addressed by index.
@@ -7,12 +7,26 @@
  *  - Flat, shallow entity maps + reference lists.
  *  - Versioned; every write validates against the JSON Schema.
  *  - Derived data (waveforms, proxies, thumbnails) lives out of band in cache/.
+ *
+ * WHAT CHANGED IN v2 (see docs/engineering/timeline.md § Nesting). v1 held one
+ * IMPLICIT sequence: `settings`, `tracks`, `captionTracks` and `marks` sat at
+ * the document root and there was exactly one timeline. v2 makes the sequence
+ * explicit — those four fields move, unchanged in shape, into a `Sequence`, and
+ * the document holds a flat `sequences` map. Everything that was a project-wide
+ * flat map (`media`, `clips`, `effects`, `transitions`, `animations`,
+ * `markers`) STAYS at the root and is scoped by the id it already carries: a
+ * clip names its track, a track lives in exactly one sequence, so a clip's
+ * sequence is derived and never stored twice.
+ *
+ * v1 files still load: `migrateDocument` (migrate.ts) is a pure, deterministic,
+ * lossless conversion run at the parse boundary. There is one in-memory shape.
  */
 
 import type { RationalTime } from './time.js';
 import type { Animation } from './animate.js';
 
 export type MediaId = `m_${string}`;
+export type SequenceId = `s_${string}`;
 export type TrackId = `t_${string}`;
 export type ClipId = `c_${string}`;
 export type EffectId = `fx_${string}`;
@@ -31,10 +45,17 @@ export interface ProjectSettings {
  * Virtual sources have no file behind them: 'adjustment' clips apply their fx
  * to everything composited below (Premiere adjustment layers), 'text' clips
  * draw a title onto a transparent canvas (their text.basic effect carries the
- * content and styling), and 'shape' clips draw a parametric shape onto one
- * (their shape.basic effect carries the geometry and paint).
+ * content and styling), 'shape' clips draw a parametric shape onto one (their
+ * shape.basic effect carries the geometry and paint), and 'sequence' clips are
+ * NESTS — they read another sequence of this same project, composited down.
+ *
+ * A nest is a media item rather than a variant of Clip on purpose: that is how
+ * Premiere and Resolve both model it (a sequence appears in the project panel
+ * and is dragged in like any other source), and it means `clip.in`, `clip.dur`,
+ * `clip.speed`, crop, fx, blend, transitions and three-point editing all work
+ * on a nest with no special case anywhere.
  */
-export type MediaKind = 'video' | 'audio' | 'image' | 'adjustment' | 'text' | 'shape';
+export type MediaKind = 'video' | 'audio' | 'image' | 'adjustment' | 'text' | 'shape' | 'sequence';
 
 /**
  * Shape-layer geometry (Doc 01 §4.10, "Shape layers (1.0)" — the parametric
@@ -59,6 +80,22 @@ export interface MediaItem {
   hasAudio: boolean;
   /** Optional proxy path (relative), produced for oversized or heavy files. */
   proxy?: string;
+  /**
+   * The nested sequence this media item stands for. Present exactly when
+   * `kind === 'sequence'`; `path` is the placeholder string 'sequence' for
+   * those items and nothing parses it.
+   *
+   * `dur` for a nest is the same nominal 24h the other virtual kinds use, and
+   * that is deliberate: the inner sequence's real length changes every time
+   * somebody edits it, and storing it here would be a second copy of a fact
+   * that goes stale — every outer document would need re-validating (and could
+   * become invalid) whenever an inner clip was trimmed. Instead the op that
+   * places a nest sizes the CLIP to the inner sequence's length at that moment,
+   * and the nest reads black/silence past the inner end. Premiere behaves the
+   * same way: lengthening a nested sequence does not lengthen the nest already
+   * placed in the master.
+   */
+  sequence?: SequenceId;
 }
 
 export type TrackKind = 'video' | 'audio';
@@ -361,10 +398,22 @@ export interface Marker {
    */
   time: RationalTime;
   /**
-   * The clip this marker is pinned to (additive in v1). Present = a clip
-   * marker, and `time` is clip-relative; absent = a sequence marker.
+   * The clip this marker is pinned to. Present = a clip marker, and `time` is
+   * clip-relative; absent = a sequence marker, and `sequence` says which.
    */
   clip?: ClipId;
+  /**
+   * The sequence this marker sits on. Present exactly when `clip` is absent —
+   * EXACTLY ONE of the two is set, which is what stops the pair from ever
+   * disagreeing about the same fact (a clip marker's sequence is derived from
+   * its clip's track, never stored).
+   *
+   * Markers stayed in one flat document map rather than moving inside
+   * `Sequence` because `set_marker` / `remove_marker` address them by id: a
+   * per-sequence map would turn every one of those into a scan of every
+   * sequence, for no gain the scope field does not already give.
+   */
+  sequence?: SequenceId;
   name: string;
   color: MarkerColor;
   /** Span markers (Premiere's duration markers); absent = a point marker. */
@@ -385,37 +434,89 @@ export interface SequenceMarks {
   out?: RationalTime;
 }
 
-export interface SangamDocument {
-  version: 1;
-  id: string;
+/**
+ * One timeline: its own frame size and rate, its own stack of tracks, its own
+ * captions and its own in/out marks. A 9:16 Short and a 16:9 master live in one
+ * project as two peers.
+ *
+ * The four fields are EXACTLY the four that sat at the v1 document root, moved
+ * here unchanged — which is what makes the migration lossless and what keeps
+ * every renderer and op reading the same shapes it always read.
+ */
+export interface Sequence {
+  id: SequenceId;
   name: string;
   settings: ProjectSettings;
-  media: Record<string, MediaItem>;
   /** Ordered: video tracks bottom-up first, then audio tracks. */
   tracks: Track[];
-  clips: Record<string, Clip>;
-  effects: Record<string, Effect>;
   captionTracks: CaptionTrack[];
-  /** Optional (additive in v1): transitions keyed by id. */
-  transitions?: Record<string, Transition>;
-  /** Optional (additive in v1): keyframe animations driving effect params. */
-  animations?: Record<string, Animation>;
-  /** Optional (additive in v1): sequence markers keyed by id. */
-  markers?: Record<string, Marker>;
-  /** Optional (additive in v1): the sequence in/out marks. */
+  /** The in/out marks three-point editing targets, per sequence. */
   marks?: SequenceMarks;
 }
 
+export interface SangamDocument {
+  version: 2;
+  id: string;
+  name: string;
+  media: Record<string, MediaItem>;
+  /**
+   * Every timeline in this project, keyed by id. Never empty: a document
+   * always has at least one sequence, and `activeSequence` always names one.
+   */
+  sequences: Record<string, Sequence>;
+  /**
+   * The sequence currently open for editing — what an unqualified
+   * get_timeline, get_frame or export means.
+   *
+   * WHY IT IS IN THE DOCUMENT and not host state (where `selection` lives, for
+   * the reasons written down in apps/desktop/src/host/handlers.ts):
+   *  - Frequency. That argument is "clicking a clip must not dirty the file",
+   *    and clicking happens hundreds of times a minute. Switching sequences
+   *    happens a few times an hour, exactly like setting an in-mark — and
+   *    `marks` is already in the document on the same reasoning.
+   *  - A reload must reopen the timeline you were in. Every NLE does this.
+   *  - One source. The UI, the built-in Claude panel, the live MCP proxy and
+   *    the standalone server all read the document already; nothing has to be
+   *    kept in sync, and standalone mode (no UI) gets a real answer instead of
+   *    "nobody has reported one".
+   * The honest cost, accepted: switching sequences is a document change, so it
+   * marks the project dirty and lands in the undo history.
+   *
+   * There is deliberately NO "main" sequence: a project is a set of peers, and
+   * making one structurally special is wrong the moment somebody has three
+   * Shorts cut from one master.
+   */
+  activeSequence: SequenceId;
+  clips: Record<string, Clip>;
+  effects: Record<string, Effect>;
+  /** Optional (additive): transitions keyed by id. */
+  transitions?: Record<string, Transition>;
+  /** Optional (additive): keyframe animations driving effect params. */
+  animations?: Record<string, Animation>;
+  /** Optional (additive): markers keyed by id — scoped by `clip` or `sequence`. */
+  markers?: Record<string, Marker>;
+}
+
+/** The id the first sequence of a project always gets (see migrate.ts). */
+export const MAIN_SEQUENCE_ID = 's_main' as SequenceId;
+
 export function emptyDocument(id: string, name: string, settings: ProjectSettings): SangamDocument {
   return {
-    version: 1,
+    version: 2,
     id,
     name,
-    settings,
     media: {},
-    tracks: [],
+    sequences: {
+      [MAIN_SEQUENCE_ID]: {
+        id: MAIN_SEQUENCE_ID,
+        name,
+        settings,
+        tracks: [],
+        captionTracks: [],
+      },
+    },
+    activeSequence: MAIN_SEQUENCE_ID,
     clips: {},
     effects: {},
-    captionTracks: [],
   };
 }

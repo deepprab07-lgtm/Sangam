@@ -670,6 +670,82 @@ describe('sangam MCP server', () => {
     expect(mediaAfter.length).toBe(mediaBefore.length);
   }, 30_000);
 
+  it('drives sequences and a nest through the real MCP server, with NO new tools', async () => {
+    // The whole nesting surface rides tools that already existed: sequences are
+    // created, opened and nested with apply_edits ops, and read from
+    // get_project_summary's index. Tool count is unchanged, which is the point
+    // (Doc 02 §6.1 — hosts degrade past ~40-60 tools).
+    const names = (await client.listTools()).tools.map((t) => t.name);
+    expect(names).not.toContain('create_sequence');
+    expect(names).not.toContain('get_sequences');
+
+    const made = await call('apply_edits', {
+      ops: [{ op: 'create_sequence', name: 'Insert', width: 320, height: 180, activate: false }],
+    });
+    expect(made.isError).toBeFalsy();
+    const insertId = json<{ results: Array<{ created: string[] }> }>(made).results[0]!.created[0]!;
+    expect(insertId.startsWith('s_')).toBe(true);
+
+    // Build the inner timeline, addressing it BY NAME — the reference an agent
+    // has after reading the summary.
+    const filled = await call('apply_edits', {
+      ops: [{ op: 'add_track', kind: 'video', sequence: 'Insert' }],
+    });
+    const innerTrack = json<{ results: Array<{ created: string[] }> }>(filled).results[0]!.created[0]!;
+    const clipped = await call('apply_edits', {
+      ops: [{ op: 'add_clip', track: innerTrack, media: mediaId, start: 0, in: 0, dur: 1 }],
+    });
+    expect(clipped.isError).toBeFalsy();
+
+    // The summary describes ONE sequence in full and indexes the rest.
+    const summary = json<{
+      sequenceId: string;
+      sequences: Array<{ id: string; name: string; durationSeconds: number; nests: string[]; nestedIn: string[] }>;
+    }>(await call('get_project_summary'));
+    expect(summary.sequences.map((s) => s.name)).toContain('Insert');
+    expect(summary.sequences.find((s) => s.id === insertId)?.durationSeconds).toBe(1);
+
+    // Ask for the OTHER sequence without opening it.
+    const inner = json<{ sequenceId: string; tracks: unknown[] }>(
+      await call('get_project_summary', { sequence: 'Insert' }),
+    );
+    expect(inner.sequenceId).toBe(insertId);
+
+    // Nest it in the open sequence, then look at it.
+    const trackId = json<{ tracks: Array<{ id: string }> }>(await call('get_project_summary')).tracks[0]!.id;
+    const nested = await call('apply_edits', {
+      ops: [{ op: 'add_nested_clip', track: trackId, sequence: insertId, start: 30 }],
+    });
+    expect(nested.isError).toBeFalsy();
+
+    const after = json<{
+      sequences: Array<{ id: string; nests: string[]; nestedIn: string[] }>;
+      tracks: Array<{ clips: Array<{ id: string; nestOf?: string }> }>;
+    }>(await call('get_project_summary'));
+    expect(after.sequences.find((s) => s.id === insertId)?.nestedIn).toEqual([summary.sequenceId]);
+    expect(after.tracks.some((t) => t.clips.some((c) => c.nestOf === insertId))).toBe(true);
+
+    const frame = await call('get_frame', { at: 30.5, width: 160, quality: 'draft' });
+    expect(frame.isError).toBeFalsy();
+    expect(Buffer.from(frame.content.find((c) => c.type === 'image')!.data!, 'base64')
+      .subarray(0, 8)
+      .equals(PNG_MAGIC)).toBe(true);
+
+    // A cycle is refused at the op, with the loop named.
+    const cycle = await call('apply_edits', {
+      ops: [{ op: 'add_nested_clip', track: innerTrack, sequence: summary.sequenceId, start: 2 }],
+    });
+    expect(cycle.isError).toBe(true);
+    expect(firstText(cycle)).toContain('sequence.cycle');
+
+    // Clean up so later assertions in this file see the timeline they expect.
+    const nestClip = after.tracks
+      .flatMap((t) => t.clips)
+      .find((c) => c.nestOf === insertId)!.id;
+    await call('apply_edits', { ops: [{ op: 'delete_clip', clip: nestClip }] });
+    await call('apply_edits', { ops: [{ op: 'delete_sequence', sequence: insertId }] });
+  }, 60_000);
+
   it('ships the four workflow recipes as MCP prompts', async () => {
     const listed = await client.listPrompts();
     expect(listed.prompts.map((p) => p.name).sort()).toEqual([

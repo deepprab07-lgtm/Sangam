@@ -31,6 +31,7 @@ import {
   Magnet,
   MousePointer2,
   MoveHorizontal,
+  Plus,
   Replace,
   Scissors,
   Tag,
@@ -291,6 +292,41 @@ export function Timeline() {
     },
     [mutate],
   );
+
+  /* ---------- sequences (Doc 01 §4.12 nesting) ---------- */
+
+  /**
+   * Every timeline in this project. The summary describes ONE in full and
+   * indexes the rest, so the strip is built from the index and the open one is
+   * whichever the summary says it is — there is no second copy of "which
+   * sequence am I in" in the UI to drift from the document.
+   */
+  const sequences = useMemo(() => summary?.sequences ?? [], [summary]);
+  const sequenceNameById = useMemo(
+    () => new Map(sequences.map((s) => [s.id, s.name])),
+    [sequences],
+  );
+
+  const openSequence = useCallback(
+    (id: string): void => {
+      if (id === summary?.sequenceId) return;
+      // The playhead and the selection are positions in the timeline you are
+      // leaving; carrying them into another one would point at nothing.
+      setSelectedClipIds([]);
+      setSelectedTransitionId(null);
+      setPlayhead(0);
+      void applyOps([{ op: 'set_active_sequence', sequence: id }], `open sequence ${id}`);
+    },
+    [summary, applyOps, setSelectedClipIds, setPlayhead],
+  );
+
+  const newSequence = useCallback((): void => {
+    const base = 'Sequence';
+    const taken = new Set(sequences.map((s) => s.name.toLowerCase()));
+    let name = base;
+    for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} ${n}`;
+    void applyOps([{ op: 'create_sequence', name }], `create sequence ${name}`);
+  }, [sequences, applyOps]);
 
   const undoLast = useCallback(async (): Promise<void> => {
     setIssue(null);
@@ -873,6 +909,13 @@ export function Timeline() {
       }
       return;
     }
+    // Double-click a NEST opens the sequence it plays — Premiere's gesture for
+    // "let me edit inside this". ClipChip has no onDoubleClick, and it does not
+    // need one: a click event carries its own count.
+    if (e.detail === 2 && clip.nestOf !== undefined) {
+      openSequence(clip.nestOf);
+      return;
+    }
     setSelectedTransitionId(null);
     if (e.shiftKey) extendSelectionTo(clip);
     else if (e.metaKey || e.ctrlKey) toggleSelectedClipId(clip.id);
@@ -936,7 +979,13 @@ export function Timeline() {
     <ClipChip
       key={clip.id}
       id={clip.id}
-      label={VIRTUAL_CLIP_LABELS[mediaById.get(clip.media)?.kind ?? ''] ?? mediaById.get(clip.media)?.name ?? clip.media}
+      label={
+        clip.nestOf !== undefined
+          ? `${sequenceNameById.get(clip.nestOf) ?? clip.nestOf} (nest)`
+          : (VIRTUAL_CLIP_LABELS[mediaById.get(clip.media)?.kind ?? ''] ??
+            mediaById.get(clip.media)?.name ??
+            clip.media)
+      }
       durationLabel={formatTimecode(clip.durationSeconds, fps)}
       left={clip.startSeconds * zoom}
       width={Math.max(6, clip.durationSeconds * zoom)}
@@ -1054,6 +1103,34 @@ export function Timeline() {
           {formatTimecode(playhead, fps)}
         </span>
       </div>
+      {sequences.length > 0 && (
+        <div className="tl-sequences" role="tablist" aria-label="Sequences">
+          {sequences.map((seq) => (
+            <button
+              key={seq.id}
+              role="tab"
+              className={`ghost ${seq.id === summary?.sequenceId ? 'toggled' : ''}`}
+              aria-selected={seq.id === summary?.sequenceId}
+              data-testid={`sequence-tab-${seq.id}`}
+              title={`${seq.name} — ${seq.width}x${seq.height}, ${seq.durationSeconds.toFixed(2)}s${
+                seq.nestedIn.length > 0 ? ` (nested in ${seq.nestedIn.length})` : ''
+              }`}
+              onClick={() => openSequence(seq.id)}
+            >
+              {seq.name}
+            </button>
+          ))}
+          <button
+            className="ghost"
+            aria-label="New sequence"
+            title="New sequence — a 9:16 Short and a 16:9 master live in one project"
+            data-testid="new-sequence"
+            onClick={newSequence}
+          >
+            <Plus size={14} />
+          </button>
+        </div>
+      )}
       <div className="tl-toolbar">
         <button
           className={`ghost ${tool === 'select' ? 'toggled' : ''}`}

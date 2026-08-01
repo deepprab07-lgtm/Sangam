@@ -50,10 +50,67 @@ export const captionWordInput = z.object({
 
 export type CaptionWordInput = z.infer<typeof captionWordInput>;
 
+const sequenceRef = z
+  .string()
+  .min(1)
+  .describe(
+    'Which timeline (sequence id like s_… or its exact name). Omit for the one currently open — ' +
+      'get_timeline lists them all.',
+  );
+
 const opId = z.string().optional();
 
 export const editOpInput = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('add_track'), opId, kind: z.enum(['video', 'audio']), name: z.string().optional() }),
+  z.object({
+    op: z.literal('add_track'),
+    opId,
+    kind: z.enum(['video', 'audio']),
+    name: z.string().optional(),
+    sequence: sequenceRef.optional(),
+  }),
+  z.object({
+    op: z.literal('create_sequence'),
+    opId,
+    name: z.string().min(1).describe('Unique name — agents and the UI both address sequences by it.'),
+    width: z.number().int().min(16).max(16384).optional(),
+    height: z.number().int().min(16).max(16384).optional(),
+    fps: z
+      .strictObject({ num: z.number().int().positive(), den: z.number().int().positive() })
+      .optional(),
+    sampleRate: z.number().int().optional(),
+    activate: z.boolean().optional().describe('Open it (default true).'),
+  }),
+  z.object({
+    op: z.literal('delete_sequence'),
+    opId,
+    sequence: sequenceRef,
+  }),
+  z.object({
+    op: z.literal('set_sequence_props'),
+    opId,
+    sequence: sequenceRef,
+    name: z.string().min(1).optional(),
+    width: z.number().int().min(16).max(16384).optional(),
+    height: z.number().int().min(16).max(16384).optional(),
+    fps: z
+      .strictObject({ num: z.number().int().positive(), den: z.number().int().positive() })
+      .optional(),
+    sampleRate: z.number().int().optional(),
+  }),
+  z.object({
+    op: z.literal('set_active_sequence'),
+    opId,
+    sequence: sequenceRef,
+  }),
+  z.object({
+    op: z.literal('add_nested_clip'),
+    opId,
+    track: z.string().describe('A VIDEO track in the OUTER sequence — a nest carries picture and sound.'),
+    sequence: sequenceRef.describe('The sequence to nest inside this track.'),
+    start: timeInput,
+    in: timeInput.optional().describe('Offset into the inner timeline; defaults to 0.'),
+    dur: timeInput.optional().describe("Defaults to the inner sequence's current duration."),
+  }),
   z.object({
     op: z.literal('add_clip'),
     opId,
@@ -293,6 +350,7 @@ export const editOpInput = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('add_marker'),
     opId,
+    sequence: sequenceRef.optional(),
     time: timeInput.describe('Sequence time, or CLIP-RELATIVE time when `clip` is set. One marker per instant per scope.'),
     clip: z
       .string()
@@ -306,6 +364,7 @@ export const editOpInput = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('add_markers'),
     opId,
+    sequence: sequenceRef.optional(),
     markers: z
       .array(
         z.strictObject({
@@ -337,6 +396,7 @@ export const editOpInput = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('set_marks'),
     opId,
+    sequence: sequenceRef.optional(),
     in: timeInput.nullable().optional().describe('Sequence in-mark; null clears it.'),
     out: timeInput.nullable().optional().describe('Sequence out-mark; null clears it.'),
   }),
@@ -404,10 +464,12 @@ export const editOpInput = z.discriminatedUnion('op', [
       .record(z.string(), z.string())
       .optional()
       .describe('Template lane id → an EXISTING track id. Unmapped lanes each get a new track.'),
+    sequence: sequenceRef.optional(),
   }),
   z.object({
     op: z.literal('add_caption_track'),
     opId,
+    sequence: sequenceRef.optional(),
     style: captionStyleInput,
     lang: z.string(),
     verticalPosition: z.number().min(0).max(1).optional(),
@@ -425,6 +487,54 @@ export function toEditOp(input: EditOpInput): EditOp {
       const out: Extract<EditOp, { op: 'add_track' }> = { op: 'add_track', kind: input.kind };
       if (input.opId !== undefined) out.opId = input.opId;
       if (input.name !== undefined) out.name = input.name;
+      if (input.sequence !== undefined) out.sequence = input.sequence;
+      return out;
+    }
+    case 'create_sequence': {
+      const out: Extract<EditOp, { op: 'create_sequence' }> = {
+        op: 'create_sequence',
+        name: input.name,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.width !== undefined) out.width = input.width;
+      if (input.height !== undefined) out.height = input.height;
+      if (input.fps !== undefined) out.fps = input.fps;
+      if (input.sampleRate !== undefined) out.sampleRate = input.sampleRate;
+      if (input.activate !== undefined) out.activate = input.activate;
+      return out;
+    }
+    case 'delete_sequence':
+    case 'set_active_sequence': {
+      const out: Extract<EditOp, { op: 'delete_sequence' | 'set_active_sequence' }> = {
+        op: input.op,
+        sequence: input.sequence,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'set_sequence_props': {
+      const out: Extract<EditOp, { op: 'set_sequence_props' }> = {
+        op: 'set_sequence_props',
+        sequence: input.sequence,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.name !== undefined) out.name = input.name;
+      if (input.width !== undefined) out.width = input.width;
+      if (input.height !== undefined) out.height = input.height;
+      if (input.fps !== undefined) out.fps = input.fps;
+      if (input.sampleRate !== undefined) out.sampleRate = input.sampleRate;
+      return out;
+    }
+    case 'add_nested_clip': {
+      const out: Extract<EditOp, { op: 'add_nested_clip' }> = {
+        op: 'add_nested_clip',
+        track: input.track,
+        sequence: input.sequence,
+        start: toRational(input.start),
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.in !== undefined) out.in = toRational(input.in);
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
       return out;
     }
     case 'add_clip': {
@@ -753,6 +863,7 @@ export function toEditOp(input: EditOpInput): EditOp {
         time: toRational(input.time),
       };
       if (input.clip !== undefined) out.clip = input.clip;
+      if (input.sequence !== undefined) out.sequence = input.sequence;
       if (input.name !== undefined) out.name = input.name;
       if (input.color !== undefined) out.color = input.color;
       if (input.dur !== undefined) out.dur = toRational(input.dur);
@@ -773,6 +884,7 @@ export function toEditOp(input: EditOpInput): EditOp {
         })),
       };
       if (input.clip !== undefined) out.clip = input.clip;
+      if (input.sequence !== undefined) out.sequence = input.sequence;
       if (input.color !== undefined) out.color = input.color;
       if (input.namePrefix !== undefined) out.namePrefix = input.namePrefix;
       if (input.opId !== undefined) out.opId = input.opId;
@@ -795,6 +907,7 @@ export function toEditOp(input: EditOpInput): EditOp {
     }
     case 'set_marks': {
       const out: Extract<EditOp, { op: 'set_marks' }> = { op: 'set_marks' };
+      if (input.sequence !== undefined) out.sequence = input.sequence;
       if (input.in !== undefined) out.in = input.in === null ? null : toRational(input.in);
       if (input.out !== undefined) out.out = input.out === null ? null : toRational(input.out);
       if (input.opId !== undefined) out.opId = input.opId;
@@ -853,6 +966,7 @@ export function toEditOp(input: EditOpInput): EditOp {
       };
       if (input.values !== undefined) out.values = input.values;
       if (input.tracks !== undefined) out.tracks = input.tracks;
+      if (input.sequence !== undefined) out.sequence = input.sequence;
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }
@@ -869,6 +983,7 @@ export function toEditOp(input: EditOpInput): EditOp {
         })),
       };
       if (input.opId !== undefined) out.opId = input.opId;
+      if (input.sequence !== undefined) out.sequence = input.sequence;
       if (input.verticalPosition !== undefined) out.verticalPosition = input.verticalPosition;
       return out;
     }

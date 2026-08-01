@@ -13,7 +13,7 @@ import {
   toSeconds,
   type CaptionItem,
   type CaptionTrack,
-  type SangamDocument,
+  type Sequence,
 } from '@sangam/formats';
 
 /** ASS colours are &HAABBGGRR (alpha 00 = opaque). */
@@ -304,12 +304,12 @@ function trackEvents(track: CaptionTrack, style: string): string[] {
   return events;
 }
 
-/** Convert all caption tracks of a document into one ASS script. */
-export function generateAss(doc: SangamDocument): string {
-  const { width, height } = doc.settings;
+/** Convert all caption tracks of ONE sequence into one ASS script. */
+export function generateAss(seq: Sequence): string {
+  const { width, height } = seq.settings;
   const styles: string[] = [];
   const events: string[] = [];
-  doc.captionTracks.forEach((track, index) => {
+  seq.captionTracks.forEach((track, index) => {
     const name = styleName(track, index);
     styles.push(styleLine(track, name, width, height));
     events.push(...trackEvents(track, name));

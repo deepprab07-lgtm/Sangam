@@ -482,3 +482,319 @@ Audio rows start shorter than video rows at every preset.
 - `apps/desktop/test/timeline-grammar-ui.test.tsx` — 15 cases on the ops the
   panel sends, plus the heights, which assert the *absence* of an op.
 - `goldens/cases/07-track-solo.mjs` — solo in a rendered frame.
+
+---
+
+# Wave 3 — nesting: many sequences in one project
+
+Doc 01 §4.12's last item, and the last thing in the planning documents that
+needed a format change. A `.sangam` file used to hold exactly one implicit
+timeline; it now holds many, and a clip can play one of them.
+
+The actual use case for this audience is not "compound clips" — it is **a 16:9
+master and a 9:16 Short in one project**, cut from the same footage, exported
+separately. That is why sequences are peers here and why each carries its own
+`settings`.
+
+## The format (v2)
+
+```jsonc
+{
+  "version": 2,
+  "id": "proj_…",
+  "name": "Diwali vlog",
+
+  // Sequence-scoped: the four fields that used to sit at the document root,
+  // moved unchanged into a flat map keyed by id.
+  "sequences": {
+    "s_main":  { "id": "s_main",  "name": "Master",     "settings": {…}, "tracks": […], "captionTracks": [], "marks": {…} },
+    "s_9x16a": { "id": "s_9x16a", "name": "Short 9x16", "settings": {…}, "tracks": […], "captionTracks": [] }
+  },
+  "activeSequence": "s_main",
+
+  // Project-wide, unchanged: already flat, already scoped by the ids they carry.
+  "media": {…}, "clips": {…}, "effects": {…},
+  "transitions": {…}, "animations": {…}, "markers": {…}
+}
+```
+
+**What moved and what did not.** `settings`, `tracks`, `captionTracks` and
+`marks` are the four things that mean "this timeline", so they moved into
+`Sequence`, in exactly the shapes they already had. Everything else stayed a
+flat document map, because it already carried the id that scopes it: a clip
+names its track, a track lives in exactly one sequence, so **a clip's sequence
+is derived and never stored twice**. Doc 02 §4's "flat and shallow entity maps"
+is satisfied by construction — the nesting only added one level, and only for
+the thing that is genuinely per-timeline.
+
+`markers` is the one judgement call. A sequence marker gains
+`sequence: SequenceId`; a clip marker keeps `clip: ClipId`; **exactly one of
+the two is set**, validated (`marker.bad_scope`). They stayed in one flat map
+rather than moving inside `Sequence` because `set_marker` / `remove_marker`
+address markers by id, and a per-sequence map would turn each of those into a
+scan of every sequence for nothing the scope field does not already give.
+
+### Ops
+
+| Op | What it does |
+|---|---|
+| `create_sequence` | New empty timeline. Settings default to the open sequence's, so "give me a 9:16 version" is one op plus `width`/`height`. `activate` (default true) opens it. Names must be unique — a name is how an agent addresses one. |
+| `delete_sequence` | Removes the timeline and everything that belonged to it (tracks, their clips, those clips' effects/animations/markers, its caption tracks, its transitions, and the now-unreferenced nest media). Refuses the last sequence (`sequence.last`) and one that is nested elsewhere (`sequence.in_use`, naming the clips). |
+| `set_sequence_props` | Rename, resize, re-rate. |
+| `set_active_sequence` | Open a different timeline. |
+| `add_nested_clip` | Place a nest: mints (or reuses) the nest media and places a clip the length of the inner sequence. |
+
+`add_track`, `add_caption_track`, `add_marker`, `add_markers`, `set_marks` and
+`instantiate_template` gained an optional `sequence` (id **or** name, resolved
+case-insensitively, the same reference style templates use). **Every other op
+was left alone**: they address a track or a clip by a document-unique id, so
+the sequence is derived from what they already carry. That is the reason this
+change did not ripple through the whole op surface.
+
+One op did change behaviour: **`move_clip` refuses to cross sequences**
+(`move.cross_sequence`). Two reasons, both load-bearing — it is the only way a
+plain move could create a nesting cycle (drag the nest into the timeline it
+nests), and the times mean different things on the two sides (a clip at 12s in
+a 20s Short is not at 12s in the master). Premiere does not allow it either;
+copy-and-paste is what people actually want, and that is an `add_clip`.
+
+## Migration: v1 → v2, converted on load
+
+Three options were on the table and the reasoning is in
+`formats/src/migrate.ts`, in full, next to the code:
+
+1. **Additive-optional** — keep `tracks`/`settings`/… at the root, add an
+   optional `sequences` map beside them. No migration, no version bump.
+   *Rejected*: every op, both renderer entry points, the summary and the UI
+   would carry `if (doc.sequences)` forever — two code paths through the
+   most-tested part of the system, and the un-migrated one is the branch
+   nobody exercises after week two.
+2. **Support both shapes behind an accessor.** Same two shapes, hidden. The
+   branch moves into the accessor and the type stops describing the file.
+3. **Bump the version and convert at the parse boundary.** One in-memory
+   shape, one schema, one set of ops. **Chosen.**
+
+`migrateDocument(raw)` runs inside `ProjectStore.load`, before validation. It
+is pure, total, deterministic and lossless: every v1 field moves into one
+sequence with the **fixed id `s_main`** (not a random one — migrating the same
+file twice on two machines must produce byte-identical output, or snapshots,
+templates, OTIO exports and goldens stop being comparable), and v1 sequence
+markers gain `sequence: "s_main"`.
+
+**The honest cost, stated rather than hidden:** we read v1 and always *write*
+v2, so the first save of an old project makes it unreadable to a build older
+than this one. A "write v1 back while there is only one sequence" mode was
+considered and rejected — it is a second writer to keep correct, and it would
+silently change the file's version the first time somebody adds a sequence,
+which is a worse surprise than a one-time upgrade.
+
+Proof it works, not just an assertion: the real `dev-project/project.sangam`
+(a v1 file) loads and summarizes correctly, and **all seven pre-existing golden
+frames still match byte-for-byte (mean 0.00)** — the rendering path through a
+migrated document is identical to the rendering path through the v1 document it
+came from.
+
+## What a nest is
+
+`MediaKind` gained `'sequence'`, and `MediaItem.sequence` names the timeline.
+A nest is therefore **a media item, not a Clip variant** — which is how
+Premiere and Resolve both model it (a sequence shows up in the project panel
+and gets dragged in like any other source), and which means `clip.in`,
+`clip.dur`, `clip.speed`, crop, fx, blend, masks, transitions and three-point
+editing all work on a nest with no special case anywhere.
+
+`media.dur` for a nest is the nominal 24 h the other virtual kinds use, **not**
+the inner sequence's length. That is deliberate: the inner length changes every
+time somebody edits it, and storing it here would be a second copy of a fact
+that goes stale — every outer document would need re-validating (and could
+become *invalid*) whenever an inner clip was trimmed. Instead `add_nested_clip`
+sizes the CLIP to the inner length at that moment, and a nest trimmed past the
+inner end reads black and silence. Premiere behaves the same way: lengthening a
+nested sequence does not lengthen a nest already placed in the master.
+
+## Cycles and depth
+
+Both are refused **at the op**, before anything is written, with a coded error
+naming the chain — because detecting them at render time means the symptom is a
+stack overflow, or an export that runs until the disk fills, and neither tells
+anybody what they did.
+
+`assertNestPlaceable(doc, track, media)` is the single gate, called from
+`add_clip`, `add_nested_clip` and three-point editing (the only paths that can
+put a nest on a track — `move_clip` cannot, see above; `split_clip` copies
+within one track; templates carry no media by format rule):
+
+- **Cycle**: `nestingPath(doc, child, host)` — if the host sequence is
+  reachable *from* the nested one, the new edge would close a loop.
+  `sequence.cycle`, with the loop written out: `s_main → s_a → s_main`.
+- **Depth**: `nestHeightAbove(host) + nestDepthBelow(child) > MAX_NEST_DEPTH`
+  → `sequence.too_deep`. Measuring both directions matters: nesting a deep
+  subtree under a already-deep parent is illegal even though neither side
+  alone is.
+
+The document validator re-checks both, because a document can also arrive from
+a file, a snapshot or a template (`sequence.cycle`, `sequence.too_deep`). The
+graph walks are all cycle-safe — `nestingClosure` and `nestDepthBelow`
+terminate on a document that somehow contains a loop rather than recursing,
+since the validator, not the crash, is supposed to report it.
+
+### Why the bound is 4
+
+A bound without a reason is superstition, so here is the cost model
+(`formats/src/sequences.ts` carries the same text next to the constant):
+
+- **Frame server**: rendering one frame of a nest means rendering a complete
+  frame of the inner sequence first — its own filtergraph, its own ffmpeg
+  process. Depth *d* costs *d+1* sequential ffmpeg spawns per frame. Against
+  Doc 02 §9's budget (get_frame < 300 ms draft, < 1 s full) that is spent by
+  level 3.
+- **Export**: *d* levels means *d* generations of lossy re-encode, visible by
+  about the fourth.
+
+Four is where the cost is still explainable to the person paying it. **When the
+Rust compositor lands (engine-rs milestone 3) the cost model disappears** — a
+nest becomes a sub-graph rendered into an offscreen texture, no process and no
+encode — and that, not a user complaint, is the trigger to revisit the number.
+
+## What nesting costs to render
+
+Written down here rather than discovered later. The short version: **it renders
+correctly and it is slow, and the slowness is the ffmpeg CLI, not the design.**
+
+**Frame server** (`renderFrame`). A nest clip is rendered by recursing:
+`renderFrame(inner, at: sourceTimeAt(clip, t))` at the inner sequence's full
+width, written into the render's scratch directory beside the generated LUTs
+and shape rasters, then pulled into the outer graph as a still image input.
+Cost: one extra ffmpeg process per nest per frame, sequential. A still is
+exactly right even inside a transition window — the frame server composes one
+instant, and the still is the inner picture *at that instant*, whatever xfade
+does with the blend factor.
+
+**Export** (`exportSequence`). An encoder cannot be handed "another timeline",
+so every nested sequence used by the sequence being exported is exported FIRST
+to an intermediate `.mp4` in a scratch directory (CRF 14), and its media entry
+is rewritten to point at that file. From there the ordinary graph treats it as
+a video source, so transitions, crops, fx, blends, speed and the audio mix all
+work with no special case. Costs, plainly:
+
+- one extra full **encode + decode per distinct nested sequence per export**
+  (deduplicated — three clips of the same nest render it once);
+- one generation of **lossy re-encode per level of nesting** (CRF 14 keeps it
+  visually clean; it is not free);
+- warnings from the inner export are prefixed with the nest's name and
+  surfaced in the outer `ExportResult.warnings`, so a baked animation inside a
+  nest is still reported to whoever ran the export.
+
+**After the Rust compositor**: both costs go away. A nest is a sub-graph
+evaluated into an offscreen texture at the same frame time, cacheable per
+(sequence, time). No process, no intermediate file, no generation loss.
+
+The `tryRustFrame` fast path already declines any non-`video` media, so nests
+correctly fall through to ffmpeg today.
+
+## What an agent sees
+
+`summarizeTimeline` describes **exactly one sequence in full** — the open one
+unless asked otherwise — plus a **one-line index of every sequence**:
+
+```jsonc
+{
+  "sequenceId": "s_main",
+  "sequenceName": "Master",
+  "sequences": [
+    { "id": "s_main",  "name": "Master",     "width": 1920, "height": 1080, "fps": "30/1",
+      "durationSeconds": 62.4, "trackCount": 3, "clipCount": 11,
+      "active": true,  "nests": ["s_9x16a"], "nestedIn": [] },
+    { "id": "s_9x16a", "name": "Short 9x16", "width": 1080, "height": 1920, "fps": "30/1",
+      "durationSeconds": 28.0, "trackCount": 2, "clipCount": 4,
+      "active": false, "nests": [], "nestedIn": ["s_main"] }
+  ],
+  …the open sequence's tracks, captions, markers, marks and transitions, as before
+}
+```
+
+Dumping every sequence in full would multiply the one payload the entire design
+budgets for (Doc 02 §6.1). A brief is ~15 tokens, so twenty Shorts cost ~300
+tokens — against the ~1.5k a single rendered frame costs. To read another
+timeline, pass `sequence` (id or name) to `get_project_summary`, `get_timeline`,
+`get_frame`, `get_contact_sheet`, `get_scope`, `render_preview`, `start_export`
+or `export_otio`. The document-wide maps are filtered to the sequence being
+summarized, so animations, markers and transitions belonging to another
+timeline never appear in this one's summary.
+
+A clip that is a nest carries `nestOf: "s_9x16a"`, so an agent knows the
+picture there is another timeline and can ask for it **by id** instead of
+guessing from a frame.
+
+**Tool count is unchanged (39 standalone / 34 live).** Sequences are created,
+opened, nested and deleted through `apply_edits` ops, and read through the
+summary index — deliberately, because Doc 02 §6.1's degradation line is the
+constraint that matters more than the convenience of a `create_sequence` tool.
+
+## Which sequence is "active", and where that lives
+
+`doc.activeSequence`, in the **document**. The competing precedent is
+`HostSelection` (host state, argued in `apps/desktop/src/host/handlers.ts`), so
+here is why this went the other way:
+
+- **Frequency.** That argument is "clicking a clip must not dirty the file",
+  and clicking happens hundreds of times a minute. Switching sequences happens
+  a few times an hour — exactly like setting an in-mark, and `doc.marks` is
+  already in the document on precisely that reasoning.
+- **A reload must reopen the timeline you were in.** Every NLE does this.
+- **One source.** The UI, the built-in Claude panel, the live MCP proxy and the
+  standalone server all read the document already; nothing has to be kept in
+  sync, no new command exists to get out of step, and standalone mode (no UI)
+  gets a real answer instead of "nobody has reported one".
+
+The honest cost, accepted: switching sequences is a document change, so it
+marks the project dirty and lands in the undo history.
+
+There is deliberately **no "main" sequence** — no `mainSequence` field, no
+sequence that cannot be deleted except by being the last one. A project is a
+set of peers, and making one structurally special is wrong the moment somebody
+has three Shorts cut from one master.
+
+## In the panel
+
+A **sequence tab strip** above the timeline toolbar: one tab per sequence
+(`toggled` marks the open one — red stays reserved for the playhead, Doc 04),
+a `+` for a new one, and the format in each tooltip because two sequences
+existing at all is usually a format decision. Clicking a tab sends
+`set_active_sequence` through `apply_edits` like any other edit and clears the
+playhead and selection, which are positions in the timeline you are leaving.
+
+A nest chip is labelled `"<sequence name> (nest)"` rather than the virtual
+media path, and **double-clicking it opens that sequence** — Premiere's gesture
+for "let me edit inside this". `ClipChip` needed no `onDoubleClick`: a click
+event carries its own count.
+
+## Test coverage
+
+- `formats/test/sequences.test.ts` — 13 cases: the v1 migration (field-by-field,
+  marker scoping, determinism, idempotence, a minimal file with no optional
+  maps), the nesting graph (parents/children/depth/height/path), cycle
+  detection and refusal, the depth bound at and over the line, nest-media
+  integrity, a track in two sequences, reference resolution by id and name.
+- `engine/test/nesting.test.ts` — 21 cases: the five sequence ops and their
+  refusals, per-sequence duration/marks/tracks, cross-sequence move,
+  cascade delete, nest-media reuse, cycle refusal from both directions, the
+  depth bound built up level by level, auto-conform (it must NOT reshape a
+  sequence somebody chose the format for — a real bug, found by driving the
+  HTTP command API, not by a unit test), what the summary carries — and four
+  RENDER cases: the frame server composites the inner sequence, the nest reads
+  the inner timeline through its own in-point (the classic nesting bug, and
+  invisible in the document), the export intermediate produces the same
+  picture in the encoded file, and `sequence:` renders a timeline that is not
+  the open one.
+- `mcp/test/server.test.ts` — the whole surface through the real stdio server:
+  no new tools, ops by sequence NAME, the summary index, a nest placed and
+  looked at with `get_frame`, and a cycle refused with its code.
+- `apps/desktop/test/sequences-ui.test.tsx` — 7 cases on the ops the strip
+  sends and the nest chip's label and double-click.
+- `goldens/cases/08-nested-sequence.mjs` — a nest of a sequence that itself
+  contains a CUT, inset with a rounded crop, sampled either side of the inner
+  cut. Between them the two frames pin the three things nesting has to get
+  right and no structural test can see: the inner timeline is composited (not
+  just its first source decoded), outer time maps to inner time through the
+  clip, and the nest is an ordinary layer afterwards.

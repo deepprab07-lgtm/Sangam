@@ -13,6 +13,7 @@ import {
   validateTemplate,
   type SangamDocument,
   type SangamTemplate,
+  activeSequence,
 } from '@sangam/formats';
 import { applyEdits, type ApplyResult, type EditOp } from '../src/ops.js';
 import { createTemplate, TemplateError } from '../src/template.js';
@@ -229,7 +230,7 @@ describe('instantiate_template', () => {
       .sort((a, b) => a - b);
     expect(starts).toEqual([5, 5, 11]);
     // Three lanes' worth of clips, three tracks created (none existed).
-    expect(out.doc.tracks).toHaveLength(2);
+    expect(activeSequence(out.doc).tracks).toHaveLength(2);
   });
 
   it('REMAPS every id: two instantiations share nothing', () => {
@@ -364,8 +365,8 @@ describe('instantiate_template', () => {
       },
     ]);
     // Lane 1 reused the existing V1; the second lane still got a new track.
-    expect(out.doc.tracks.filter((x) => x.kind === 'video')).toHaveLength(2);
-    expect(out.doc.tracks.find((x) => x.id === video)!.clips.length).toBe(1);
+    expect(activeSequence(out.doc).tracks.filter((x) => x.kind === 'video')).toHaveLength(2);
+    expect(activeSequence(out.doc).tracks.find((x) => x.id === video)!.clips.length).toBe(1);
 
     expect(
       failCode(r.doc, [
@@ -423,8 +424,8 @@ describe('instantiate_template', () => {
   it('warns when the sequence size differs from the design (nothing is rescaled)', () => {
     const { template: t } = template();
     const doc = emptyProject();
-    doc.settings.width = 1080;
-    doc.settings.height = 1920;
+    activeSequence(doc).settings.width = 1080;
+    activeSequence(doc).settings.height = 1920;
     const out = mustApply(doc, [
       { op: 'instantiate_template', template: t, at: rt(0, 1), values: slotValues(t, 'm_theirs') },
     ]);

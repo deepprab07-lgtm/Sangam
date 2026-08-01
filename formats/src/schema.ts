@@ -1,8 +1,11 @@
 /**
- * JSON Schema (draft 2020-12) for the .sangam document, format version 1.
+ * JSON Schema (draft 2020-12) for the .sangam document, format version 2.
  * The schema is the wire contract: the engine refuses to load or persist any
  * document that does not validate, and returns machine-readable errors an
  * agent can act on.
+ *
+ * v1 documents are converted by migrateDocument() BEFORE they reach this
+ * schema, so there is exactly one shape to validate and one shape in memory.
  */
 
 const rationalTime = {
@@ -35,26 +38,104 @@ const positiveRationalTime = {
   additionalProperties: false,
 } as const;
 
-export const SANGAM_SCHEMA_V1 = {
-  $schema: 'https://json-schema.org/draft/2020-12/schema',
-  $id: 'https://sangam.video/schemas/sangam-v1.json',
-  title: 'Sangam project document v1',
+const projectSettings = {
   type: 'object',
   properties: {
-    version: { const: 1 },
+    width: { type: 'integer', minimum: 16, maximum: 16384 },
+    height: { type: 'integer', minimum: 16, maximum: 16384 },
+    fps: positiveRationalTime,
+    sampleRate: { type: 'integer', enum: [44100, 48000, 96000] },
+  },
+  required: ['width', 'height', 'fps', 'sampleRate'],
+  additionalProperties: false,
+} as const;
+
+const trackSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', pattern: '^t_[A-Za-z0-9]+$' },
+    kind: { enum: ['video', 'audio'] },
+    name: { type: 'string' },
+    clips: {
+      type: 'array',
+      items: { type: 'string', pattern: '^c_[A-Za-z0-9]+$' },
+    },
+    muted: { type: 'boolean' },
+    locked: { type: 'boolean' },
+    // Additive: absent means false everywhere.
+    solo: { type: 'boolean' },
+    targeted: { type: 'boolean' },
+  },
+  required: ['id', 'kind', 'name', 'clips', 'muted', 'locked'],
+  additionalProperties: false,
+} as const;
+
+const captionTrackSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', pattern: '^cap_[A-Za-z0-9]+$' },
+    style: {
+      enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric'],
+    },
+    lang: { type: 'string', minLength: 2 },
+    verticalPosition: { type: 'number', minimum: 0, maximum: 1 },
+    items: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^w_[A-Za-z0-9]+$' },
+          text: { type: 'string' },
+          start: nonNegativeRationalTime,
+          dur: nonNegativeRationalTime,
+          line: { type: 'integer', minimum: 0 },
+        },
+        required: ['id', 'text', 'start', 'dur', 'line'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['id', 'style', 'lang', 'items', 'verticalPosition'],
+  additionalProperties: false,
+} as const;
+
+const marksSchema = {
+  type: 'object',
+  properties: {
+    in: nonNegativeRationalTime,
+    out: nonNegativeRationalTime,
+  },
+  additionalProperties: false,
+} as const;
+
+export const SANGAM_SCHEMA_V2 = {
+  $schema: 'https://json-schema.org/draft/2020-12/schema',
+  $id: 'https://sangam.video/schemas/sangam-v2.json',
+  title: 'Sangam project document v2',
+  type: 'object',
+  properties: {
+    version: { const: 2 },
     id: { type: 'string', minLength: 1 },
     name: { type: 'string' },
-    settings: {
+    sequences: {
       type: 'object',
-      properties: {
-        width: { type: 'integer', minimum: 16, maximum: 16384 },
-        height: { type: 'integer', minimum: 16, maximum: 16384 },
-        fps: positiveRationalTime,
-        sampleRate: { type: 'integer', enum: [44100, 48000, 96000] },
+      minProperties: 1,
+      propertyNames: { pattern: '^s_[A-Za-z0-9]+$' },
+      additionalProperties: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', pattern: '^s_[A-Za-z0-9]+$' },
+          name: { type: 'string' },
+          settings: projectSettings,
+          tracks: { type: 'array', items: trackSchema },
+          captionTracks: { type: 'array', items: captionTrackSchema },
+          marks: marksSchema,
+        },
+        required: ['id', 'name', 'settings', 'tracks', 'captionTracks'],
+        additionalProperties: false,
       },
-      required: ['width', 'height', 'fps', 'sampleRate'],
-      additionalProperties: false,
     },
+    activeSequence: { type: 'string', pattern: '^s_[A-Za-z0-9]+$' },
     media: {
       type: 'object',
       propertyNames: { pattern: '^m_[A-Za-z0-9]+$' },
@@ -63,37 +144,17 @@ export const SANGAM_SCHEMA_V1 = {
         properties: {
           id: { type: 'string', pattern: '^m_[A-Za-z0-9]+$' },
           path: { type: 'string', minLength: 1 },
-          kind: { enum: ['video', 'audio', 'image', 'adjustment', 'text', 'shape'] },
+          kind: { enum: ['video', 'audio', 'image', 'adjustment', 'text', 'shape', 'sequence'] },
           dur: nonNegativeRationalTime,
           width: { type: 'integer', minimum: 1 },
           height: { type: 'integer', minimum: 1 },
           fps: positiveRationalTime,
           hasAudio: { type: 'boolean' },
           proxy: { type: 'string' },
+          /** Set exactly when kind === 'sequence': the nested timeline. */
+          sequence: { type: 'string', pattern: '^s_[A-Za-z0-9]+$' },
         },
         required: ['id', 'path', 'kind', 'dur', 'hasAudio'],
-        additionalProperties: false,
-      },
-    },
-    tracks: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', pattern: '^t_[A-Za-z0-9]+$' },
-          kind: { enum: ['video', 'audio'] },
-          name: { type: 'string' },
-          clips: {
-            type: 'array',
-            items: { type: 'string', pattern: '^c_[A-Za-z0-9]+$' },
-          },
-          muted: { type: 'boolean' },
-          locked: { type: 'boolean' },
-          // Additive in v1: absent means false everywhere.
-          solo: { type: 'boolean' },
-          targeted: { type: 'boolean' },
-        },
-        required: ['id', 'kind', 'name', 'clips', 'muted', 'locked'],
         additionalProperties: false,
       },
     },
@@ -173,37 +234,6 @@ export const SANGAM_SCHEMA_V1 = {
           },
         },
         required: ['id', 'type', 'params'],
-        additionalProperties: false,
-      },
-    },
-    captionTracks: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', pattern: '^cap_[A-Za-z0-9]+$' },
-          style: {
-            enum: ['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric'],
-          },
-          lang: { type: 'string', minLength: 2 },
-          verticalPosition: { type: 'number', minimum: 0, maximum: 1 },
-          items: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'string', pattern: '^w_[A-Za-z0-9]+$' },
-                text: { type: 'string' },
-                start: nonNegativeRationalTime,
-                dur: nonNegativeRationalTime,
-                line: { type: 'integer', minimum: 0 },
-              },
-              required: ['id', 'text', 'start', 'dur', 'line'],
-              additionalProperties: false,
-            },
-          },
-        },
-        required: ['id', 'style', 'lang', 'items', 'verticalPosition'],
         additionalProperties: false,
       },
     },
@@ -290,6 +320,8 @@ export const SANGAM_SCHEMA_V1 = {
           /** Sequence time, or CLIP-RELATIVE time when `clip` is present. */
           time: nonNegativeRationalTime,
           clip: { type: 'string', pattern: '^c_[A-Za-z0-9]+$' },
+          /** Set exactly when `clip` is absent — the sequence this sits on. */
+          sequence: { type: 'string', pattern: '^s_[A-Za-z0-9]+$' },
           name: { type: 'string' },
           color: { enum: ['white', 'cyan', 'green', 'yellow', 'orange', 'purple', 'blue'] },
           dur: positiveRationalTime,
@@ -299,15 +331,7 @@ export const SANGAM_SCHEMA_V1 = {
         additionalProperties: false,
       },
     },
-    marks: {
-      type: 'object',
-      properties: {
-        in: nonNegativeRationalTime,
-        out: nonNegativeRationalTime,
-      },
-      additionalProperties: false,
-    },
   },
-  required: ['version', 'id', 'name', 'settings', 'media', 'tracks', 'clips', 'effects', 'captionTracks'],
+  required: ['version', 'id', 'name', 'sequences', 'activeSequence', 'media', 'clips', 'effects'],
   additionalProperties: false,
 } as const;

@@ -45,6 +45,7 @@ import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
 import {
   cmp,
+  sequenceOrActive,
   toSeconds,
   type Clip,
   type MarkerColor,
@@ -178,6 +179,8 @@ export interface OtioExportOptions {
   name?: string;
   /** Directory relative media paths resolve against, for `file://` URLs. */
   baseDir?: string;
+  /** Which timeline to export (id or name); default: the active one. */
+  sequence?: string;
 }
 
 /** One class of thing that did not survive the conversion. */
@@ -267,7 +270,10 @@ function clipsByStart(doc: SangamDocument, track: Track): Clip[] {
  * | text / shape / adjustment layer | `Clip.2` over a `MissingReference.1`, named, so the timing survives even though the content cannot |
  */
 export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): OtioExportResult {
-  const rate = options.rate ?? doc.settings.fps.num / doc.settings.fps.den;
+  // One sequence per .otio file: OTIO's Timeline IS one timeline, and an
+  // editor importing "the project" expects the one you were looking at.
+  const seq = sequenceOrActive(doc, options.sequence);
+  const rate = options.rate ?? seq.settings.fps.num / seq.settings.fps.den;
   if (!Number.isFinite(rate) || rate <= 0) {
     throw new Error(`otio: rate must be a positive number, got ${String(rate)}`);
   }
@@ -298,7 +304,7 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
   let customTransitions = 0;
 
   const tracks: OtioTrack[] = [];
-  for (const track of doc.tracks) {
+  for (const track of seq.tracks) {
     const children: OtioChild[] = [];
     let cursor = 0;
     const ordered = clipsByStart(doc, track);
@@ -462,23 +468,24 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
         // Stated in the file itself, not only in the docs: nobody should read
         // this back expecting their grade to be in it.
         roundTrip: false,
+        sequence: { id: seq.id, name: seq.name },
         settings: {
-          width: doc.settings.width,
-          height: doc.settings.height,
-          fps: `${doc.settings.fps.num}/${doc.settings.fps.den}`,
-          sampleRate: doc.settings.sampleRate,
+          width: seq.settings.width,
+          height: seq.settings.height,
+          fps: `${seq.settings.fps.num}/${seq.settings.fps.den}`,
+          sampleRate: seq.settings.sampleRate,
         },
-        ...(doc.marks !== undefined
+        ...(seq.marks !== undefined
           ? {
               marks: {
-                in: doc.marks.in !== undefined ? toSeconds(doc.marks.in) : null,
-                out: doc.marks.out !== undefined ? toSeconds(doc.marks.out) : null,
+                in: seq.marks.in !== undefined ? toSeconds(seq.marks.in) : null,
+                out: seq.marks.out !== undefined ? toSeconds(seq.marks.out) : null,
               },
             }
           : {}),
       },
     },
-    name: options.name ?? doc.name,
+    name: options.name ?? (seq.id === doc.activeSequence ? doc.name : `${doc.name} — ${seq.name}`),
     global_start_time: rtime(0, rate),
     tracks: {
       OTIO_SCHEMA: 'Stack.1',
@@ -508,11 +515,11 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
     `${Object.keys(doc.animations ?? {}).length} keyframe animation(s) dropped: they drive effect ` +
       `parameters, and the effects themselves do not travel.`,
   );
-  const captionWords = doc.captionTracks.reduce((n, c) => n + c.items.length, 0);
+  const captionWords = seq.captionTracks.reduce((n, c) => n + c.items.length, 0);
   drop(
     'captions',
-    doc.captionTracks.length,
-    `${doc.captionTracks.length} caption track(s) (${captionWords} words) dropped: OTIO has no caption ` +
+    seq.captionTracks.length,
+    `${seq.captionTracks.length} caption track(s) (${captionWords} words) dropped: OTIO has no caption ` +
       `model. Export them as SRT alongside (start_export writeSrt) — every NLE imports that.`,
   );
   drop(
@@ -554,7 +561,7 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
         `fractional frames and the importing application will snap them.`,
     );
   }
-  if (doc.marks !== undefined) {
+  if (seq.marks !== undefined) {
     warnings.push('sequence in/out marks are kept in metadata only: OTIO has no marks on a timeline.');
   }
 
@@ -594,6 +601,6 @@ export async function writeOtio(
 }
 
 /** Sequence length, for callers that want to report it next to the export. */
-export function otioDurationSeconds(doc: SangamDocument): number {
-  return toSeconds(sequenceDuration(doc));
+export function otioDurationSeconds(doc: SangamDocument, sequence?: string): number {
+  return toSeconds(sequenceDuration(doc, sequenceOrActive(doc, sequence)));
 }

@@ -91,7 +91,6 @@ correct, just slow.
 
 ## Known-wrong things, filed rather than hidden
 
-- Nesting (multiple sequences) needs a format v2 and is not started.
 - Blending happens in YUV, not RGB. The operand order is now right, but the
   colour space still differs from `engine-rs/src/compose.rs`, which blends
   straight RGBA — the parity gate is a mean-error tolerance for that reason.
@@ -130,9 +129,28 @@ link-group id on the clip, propagating through move/trim/split/delete with an
 `unlinked` per-gesture override (Alt-drag). Track heights are view state in
 localStorage, argued explicitly against the marks/targeting test.
 
+Also on 1 August 2026 (same file, wave 3): **nesting — the last item in the
+planning documents that needed a format change**. `.sangam` is now **v2**: a
+document holds a flat `sequences` map (each with its own settings, tracks,
+captions and marks) plus `activeSequence`, while `media`/`clips`/`effects`/
+`transitions`/`animations`/`markers` stay project-wide flat maps scoped by the
+ids they already carry. **v1 files are converted on load** by a pure,
+deterministic, lossless migration — the real `dev-project` opens, and all seven
+pre-existing golden frames still match byte-for-byte. A clip can nest another
+sequence (`MediaKind 'sequence'`), which renders as that timeline composited
+down. **Cycles and depth (max 4) are refused at the op**, with the loop written
+out, not discovered as a stack overflow at render time. Sequences cost **no new
+MCP tools**: they are created and opened through `apply_edits`, and read from a
+one-line-per-sequence index in the summary.
+
+The honest render cost, stated up front: on the ffmpeg path a nest is one extra
+render per level per frame in the frame server, and one extra full encode per
+distinct nested sequence (plus a generation of re-encode per level) on export.
+It is correct and it is slow; the Rust compositor turns a nest into an
+offscreen sub-graph and both costs disappear.
+
 Still open in §4.12: **marquee selection** (the one multi-select gesture that
 needs its own pointer surface over the lanes), **multi-clip trimming** (the
 set moves and deletes together, but a trim still applies to the edge you
-grabbed), **automatic A/V linking at import** (a file with both streams still
-arrives as one clip — the link ops exist, nothing calls them for you), and
-**nesting** (multiple sequences, which needs a format v2).
+grabbed), and **automatic A/V linking at import** (a file with both streams
+still arrives as one clip — the link ops exist, nothing calls them for you).

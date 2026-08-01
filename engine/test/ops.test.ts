@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyDocument, rt, toSeconds, type SangamDocument } from '@sangam/formats';
+import { activeSequence, emptyDocument, rt, toSeconds, type SangamDocument } from '@sangam/formats';
 import { applyEdits, type ApplyResult } from '../src/ops.js';
 import { ProjectStore } from '../src/store.js';
 import { sequenceDuration, summarizeTimeline } from '../src/timeline.js';
@@ -46,10 +46,10 @@ describe('applyEdits', () => {
       { op: 'add_track', kind: 'audio' },
       { op: 'add_track', kind: 'video' },
     ]);
-    expect(out.doc.tracks.map((t) => t.kind)).toEqual(['video', 'video', 'audio']);
-    expect(out.doc.tracks.map((t) => t.name)).toEqual(['V1', 'V2', 'A1']);
+    expect(activeSequence(out.doc).tracks.map((t) => t.kind)).toEqual(['video', 'video', 'audio']);
+    expect(activeSequence(out.doc).tracks.map((t) => t.name)).toEqual(['V1', 'V2', 'A1']);
     // Input untouched (transactional copy).
-    expect(base.tracks).toHaveLength(0);
+    expect(activeSequence(base).tracks).toHaveLength(0);
   });
 
   it('rejects overlapping placement with a machine-readable issue', () => {
@@ -163,7 +163,7 @@ describe('applyEdits', () => {
         ],
       },
     ]);
-    const cap = out.doc.captionTracks[0]!;
+    const cap = activeSequence(out.doc).captionTracks[0]!;
     expect(cap.items).toHaveLength(3);
     expect(cap.items.every((w) => w.id.startsWith('w_'))).toBe(true);
     expect(summarizeTimeline(out.doc).captionTracks[0]?.firstWords).toBe('kya haal hai');
@@ -209,15 +209,15 @@ describe('auto-conform', () => {
     const r2 = mustApply(r1.doc, [
       { op: 'add_clip', track, media: 'm_wide', start: rt(0, 1), dur: rt(10, 1) },
     ]);
-    expect(r2.doc.settings.width).toBe(1920);
-    expect(r2.doc.settings.height).toBe(1080);
-    expect(r2.doc.settings.fps).toEqual({ num: 25, den: 1 });
+    expect(activeSequence(r2.doc).settings.width).toBe(1920);
+    expect(activeSequence(r2.doc).settings.height).toBe(1080);
+    expect(activeSequence(r2.doc).settings.fps).toEqual({ num: 25, den: 1 });
     expect(r2.results[0]!.warnings.some((w) => w.includes('conformed'))).toBe(true);
     // Second clip does NOT re-conform.
     const r3 = mustApply(r2.doc, [
       { op: 'add_clip', track, media: 'm_a', start: rt(10, 1), dur: rt(10, 1) },
     ]);
-    expect(r3.doc.settings.width).toBe(1920);
+    expect(activeSequence(r3.doc).settings.width).toBe(1920);
   });
 });
 
@@ -266,7 +266,7 @@ describe('slide_clip', () => {
 
   it('moves the clip while both touching neighbors\' edges follow (duration unchanged)', () => {
     const { doc, a, b, c } = threeClips();
-    const before = toSeconds(sequenceDuration(doc));
+    const before = toSeconds(sequenceDuration(doc, activeSequence(doc)));
     const out = mustApply(doc, [{ op: 'slide_clip', clip: b, delta: rt(5, 1) }]);
     expect(toSeconds(out.doc.clips[b]!.start)).toBe(15);
     expect(toSeconds(out.doc.clips[b]!.in)).toBe(0); // slid clip's source window untouched
@@ -274,7 +274,7 @@ describe('slide_clip', () => {
     expect(toSeconds(out.doc.clips[c]!.start)).toBe(25); // next in edge follows...
     expect(toSeconds(out.doc.clips[c]!.dur)).toBe(5);
     expect(toSeconds(out.doc.clips[c]!.in)).toBe(25); // ...reading later source
-    expect(toSeconds(sequenceDuration(out.doc))).toBe(before);
+    expect(toSeconds(sequenceDuration(out.doc, activeSequence(out.doc)))).toBe(before);
 
     const back = mustApply(doc, [{ op: 'slide_clip', clip: b, delta: rt(-5, 1) }]);
     expect(toSeconds(back.doc.clips[a]!.dur)).toBe(5);
@@ -572,11 +572,11 @@ describe('ProjectStore', () => {
     const store = new ProjectStore(docWithMedia());
     const r1 = store.applyEdits([{ op: 'add_track', kind: 'video' }]);
     expect(r1.ok).toBe(true);
-    expect(store.doc.tracks).toHaveLength(1);
+    expect(activeSequence(store.doc).tracks).toHaveLength(1);
     expect(store.undo()).toBe(true);
-    expect(store.doc.tracks).toHaveLength(0);
+    expect(activeSequence(store.doc).tracks).toHaveLength(0);
     expect(store.redo()).toBe(true);
-    expect(store.doc.tracks).toHaveLength(1);
+    expect(activeSequence(store.doc).tracks).toHaveLength(1);
   });
 
   it('is idempotent per batchId', () => {
@@ -584,7 +584,7 @@ describe('ProjectStore', () => {
     const batch = [{ op: 'add_track', kind: 'video' } as const];
     const first = store.applyEdits(batch, { batchId: 'b1' });
     const second = store.applyEdits(batch, { batchId: 'b1' });
-    expect(store.doc.tracks).toHaveLength(1);
+    expect(activeSequence(store.doc).tracks).toHaveLength(1);
     expect(first).toBe(second);
   });
 
@@ -593,12 +593,12 @@ describe('ProjectStore', () => {
     store.applyEdits([{ op: 'add_track', kind: 'video' }]);
     const snap = store.snapshot('before Claude batch');
     store.applyEdits([{ op: 'add_track', kind: 'video' }]);
-    expect(store.doc.tracks).toHaveLength(2);
+    expect(activeSequence(store.doc).tracks).toHaveLength(2);
     expect(store.restoreSnapshot(snap)).toBe(true);
-    expect(store.doc.tracks).toHaveLength(1);
+    expect(activeSequence(store.doc).tracks).toHaveLength(1);
     // Restore itself is undoable.
     expect(store.undo()).toBe(true);
-    expect(store.doc.tracks).toHaveLength(2);
+    expect(activeSequence(store.doc).tracks).toHaveLength(2);
   });
 
   it('computes sequence duration', () => {
@@ -613,7 +613,7 @@ describe('ProjectStore', () => {
       if (!r2.ok) throw new Error('setup');
       return { doc: r2.doc };
     })();
-    expect(toSeconds(sequenceDuration(doc))).toBe(25);
+    expect(toSeconds(sequenceDuration(doc, activeSequence(doc)))).toBe(25);
   });
 });
 
@@ -981,8 +981,8 @@ describe('add_kinetic_captions', () => {
       { op: 'add_kinetic_captions', track, style: 'kinetic_word_pop', words },
       { op: 'add_caption_track', style: 'karaoke_fill', lang: 'hi-Latn', items: words.map((w) => ({ ...w, line: 0 })) },
     ]);
-    expect(out.doc.captionTracks).toHaveLength(1);
-    expect(out.doc.captionTracks[0]!.style).toBe('karaoke_fill');
-    expect(out.doc.captionTracks[0]!.items).toHaveLength(3);
+    expect(activeSequence(out.doc).captionTracks).toHaveLength(1);
+    expect(activeSequence(out.doc).captionTracks[0]!.style).toBe('karaoke_fill');
+    expect(activeSequence(out.doc).captionTracks[0]!.items).toHaveLength(3);
   });
 });

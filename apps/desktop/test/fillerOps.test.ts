@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { applyEdits, type EditOp } from '@sangam/engine';
-import { emptyDocument, fromSeconds, toSeconds, type SangamDocument } from '@sangam/formats';
+import { activeSequence, emptyDocument, fromSeconds, toSeconds, type SangamDocument } from '@sangam/formats';
 import { editOpInput, toEditOp } from '@sangam/mcp/ops-schema';
 import { planCutRemoval, type TimelineClipForCuts } from '../src/ui/hooks/fillerOps.ts';
 
@@ -65,8 +65,8 @@ function docFrom(clips: readonly TimelineClipForCuts[], mediaDur = 60): SangamDo
   doc.media[M2] = mediaItem(M2, mediaDur);
 
   for (const c of clips) {
-    if (!doc.tracks.some((t) => t.id === c.track)) {
-      doc.tracks.push({
+    if (!activeSequence(doc).tracks.some((t) => t.id === c.track)) {
+      activeSequence(doc).tracks.push({
         id: c.track as `t_${string}`,
         kind: 'video',
         name: c.track,
@@ -75,7 +75,7 @@ function docFrom(clips: readonly TimelineClipForCuts[], mediaDur = 60): SangamDo
         locked: false,
       });
     }
-    doc.tracks.find((t) => t.id === c.track)!.clips.push(c.id as `c_${string}`);
+    activeSequence(doc).tracks.find((t) => t.id === c.track)!.clips.push(c.id as `c_${string}`);
     doc.clips[c.id] = {
       id: c.id as `c_${string}`,
       track: c.track as `t_${string}`,
@@ -185,7 +185,7 @@ describe('planCutRemoval', () => {
       speed: fromSeconds(1),
       volume: 1,
     };
-    doc.tracks[0]!.clips.push('c_bbbb2222');
+    activeSequence(doc).tracks[0]!.clips.push('c_bbbb2222');
     const outcome = applyEdits(doc, toEngineOps(plan.ops));
     if (!outcome.ok) throw new Error(`batch rejected: ${JSON.stringify(outcome.issues)}`);
     expect(toSeconds(outcome.doc.clips['c_bbbb2222']!.start)).toBeCloseTo(9, 6);

@@ -32,11 +32,13 @@ import {
   type OtioDrop,
 } from '@sangam/engine';
 import {
+  activeSequence,
   add,
   lt,
   lte,
   mul,
   rt,
+  sequenceOrActive,
   sub,
   toSeconds,
   type Clip,
@@ -606,11 +608,17 @@ export class ProjectSession {
    * file, then trim with -ss/-t re-encoding for frame accuracy. Correctness
    * over cleverness — the scratch export renders the whole sequence.
    */
-  async renderPreview(start: RationalTime, end: RationalTime, width?: number): Promise<PreviewResult> {
+  async renderPreview(
+    start: RationalTime,
+    end: RationalTime,
+    width?: number,
+    sequence?: string,
+  ): Promise<PreviewResult> {
     if (start.num < 0) throw new Error('preview start must be >= 0');
     if (!lt(start, end)) throw new Error('preview end must be after start');
     const doc = structuredClone(this.store.doc);
-    const seqDur = sequenceDuration(doc);
+    const seq = sequenceOrActive(doc, sequence);
+    const seqDur = sequenceDuration(doc, seq);
     if (seqDur.num <= 0) throw new Error('sequence is empty — nothing to preview');
     if (lte(seqDur, start)) {
       throw new Error(
@@ -621,9 +629,9 @@ export class ProjectSession {
 
     // Downscale by shrinking the sequence frame; composition is proportional.
     const even = (n: number): number => Math.max(2, 2 * Math.round(n / 2));
-    const targetW = even(Math.min(width ?? 480, doc.settings.width));
-    const targetH = even((targetW * doc.settings.height) / doc.settings.width);
-    doc.settings = { ...doc.settings, width: targetW, height: targetH };
+    const targetW = even(Math.min(width ?? 480, seq.settings.width));
+    const targetH = even((targetW * seq.settings.height) / seq.settings.width);
+    seq.settings = { ...seq.settings, width: targetW, height: targetH };
 
     const clampedEnd = lte(seqDur, end) ? seqDur : end;
     const dur = sub(clampedEnd, start);
@@ -632,7 +640,7 @@ export class ProjectSession {
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-preview-'));
     try {
       const fullPath = join(tmp, 'full.mp4');
-      await this.renderer.exportSequence(doc, { outputPath: fullPath, crf: 23 });
+      await this.renderer.exportSequence(doc, { outputPath: fullPath, crf: 23, sequence: seq.id });
       await runFfmpeg([
         '-ss',
         sec(start),
@@ -724,7 +732,11 @@ export class ProjectSession {
    * could not carry.
    */
   async exportOtio(
-    options: { fileName?: string | undefined; rate?: number | undefined } = {},
+    options: {
+      fileName?: string | undefined;
+      rate?: number | undefined;
+      sequence?: string | undefined;
+    } = {},
   ): Promise<{
     path: string;
     fileName: string;
@@ -733,7 +745,7 @@ export class ProjectSession {
     dropped: OtioDrop[];
     roundTrip: false;
   }> {
-    const { fileName, rate } = options;
+    const { fileName, rate, sequence } = options;
     if (rate !== undefined && (!Number.isFinite(rate) || rate <= 0)) {
       throw new Error(`rate must be a positive number (the timebase, e.g. 30 or 1000), got ${String(rate)}`);
     }
@@ -749,6 +761,7 @@ export class ProjectSession {
     }
     const result = await writeOtio(this.store.doc, target, {
       baseDir: this.directory,
+      ...(sequence !== undefined ? { sequence } : {}),
       ...(rate !== undefined ? { rate } : {}),
     });
     return {

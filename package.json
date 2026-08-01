@@ -12,7 +12,10 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "goldens": "node goldens/run.mjs"
+    "goldens": "node goldens/run.mjs",
+    "smoke:host": "node apps/desktop/scripts/smoke-built-host.mjs",
+    "check:ffmpeg": "node apps/desktop/scripts/check-ffmpeg-bundle.mjs",
+    "models": "node apps/desktop/scripts/models-cli.mjs"
   },
   "devDependencies": {
     "typescript": "^5.6.0",

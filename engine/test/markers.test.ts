@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { emptyDocument, rt, toSeconds, validateDocument, type SangamDocument } from '@sangam/formats';
+import { activeSequence, emptyDocument, rt, toSeconds, validateDocument, type SangamDocument } from '@sangam/formats';
 import { applyEdits, type ApplyResult, type EditOp } from '../src/ops.js';
 import { planBeatMarkers } from '../src/markers.js';
 import { summarizeTimeline } from '../src/timeline.js';
@@ -180,9 +180,9 @@ describe('beat markers', () => {
 describe('sequence marks', () => {
   it('set_marks stores marks in the document and clears them with null', () => {
     const set = mustApply(docWithMedia(), [{ op: 'set_marks', in: rt(2, 1), out: rt(5, 1) }]);
-    expect(set.doc.marks).toEqual({ in: { num: 2, den: 1 }, out: { num: 5, den: 1 } });
+    expect(activeSequence(set.doc).marks).toEqual({ in: { num: 2, den: 1 }, out: { num: 5, den: 1 } });
     const cleared = mustApply(set.doc, [{ op: 'set_marks', in: null, out: null }]);
-    expect(cleared.doc.marks).toBeUndefined();
+    expect(activeSequence(cleared.doc).marks).toBeUndefined();
   });
 
   it('rejects an out mark that is not after the in mark', () => {
@@ -197,7 +197,7 @@ describe('three-point editing', () => {
     const marked = mustApply(doc, [{ op: 'set_marks', in: rt(10, 1), out: rt(14, 1) }]);
     const out = mustApply(marked.doc, [{ op: 'insert_edit', track, media: 'm_b', in: rt(5, 1) }]);
 
-    const clips = out.doc.tracks
+    const clips = activeSequence(out.doc).tracks
       .find((t) => t.id === track)!
       .clips.map((id) => out.doc.clips[id]!)
       .sort((a, b) => toSeconds(a.start) - toSeconds(b.start))
@@ -226,7 +226,7 @@ describe('three-point editing', () => {
     const marked = mustApply(doc, [{ op: 'set_marks', in: rt(15, 1), out: rt(25, 1) }]);
     const out = mustApply(marked.doc, [{ op: 'overwrite_edit', track, media: 'm_b' }]);
 
-    const clips = out.doc.tracks
+    const clips = activeSequence(out.doc).tracks
       .find((t) => t.id === track)!
       .clips.map((id) => out.doc.clips[id]!)
       .sort((a, b) => toSeconds(a.start) - toSeconds(b.start));
@@ -249,7 +249,7 @@ describe('three-point editing', () => {
       { op: 'set_marks', in: rt(10, 1), out: rt(12, 1) },
     ]);
     const out = mustApply(r2.doc, [{ op: 'overwrite_edit', track, media: 'm_b' }]);
-    const clips = out.doc.tracks
+    const clips = activeSequence(out.doc).tracks
       .find((t) => t.id === track)!
       .clips.map((id) => out.doc.clips[id]!)
       .sort((a, b) => toSeconds(a.start) - toSeconds(b.start));
@@ -280,7 +280,7 @@ describe('track lock and mute', () => {
   it('set_track_props writes real document state', () => {
     const { doc, track } = setupTimeline();
     const out = mustApply(doc, [{ op: 'set_track_props', track, muted: true, locked: true }]);
-    const t = out.doc.tracks.find((x) => x.id === track)!;
+    const t = activeSequence(out.doc).tracks.find((x) => x.id === track)!;
     expect(t.muted).toBe(true);
     expect(t.locked).toBe(true);
     expect(summarizeTimeline(out.doc).tracks[0]).toMatchObject({ muted: true, locked: true });
@@ -290,7 +290,7 @@ describe('track lock and mute', () => {
     const { doc, track } = setupTimeline();
     const locked = mustApply(doc, [{ op: 'set_track_props', track, locked: true }]).doc;
     const out = mustApply(locked, [{ op: 'set_track_props', track, locked: false }]);
-    expect(out.doc.tracks.find((x) => x.id === track)!.locked).toBe(false);
+    expect(activeSequence(out.doc).tracks.find((x) => x.id === track)!.locked).toBe(false);
   });
 
   it('a locked track rejects every op that would change its clips', () => {

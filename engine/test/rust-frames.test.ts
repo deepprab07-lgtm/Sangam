@@ -12,7 +12,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { emptyDocument, rt, type SangamDocument } from '@sangam/formats';
+import { activeSequence, emptyDocument, rt, type SangamDocument } from '@sangam/formats';
 import { FfmpegRenderer } from '../src/render/ffmpeg.js';
 import { encodePngRgb24 } from '../src/render/png.js';
 import { RustFrameService } from '../src/render/rust-frames.js';
@@ -78,7 +78,7 @@ function makeDoc(): SangamDocument {
     id: 'm_pat', path: patternMp4, kind: 'video', dur: rt(4, 1),
     width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
   };
-  doc.tracks.push(
+  activeSequence(doc).tracks.push(
     { id: 't_v1', kind: 'video', name: 'V1', clips: ['c_bg'], muted: false, locked: false },
     { id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false },
   );

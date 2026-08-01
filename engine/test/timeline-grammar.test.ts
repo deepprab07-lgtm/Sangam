@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { emptyDocument, rt, toSeconds, validateDocument, type SangamDocument } from '@sangam/formats';
+import { activeSequence, emptyDocument, rt, toSeconds, validateDocument, type SangamDocument } from '@sangam/formats';
 import { applyEdits, type ApplyResult, type EditOp } from '../src/ops.js';
 import { summarizeTimeline, trackAudible, trackVisible } from '../src/timeline.js';
 
@@ -75,10 +75,10 @@ describe('track targeting', () => {
       { op: 'set_marks', in: rt(5, 1) },
       { op: 'insert_edit', track: v1, media: 'm_b', dur: rt(4, 1) },
     ]);
-    expect(out.doc.tracks.find((t) => t.id === v1)!.clips.length).toBe(4); // 2 + split tail + insert
+    expect(activeSequence(out.doc).tracks.find((t) => t.id === v1)!.clips.length).toBe(4); // 2 + split tail + insert
     expect(startOf(out.doc, music)).toBe(0);
     expect(durOf(out.doc, music)).toBe(20);
-    expect(out.doc.tracks.find((t) => t.id === a1)!.clips.length).toBe(1);
+    expect(activeSequence(out.doc).tracks.find((t) => t.id === a1)!.clips.length).toBe(1);
   });
 
   it('an insert ripples every TARGETED track, splitting what straddles the point', () => {
@@ -90,7 +90,7 @@ describe('track targeting', () => {
     ]);
     // The music was cut at 5s and its tail pushed to 9s: sound still lines up
     // with the picture it was cut against.
-    const audio = out.doc.tracks.find((t) => t.id === a1)!;
+    const audio = activeSequence(out.doc).tracks.find((t) => t.id === a1)!;
     expect(audio.clips.length).toBe(2);
     const [head, tail] = audio.clips.map((cid) => out.doc.clips[cid]!);
     expect(toSeconds(head!.start)).toBe(0);
@@ -110,14 +110,14 @@ describe('track targeting', () => {
     ]);
     // V1 lost its first shot; A1 lost the same ten seconds of music and the
     // rest slid back to zero, so bar 11 of the song still lands on shot 2.
-    const audio = out.doc.tracks.find((t) => t.id === a1)!;
+    const audio = activeSequence(out.doc).tracks.find((t) => t.id === a1)!;
     expect(audio.clips.length).toBe(1);
     const remaining = out.doc.clips[audio.clips[0]!]!;
     expect(toSeconds(remaining.start)).toBe(0);
     expect(toSeconds(remaining.dur)).toBe(10);
     // Source sync kept: it plays the music from 10s in.
     expect(toSeconds(remaining.in)).toBe(10);
-    expect(out.doc.tracks.find((t) => t.id === v1)!.clips.length).toBe(1);
+    expect(activeSequence(out.doc).tracks.find((t) => t.id === v1)!.clips.length).toBe(1);
     expect(validateDocument(out.doc).ok).toBe(true);
   });
 
@@ -130,7 +130,7 @@ describe('track targeting', () => {
     ]);
     // The music head sat exactly under the deleted shot: it goes with it.
     expect(out.doc.clips[music]).toBeUndefined();
-    const audio = out.doc.tracks.find((t) => t.id === a1)!;
+    const audio = activeSequence(out.doc).tracks.find((t) => t.id === a1)!;
     expect(audio.clips.length).toBe(1);
     expect(toSeconds(out.doc.clips[audio.clips[0]!]!.start)).toBe(0);
     expect(validateDocument(out.doc).ok).toBe(true);
@@ -147,7 +147,7 @@ describe('track targeting', () => {
     // the far side slid back. (Rejoining the halves is a merge the engine
     // does not do — the cut is honest, and nothing is lost or out of sync.)
     const head = shorter.doc.clips[music]!;
-    const tail = shorter.doc.tracks
+    const tail = activeSequence(shorter.doc).tracks
       .find((t) => t.id === a1)!
       .clips.map((cid) => shorter.doc.clips[cid]!)
       .sort((a, b) => toSeconds(a.start) - toSeconds(b.start))[1]!;
@@ -155,12 +155,12 @@ describe('track targeting', () => {
     expect(toSeconds(tail.start)).toBe(8);
     expect(toSeconds(tail.in)).toBe(10);
     expect(toSeconds(head.dur) + toSeconds(tail.dur)).toBe(18);
-    expect(toSeconds(shorter.doc.clips[shorter.doc.tracks.find((t) => t.id === v1)!.clips[1]!]!.start)).toBe(8);
+    expect(toSeconds(shorter.doc.clips[activeSequence(shorter.doc).tracks.find((t) => t.id === v1)!.clips[1]!]!.start)).toBe(8);
 
     // Lengthening: the music is cut at the old edit point and its tail slides
     // right, so the second half still starts on the second shot.
     const longer = mustApply(shorter.doc, [{ op: 'trim_clip', clip: c1, edge: 'out', to: rt(10, 1), ripple: true }]);
-    const audio = longer.doc.tracks.find((t) => t.id === a1)!;
+    const audio = activeSequence(longer.doc).tracks.find((t) => t.id === a1)!;
     expect(audio.clips.length).toBe(2);
     const parts = audio.clips
       .map((cid) => longer.doc.clips[cid]!)
@@ -181,7 +181,7 @@ describe('track targeting', () => {
     expect(warnings).toContain('targeted but locked');
     expect(warnings).toContain('out of sync');
     // Nothing on the locked track moved.
-    const audio = out.doc.tracks.find((t) => t.id === a1)!;
+    const audio = activeSequence(out.doc).tracks.find((t) => t.id === a1)!;
     expect(audio.clips.map((cid) => toSeconds(out.doc.clips[cid]!.start)).sort()).toEqual([0, 10]);
   });
 
@@ -190,11 +190,11 @@ describe('track targeting', () => {
     const out = mustApply(doc, [{ op: 'set_track_props', track: a1, targeted: true }]);
     expect(validateDocument(out.doc).ok).toBe(true);
     const reloaded = JSON.parse(JSON.stringify(out.doc)) as SangamDocument;
-    expect(reloaded.tracks.find((t) => t.id === a1)!.targeted).toBe(true);
+    expect(activeSequence(reloaded).tracks.find((t) => t.id === a1)!.targeted).toBe(true);
     expect(summarizeTimeline(reloaded).tracks.find((t) => t.id === a1)!.targeted).toBe(true);
     // Untargeting deletes the flag rather than writing a default.
     const off = mustApply(out.doc, [{ op: 'set_track_props', track: a1, targeted: false }]);
-    expect('targeted' in off.doc.tracks.find((t) => t.id === a1)!).toBe(false);
+    expect('targeted' in activeSequence(off.doc).tracks.find((t) => t.id === a1)!).toBe(false);
   });
 });
 
@@ -209,49 +209,49 @@ describe('solo', () => {
       { op: 'set_track_props', track: v1, muted: true },
       { op: 'set_track_props', track: v2, solo: true },
     ]);
-    const trackV1 = out.doc.tracks.find((t) => t.id === v1)!;
-    const trackV2 = out.doc.tracks.find((t) => t.id === v2)!;
+    const trackV1 = activeSequence(out.doc).tracks.find((t) => t.id === v1)!;
+    const trackV2 = activeSequence(out.doc).tracks.find((t) => t.id === v2)!;
     expect(trackV1.muted).toBe(true);
-    expect(trackVisible(out.doc, trackV1)).toBe(false);
-    expect(trackVisible(out.doc, trackV2)).toBe(true);
+    expect(trackVisible(activeSequence(out.doc), trackV1)).toBe(false);
+    expect(trackVisible(activeSequence(out.doc), trackV2)).toBe(true);
 
     const unsoloed = mustApply(out.doc, [{ op: 'set_track_props', track: v2, solo: false }]);
     // Un-soloing restores exactly the state the user set: V1 still muted.
-    expect(unsoloed.doc.tracks.find((t) => t.id === v1)!.muted).toBe(true);
-    expect(trackVisible(unsoloed.doc, unsoloed.doc.tracks.find((t) => t.id === v2)!)).toBe(true);
+    expect(activeSequence(unsoloed.doc).tracks.find((t) => t.id === v1)!.muted).toBe(true);
+    expect(trackVisible(activeSequence(unsoloed.doc), activeSequence(unsoloed.doc).tracks.find((t) => t.id === v2)!)).toBe(true);
   });
 
   it('mute wins over solo on the same track', () => {
     const { doc, v1 } = setup();
     const out = mustApply(doc, [{ op: 'set_track_props', track: v1, muted: true, solo: true }]);
-    const track = out.doc.tracks.find((t) => t.id === v1)!;
-    expect(trackVisible(out.doc, track)).toBe(false);
-    expect(trackAudible(out.doc, track)).toBe(false);
+    const track = activeSequence(out.doc).tracks.find((t) => t.id === v1)!;
+    expect(trackVisible(activeSequence(out.doc), track)).toBe(false);
+    expect(trackAudible(activeSequence(out.doc), track)).toBe(false);
   });
 
   it('soloing an audio track silences video-track audio but never blacks out the picture', () => {
     const { doc, v1, a1 } = setup();
     const out = mustApply(doc, [{ op: 'set_track_props', track: a1, solo: true }]);
-    const video = out.doc.tracks.find((t) => t.id === v1)!;
-    const audio = out.doc.tracks.find((t) => t.id === a1)!;
-    expect(trackAudible(out.doc, video)).toBe(false);
-    expect(trackAudible(out.doc, audio)).toBe(true);
+    const video = activeSequence(out.doc).tracks.find((t) => t.id === v1)!;
+    const audio = activeSequence(out.doc).tracks.find((t) => t.id === a1)!;
+    expect(trackAudible(activeSequence(out.doc), video)).toBe(false);
+    expect(trackAudible(activeSequence(out.doc), audio)).toBe(true);
     // "Solo the music" must not blank the programme.
-    expect(trackVisible(out.doc, video)).toBe(true);
+    expect(trackVisible(activeSequence(out.doc), video)).toBe(true);
   });
 
   it('a soloed VIDEO track also owns the mix (isolate the layer, hear the layer)', () => {
     const { doc, v1, a1 } = setup();
     const out = mustApply(doc, [{ op: 'set_track_props', track: v1, solo: true }]);
-    expect(trackAudible(out.doc, out.doc.tracks.find((t) => t.id === a1)!)).toBe(false);
-    expect(trackAudible(out.doc, out.doc.tracks.find((t) => t.id === v1)!)).toBe(true);
+    expect(trackAudible(activeSequence(out.doc), activeSequence(out.doc).tracks.find((t) => t.id === a1)!)).toBe(false);
+    expect(trackAudible(activeSequence(out.doc), activeSequence(out.doc).tracks.find((t) => t.id === v1)!)).toBe(true);
   });
 
   it('a document with no solo flag anywhere behaves exactly as before', () => {
     const { doc } = setup();
-    for (const track of doc.tracks) {
-      expect(trackVisible(doc, track)).toBe(true);
-      expect(trackAudible(doc, track)).toBe(true);
+    for (const track of activeSequence(doc).tracks) {
+      expect(trackVisible(activeSequence(doc), track)).toBe(true);
+      expect(trackAudible(activeSequence(doc), track)).toBe(true);
     }
   });
 });

@@ -29,6 +29,7 @@
  */
 
 import {
+  activeSequence,
   add,
   cmp,
   lte,
@@ -53,7 +54,10 @@ import {
   type Clip,
   type MediaKind,
   type RationalTime,
+  sequenceOfClip,
+  sequenceOrActive,
   type SangamDocument,
+  type Sequence,
   type SangamTemplate,
   type SlotTarget,
   type TemplateAnimation,
@@ -139,6 +143,30 @@ export interface CreateTemplateResult {
 }
 
 /**
+ * The sequence a selection of clips belongs to. Every clip must be in the same
+ * one: a "design" spread across two timelines has no single frame size, no
+ * single lane order and no meaningful rebase.
+ */
+function sequenceOfSelection(doc: SangamDocument, clipIds: readonly string[]): Sequence {
+  const seqs = new Set<string>();
+  for (const id of clipIds) {
+    const clip = doc.clips[id];
+    if (!clip) continue;
+    const owner = sequenceOfClip(doc, clip);
+    if (owner) seqs.add(owner.id);
+  }
+  if (seqs.size > 1) {
+    fail(
+      'template.cross_sequence',
+      '/clips',
+      `a template must come from ONE sequence; this selection spans ${[...seqs].join(', ')}`,
+    );
+  }
+  const only = [...seqs][0];
+  return only !== undefined ? doc.sequences[only]! : activeSequence(doc);
+}
+
+/**
  * Build a `.sgt` from a selection of clips.
  *
  * Times are rebased so the earliest selected clip sits at 0; lanes are the
@@ -148,6 +176,10 @@ export interface CreateTemplateResult {
  * is a design, not an archive.
  */
 export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions): CreateTemplateResult {
+  // A template is cut from ONE timeline: its lanes, its frame size, its
+  // captions warning. Which one comes from the clips being templated, so a
+  // selection made in the Short cannot silently be measured against the master.
+  const seq = sequenceOfSelection(doc, opts.clips);
   const warnings: string[] = [];
   const ids = [...new Set(opts.clips)];
   if (ids.length === 0) {
@@ -172,7 +204,7 @@ export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions)
   const tracks: TemplateTrack[] = [];
   let videoLanes = 0;
   let audioLanes = 0;
-  for (const track of doc.tracks) {
+  for (const track of seq.tracks) {
     if (!selected.some((c) => c.track === track.id)) continue;
     const id = newTemplateTrackId();
     trackIdMap.set(track.id, id);
@@ -270,7 +302,7 @@ export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions)
   let droppedTransitions = 0;
   for (const tr of Object.values(doc.transitions ?? {})) {
     const from = doc.clips[tr.fromClip];
-    const track = doc.tracks.find((t) => t.id === tr.track);
+    const track = seq.tracks.find((t) => t.id === tr.track);
     if (!from || !track) continue;
     const sorted = track.clips
       .map((cid) => doc.clips[cid])
@@ -351,9 +383,9 @@ export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions)
     name: opts.name,
     ...(opts.description !== undefined ? { description: opts.description } : {}),
     design: {
-      width: doc.settings.width,
-      height: doc.settings.height,
-      fps: doc.settings.fps,
+      width: seq.settings.width,
+      height: seq.settings.height,
+      fps: seq.settings.fps,
     },
     dur,
     tracks,
@@ -367,7 +399,7 @@ export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions)
   const validation = validateTemplate(template);
   if (!validation.ok) throw new TemplateError(validation.issues);
 
-  if (doc.captionTracks.length > 0) {
+  if (seq.captionTracks.length > 0) {
     warnings.push(
       'caption tracks are not part of a template: they belong to a sequence, not to a design fragment',
     );
@@ -385,6 +417,8 @@ export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions)
 
 export interface InstantiateTemplateRequest {
   template: SangamTemplate;
+  /** Which timeline the new lanes land in (id or name); default: the active one. */
+  sequence?: string;
   /** Timeline time the template's zero lands at. */
   at: RationalTime;
   /**
@@ -426,9 +460,14 @@ function ensureVirtualMedia(
   return id;
 }
 
-function addTrack(doc: SangamDocument, kind: 'video' | 'audio', created: string[]): Track {
+function addTrack(
+  doc: SangamDocument,
+  seq: Sequence,
+  kind: 'video' | 'audio',
+  created: string[],
+): Track {
   const id = newTrackId();
-  const count = doc.tracks.filter((t) => t.kind === kind).length + 1;
+  const count = seq.tracks.filter((t) => t.kind === kind).length + 1;
   const track: Track = {
     id,
     kind,
@@ -438,11 +477,11 @@ function addTrack(doc: SangamDocument, kind: 'video' | 'audio', created: string[
     locked: false,
   };
   if (kind === 'video') {
-    const firstAudio = doc.tracks.findIndex((t) => t.kind === 'audio');
-    if (firstAudio === -1) doc.tracks.push(track);
-    else doc.tracks.splice(firstAudio, 0, track);
+    const firstAudio = seq.tracks.findIndex((t) => t.kind === 'audio');
+    if (firstAudio === -1) seq.tracks.push(track);
+    else seq.tracks.splice(firstAudio, 0, track);
   } else {
-    doc.tracks.push(track);
+    seq.tracks.push(track);
   }
   created.push(id);
   return track;
@@ -455,6 +494,7 @@ function addTrack(doc: SangamDocument, kind: 'video' | 'audio', created: string[
  * Throws `TemplateError` with machine-readable issues on anything it refuses.
  */
 export function applyTemplate(doc: SangamDocument, req: InstantiateTemplateRequest): TemplateApplyResult {
+  const target = sequenceOrActive(doc, req.sequence);
   const created: string[] = [];
   const warnings: string[] = [];
   const t = req.template;
@@ -519,10 +559,10 @@ export function applyTemplate(doc: SangamDocument, req: InstantiateTemplateReque
     valueBySlot.set(slot.id, value);
   }
 
-  if (t.design.width !== doc.settings.width || t.design.height !== doc.settings.height) {
+  if (t.design.width !== target.settings.width || t.design.height !== target.settings.height) {
     warnings.push(
       `template was designed at ${t.design.width}x${t.design.height} but this sequence is ` +
-        `${doc.settings.width}x${doc.settings.height}: pixel positions and font sizes are absolute and are NOT rescaled`,
+        `${target.settings.width}x${target.settings.height}: pixel positions and font sizes are absolute and are NOT rescaled`,
     );
   }
 
@@ -532,7 +572,7 @@ export function applyTemplate(doc: SangamDocument, req: InstantiateTemplateReque
   for (const lane of t.tracks) {
     const mapped = req.tracks?.[lane.id];
     if (mapped !== undefined) {
-      const track = doc.tracks.find((tr) => tr.id === mapped);
+      const track = target.tracks.find((tr) => tr.id === mapped);
       if (!track) fail('ref.missing_track', `/tracks/${mapped}`, `track ${mapped} does not exist`);
       if (track.kind !== lane.kind) {
         fail(
@@ -544,7 +584,7 @@ export function applyTemplate(doc: SangamDocument, req: InstantiateTemplateReque
       if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
       trackMap.set(lane.id, track);
     } else {
-      trackMap.set(lane.id, addTrack(doc, lane.kind, created));
+      trackMap.set(lane.id, addTrack(doc, target, lane.kind, created));
     }
   }
 

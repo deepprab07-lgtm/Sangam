@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { emptyDocument, type SangamDocument } from '../src/types.js';
+import { MAIN_SEQUENCE_ID, emptyDocument, type SangamDocument } from '../src/types.js';
 import { rt } from '../src/time.js';
 import { validateDocument } from '../src/validate.js';
+import { activeSequence } from '../src/sequences.js';
 
 function baseDoc(): SangamDocument {
   const doc = emptyDocument('proj_test1', 'Test', {
@@ -17,7 +18,7 @@ function baseDoc(): SangamDocument {
     dur: rt(300, 1),
     hasAudio: true,
   };
-  doc.tracks.push({ id: 't_v1', kind: 'video', name: 'V1', clips: ['c_1'], muted: false, locked: false });
+  activeSequence(doc).tracks.push({ id: 't_v1', kind: 'video', name: 'V1', clips: ['c_1'], muted: false, locked: false });
   doc.clips['c_1'] = {
     id: 'c_1',
     track: 't_v1',
@@ -62,7 +63,7 @@ describe('validateDocument', () => {
 
   it('flags overlapping clips on one track', () => {
     const doc = baseDoc();
-    doc.tracks[0]!.clips.push('c_2');
+    activeSequence(doc).tracks[0]!.clips.push('c_2');
     doc.clips['c_2'] = {
       id: 'c_2',
       track: 't_v1',
@@ -102,7 +103,7 @@ describe('validateDocument', () => {
       dur: rt(1, 1),
       hasAudio: false,
     };
-    doc.tracks[0]!.clips.push('c_img');
+    activeSequence(doc).tracks[0]!.clips.push('c_img');
     doc.clips['c_img'] = {
       id: 'c_img',
       track: 't_v1',
@@ -123,25 +124,33 @@ describe('markers and sequence marks (additive v1)', () => {
   it('accepts a document with no markers and no marks at all', () => {
     const doc = baseDoc();
     expect(doc.markers).toBeUndefined();
-    expect(doc.marks).toBeUndefined();
+    expect(activeSequence(doc).marks).toBeUndefined();
     expect(validateDocument(doc).issues).toEqual([]);
   });
 
   it('accepts point and span markers with comments', () => {
     const doc = baseDoc();
     doc.markers = {
-      mk_1: { id: 'mk_1', time: rt(2, 1), name: 'Hook', color: 'cyan' },
-      mk_2: { id: 'mk_2', time: rt(5, 1), name: 'Chorus', color: 'green', dur: rt(3, 2), comment: 'lift here' },
+      mk_1: { id: 'mk_1', sequence: MAIN_SEQUENCE_ID, time: rt(2, 1), name: 'Hook', color: 'cyan' },
+      mk_2: {
+        id: 'mk_2',
+        sequence: MAIN_SEQUENCE_ID,
+        time: rt(5, 1),
+        name: 'Chorus',
+        color: 'green',
+        dur: rt(3, 2),
+        comment: 'lift here',
+      },
     };
-    doc.marks = { in: rt(1, 1), out: rt(9, 1) };
+    activeSequence(doc).marks = { in: rt(1, 1), out: rt(9, 1) };
     expect(validateDocument(doc).issues).toEqual([]);
   });
 
   it('rejects two markers at the same instant, however the rational is written', () => {
     const doc = baseDoc();
     doc.markers = {
-      mk_1: { id: 'mk_1', time: rt(3, 1), name: 'a', color: 'cyan' },
-      mk_2: { id: 'mk_2', time: rt(6, 2), name: 'b', color: 'blue' },
+      mk_1: { id: 'mk_1', sequence: MAIN_SEQUENCE_ID, time: rt(3, 1), name: 'a', color: 'cyan' },
+      mk_2: { id: 'mk_2', sequence: MAIN_SEQUENCE_ID, time: rt(6, 2), name: 'b', color: 'blue' },
     };
     const result = validateDocument(doc);
     expect(result.ok).toBe(false);
@@ -150,17 +159,21 @@ describe('markers and sequence marks (additive v1)', () => {
 
   it('rejects red (a schema enum error) and a negative marker time', () => {
     const doc = baseDoc();
-    doc.markers = { mk_1: { id: 'mk_1', time: rt(1, 1), name: 'a', color: 'red' as never } };
+    doc.markers = {
+      mk_1: { id: 'mk_1', sequence: MAIN_SEQUENCE_ID, time: rt(1, 1), name: 'a', color: 'red' as never },
+    };
     expect(validateDocument(doc).ok).toBe(false);
 
     const negative = baseDoc();
-    negative.markers = { mk_1: { id: 'mk_1', time: rt(-1, 1), name: 'a', color: 'cyan' } };
+    negative.markers = {
+      mk_1: { id: 'mk_1', sequence: MAIN_SEQUENCE_ID, time: rt(-1, 1), name: 'a', color: 'cyan' },
+    };
     expect(validateDocument(negative).ok).toBe(false);
   });
 
   it('rejects an out mark that is not after the in mark', () => {
     const doc = baseDoc();
-    doc.marks = { in: rt(5, 1), out: rt(2, 1) };
+    activeSequence(doc).marks = { in: rt(5, 1), out: rt(2, 1) };
     const result = validateDocument(doc);
     expect(result.ok).toBe(false);
     expect(result.issues[0]?.code).toBe('marks.inverted');
@@ -168,17 +181,17 @@ describe('markers and sequence marks (additive v1)', () => {
 
   it('allows a lone in mark or a lone out mark', () => {
     const onlyIn = baseDoc();
-    onlyIn.marks = { in: rt(5, 1) };
+    activeSequence(onlyIn).marks = { in: rt(5, 1) };
     expect(validateDocument(onlyIn).issues).toEqual([]);
     const onlyOut = baseDoc();
-    onlyOut.marks = { out: rt(5, 1) };
+    activeSequence(onlyOut).marks = { out: rt(5, 1) };
     expect(validateDocument(onlyOut).issues).toEqual([]);
   });
   it('accepts the wave-2 track flags and a link group, and still rejects junk', () => {
     const doc = baseDoc();
-    doc.tracks[0]!.solo = true;
-    doc.tracks[0]!.targeted = true;
-    doc.tracks.push({ id: 't_a1', kind: 'audio', name: 'A1', clips: ['c_2'], muted: false, locked: false });
+    activeSequence(doc).tracks[0]!.solo = true;
+    activeSequence(doc).tracks[0]!.targeted = true;
+    activeSequence(doc).tracks.push({ id: 't_a1', kind: 'audio', name: 'A1', clips: ['c_2'], muted: false, locked: false });
     doc.clips['c_2'] = {
       id: 'c_2',
       track: 't_a1',
@@ -217,13 +230,13 @@ describe('markers and sequence marks (additive v1)', () => {
   it('scopes the one-marker-per-instant rule to the clip', () => {
     const doc = baseDoc();
     doc.clips['c_2'] = { ...structuredClone(doc.clips['c_1']!), id: 'c_2', start: rt(10, 1) };
-    doc.tracks[0]!.clips.push('c_2');
+    activeSequence(doc).tracks[0]!.clips.push('c_2');
     // Same relative time on two different clips, plus the same number in
     // sequence time: three different instants, all legal.
     doc.markers = {
       mk_a: { id: 'mk_a', clip: 'c_1', time: rt(3, 1), name: 'A', color: 'cyan' },
       mk_b: { id: 'mk_b', clip: 'c_2', time: rt(3, 1), name: 'B', color: 'cyan' },
-      mk_c: { id: 'mk_c', time: rt(3, 1), name: 'C', color: 'cyan' },
+      mk_c: { id: 'mk_c', sequence: MAIN_SEQUENCE_ID, time: rt(3, 1), name: 'C', color: 'cyan' },
     };
     expect(validateDocument(doc).issues).toEqual([]);
 

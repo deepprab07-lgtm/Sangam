@@ -117,8 +117,11 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
     'get_project_summary',
     {
       description:
-        'Compact summary of the open project: settings, duration, tracks with clips, caption tracks. ' +
-        'Read this before editing.',
+        'Compact summary of the OPEN sequence: settings, duration, tracks with clips, caption tracks — ' +
+        'plus `sequences`, a one-line index of every timeline in the project (a 9:16 Short and a 16:9 ' +
+        'master are two peers here). Read this before editing. To work in another one, open it with ' +
+        'apply_edits [{op:"set_active_sequence", sequence:"…"}] — in live mode the app follows you ' +
+        'there, which is the point: you and the user stay on the same timeline.',
       inputSchema: {},
     },
     () => call('get_summary', {}),
@@ -258,8 +261,9 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
     'get_frame',
     {
       description:
-        'THE vision tool: render the timeline at a time and LOOK at it. The user sees a "Claude is ' +
-        'viewing this frame" chip. Use draft quality + small width while iterating.',
+        'THE vision tool: render the OPEN sequence at a time and LOOK at it. The user sees a "Claude ' +
+        'is viewing this frame" chip. Use draft quality + small width while iterating. A nested clip ' +
+        'renders as the sequence it plays, composited down.',
       inputSchema: {
         at: timeInput.describe('Time in seconds or {num,den}.'),
         width: z.number().int().positive().optional().describe('Default 960.'),

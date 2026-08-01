@@ -4,10 +4,14 @@
 
 import {
   add,
+  allSequences,
+  childSequences,
   cmp,
   lte,
   lt,
   mul,
+  nestedSequenceOfClip,
+  sequenceOrActive,
   sub,
   toSeconds,
   ZERO,
@@ -16,17 +20,27 @@ import {
   type RationalTime,
   type MarkerColor,
   type SangamDocument,
+  type Sequence,
   type Track,
   type TransitionKind,
 } from '@sangam/formats';
 
-export function sequenceDuration(doc: SangamDocument): RationalTime {
+/**
+ * How long one sequence runs: the last clip end on ITS tracks (not every clip
+ * in the document — a project with a 60s master and a 20s Short has two
+ * different answers) or the last caption, whichever is later.
+ */
+export function sequenceDuration(doc: SangamDocument, seq: Sequence): RationalTime {
   let end = ZERO;
-  for (const clip of Object.values(doc.clips)) {
-    const clipEnd = add(clip.start, clip.dur);
-    if (lt(end, clipEnd)) end = clipEnd;
+  for (const track of seq.tracks) {
+    for (const cid of track.clips) {
+      const clip = doc.clips[cid];
+      if (!clip) continue;
+      const clipEnd = add(clip.start, clip.dur);
+      if (lt(end, clipEnd)) end = clipEnd;
+    }
   }
-  for (const cap of doc.captionTracks) {
+  for (const cap of seq.captionTracks) {
     for (const item of cap.items) {
       const itemEnd = add(item.start, item.dur);
       if (lt(end, itemEnd)) end = itemEnd;
@@ -35,12 +49,12 @@ export function sequenceDuration(doc: SangamDocument): RationalTime {
   return end;
 }
 
-export function videoTracksBottomUp(doc: SangamDocument): Track[] {
-  return doc.tracks.filter((t) => t.kind === 'video');
+export function videoTracksBottomUp(seq: Sequence): Track[] {
+  return seq.tracks.filter((t) => t.kind === 'video');
 }
 
-export function audioTracks(doc: SangamDocument): Track[] {
-  return doc.tracks.filter((t) => t.kind === 'audio');
+export function audioTracks(seq: Sequence): Track[] {
+  return seq.tracks.filter((t) => t.kind === 'audio');
 }
 
 /**
@@ -51,9 +65,9 @@ export function audioTracks(doc: SangamDocument): Track[] {
  * KIND: soloing an audio track must not black out the programme, so only a
  * soloed VIDEO track hides other video.
  */
-export function trackVisible(doc: SangamDocument, track: Track): boolean {
+export function trackVisible(seq: Sequence, track: Track): boolean {
   if (track.muted) return false;
-  const soloed = doc.tracks.some((t) => t.kind === 'video' && t.solo === true && !t.muted);
+  const soloed = seq.tracks.some((t) => t.kind === 'video' && t.solo === true && !t.muted);
   return !soloed || track.solo === true;
 }
 
@@ -65,9 +79,9 @@ export function trackVisible(doc: SangamDocument, track: Track): boolean {
  * camera audio playing is not a solo. Any soloed track anywhere silences
  * every track that is not soloed.
  */
-export function trackAudible(doc: SangamDocument, track: Track): boolean {
+export function trackAudible(seq: Sequence, track: Track): boolean {
   if (track.muted) return false;
-  const soloed = doc.tracks.some((t) => t.solo === true && !t.muted);
+  const soloed = seq.tracks.some((t) => t.solo === true && !t.muted);
   return !soloed || track.solo === true;
 }
 
@@ -110,9 +124,18 @@ export function remapWordsToTimeline(
   doc: SangamDocument,
   mediaId: string,
   words: SourceWord[],
+  /**
+   * Which sequence's placements to map through. Defaults to the active one:
+   * a caption track belongs to one sequence, so mapping through clips of the
+   * same media sitting in a DIFFERENT sequence would scatter words onto times
+   * that mean nothing here.
+   */
+  sequence?: string,
 ): SourceWord[] {
+  const seq = sequenceOrActive(doc, sequence);
+  const inSequence = new Set(seq.tracks.flatMap((t) => t.clips as string[]));
   const clips = Object.values(doc.clips)
-    .filter((c) => c.media === mediaId)
+    .filter((c) => c.media === mediaId && inSequence.has(c.id))
     .sort((a, b) => cmp(a.start, b.start));
 
   const out: SourceWord[] = [];
@@ -148,9 +171,47 @@ export function remapWordsToTimeline(
   return out;
 }
 
+/**
+ * One line per sequence — the index an agent reads to decide which timeline to
+ * look at. Deliberately tiny (~15 tokens each): a project with twenty Shorts
+ * costs about 300 tokens here, against the ~1.5k a single rendered frame costs.
+ */
+export interface SequenceBrief {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  fps: string;
+  durationSeconds: number;
+  trackCount: number;
+  clipCount: number;
+  /** True for the sequence this summary describes in full. */
+  active: boolean;
+  /** Sequences nested directly inside this one. */
+  nests: string[];
+  /** Sequences that nest this one. */
+  nestedIn: string[];
+}
+
 export interface TimelineSummary {
   projectId: string;
   name: string;
+  /**
+   * WHICH TIMELINE THIS IS. `summarizeTimeline` describes exactly ONE sequence
+   * in full — the active one unless asked otherwise — because dumping every
+   * sequence would multiply the one payload the whole design budgets for
+   * (Doc 02 §6.1: never dump the whole document). To read another, pass its id
+   * or name; `sequences` below is the index that makes that possible.
+   *
+   * Optional in the TYPE for the same reason `markers` and `marks` are — a
+   * summary written before sequences existed still satisfies it, so every
+   * fixture and client keeps type-checking — but `summarizeTimeline` ALWAYS
+   * emits all three.
+   */
+  sequenceId?: string;
+  sequenceName?: string;
+  /** Every sequence in the project, one line each. */
+  sequences?: SequenceBrief[];
   settings: { width: number; height: number; fps: string; sampleRate: number };
   durationSeconds: number;
   mediaCount: number;
@@ -183,6 +244,12 @@ export interface TimelineSummary {
       fxCount: number;
       /** Linked A/V group id; clips sharing it edit as one unit. */
       link?: string;
+      /**
+       * Set when this clip is a NEST: the sequence it plays. An agent that
+       * sees it knows the picture here is another timeline and can ask for
+       * that timeline by id instead of guessing from a frame.
+       */
+      nestOf?: string;
     }>;
   }>;
   captionTracks: Array<{
@@ -248,19 +315,46 @@ export interface TimelineSummary {
  * before deciding what to inspect in detail (Doc 02 §6.1 — never dump the
  * whole document).
  */
-export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
+export function summarizeTimeline(
+  doc: SangamDocument,
+  options?: { sequence?: string },
+): TimelineSummary {
+  const seq = sequenceOrActive(doc, options?.sequence);
+  const trackIdsHere = new Set(seq.tracks.map((t) => t.id as string));
+  const clipIdsHere = new Set(seq.tracks.flatMap((t) => t.clips as string[]));
+  const nestedInBySeq = new Map<string, string[]>();
+  for (const other of allSequences(doc)) {
+    for (const child of childSequences(doc, other.id)) {
+      nestedInBySeq.set(child, [...(nestedInBySeq.get(child) ?? []), other.id]);
+    }
+  }
   return {
     projectId: doc.id,
     name: doc.name,
+    sequenceId: seq.id,
+    sequenceName: seq.name,
+    sequences: allSequences(doc).map((s) => ({
+      id: s.id,
+      name: s.name,
+      width: s.settings.width,
+      height: s.settings.height,
+      fps: `${s.settings.fps.num}/${s.settings.fps.den}`,
+      durationSeconds: toSeconds(sequenceDuration(doc, s)),
+      trackCount: s.tracks.length,
+      clipCount: s.tracks.reduce((n, t) => n + t.clips.length, 0),
+      active: s.id === seq.id,
+      nests: childSequences(doc, s.id),
+      nestedIn: nestedInBySeq.get(s.id) ?? [],
+    })),
     settings: {
-      width: doc.settings.width,
-      height: doc.settings.height,
-      fps: `${doc.settings.fps.num}/${doc.settings.fps.den}`,
-      sampleRate: doc.settings.sampleRate,
+      width: seq.settings.width,
+      height: seq.settings.height,
+      fps: `${seq.settings.fps.num}/${seq.settings.fps.den}`,
+      sampleRate: seq.settings.sampleRate,
     },
-    durationSeconds: toSeconds(sequenceDuration(doc)),
+    durationSeconds: toSeconds(sequenceDuration(doc, seq)),
     mediaCount: Object.keys(doc.media).length,
-    tracks: doc.tracks.map((track) => ({
+    tracks: seq.tracks.map((track) => ({
       id: track.id,
       kind: track.kind,
       name: track.name,
@@ -284,9 +378,13 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
           ...(clip.crop !== undefined ? { crop: clip.crop } : {}),
           fxCount: clip.fx.length,
           ...(clip.link !== undefined ? { link: clip.link } : {}),
+          ...(() => {
+            const nested = nestedSequenceOfClip(doc, clip);
+            return nested !== undefined ? { nestOf: nested as string } : {};
+          })(),
         })),
     })),
-    captionTracks: doc.captionTracks.map((cap) => ({
+    captionTracks: seq.captionTracks.map((cap) => ({
       id: cap.id,
       style: cap.style,
       lang: cap.lang,
@@ -296,18 +394,26 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
         .map((w) => w.text)
         .join(' '),
     })),
-    animations: Object.values(doc.animations ?? {}).map((anim) => ({
-      id: anim.id,
-      effect: anim.effect,
-      param: anim.param,
-      clip: Object.values(doc.clips).find((c) => (c.fx as string[]).includes(anim.effect))?.id ?? null,
-      keyframes: anim.keyframes.map((k) => ({
-        atSeconds: toSeconds(k.t),
-        value: k.value,
-        ease: k.ease as string,
-      })),
-    })),
+    animations: Object.values(doc.animations ?? {})
+      .map((anim) => ({
+        id: anim.id,
+        effect: anim.effect,
+        param: anim.param,
+        clip:
+          Object.values(doc.clips).find((c) => (c.fx as string[]).includes(anim.effect))?.id ?? null,
+        keyframes: anim.keyframes.map((k) => ({
+          atSeconds: toSeconds(k.t),
+          value: k.value,
+          ease: k.ease as string,
+        })),
+      }))
+      // The maps are project-wide; this summary is one sequence. An animation
+      // whose clip lives in another timeline is not part of this one.
+      .filter((a) => a.clip === null || clipIdsHere.has(a.clip)),
     markers: Object.values(doc.markers ?? {})
+      .filter((m) =>
+        m.clip !== undefined ? clipIdsHere.has(m.clip) : m.sequence === seq.id,
+      )
       .map((m) => {
         // A clip marker's stored time is clip-relative; its sequence position
         // is derived here so nothing downstream has to know the rule.
@@ -327,20 +433,23 @@ export function summarizeTimeline(doc: SangamDocument): TimelineSummary {
       })
       .sort((a, b) => (a.sequenceSeconds ?? a.atSeconds) - (b.sequenceSeconds ?? b.atSeconds)),
     marks: {
-      inSeconds: doc.marks?.in !== undefined ? toSeconds(doc.marks.in) : null,
-      outSeconds: doc.marks?.out !== undefined ? toSeconds(doc.marks.out) : null,
+      inSeconds: seq.marks?.in !== undefined ? toSeconds(seq.marks.in) : null,
+      outSeconds: seq.marks?.out !== undefined ? toSeconds(seq.marks.out) : null,
     },
-    transitions: Object.values(doc.transitions ?? {}).map((tr) => {
-      const fromClip = doc.clips[tr.fromClip];
-      const cutSeconds = fromClip !== undefined ? toSeconds(add(fromClip.start, fromClip.dur)) : 0;
-      return {
-        id: tr.id,
-        track: tr.track,
-        fromClip: tr.fromClip,
-        kind: tr.kind,
-        durSeconds: toSeconds(tr.dur),
-        cutSeconds,
-      };
-    }),
+    transitions: Object.values(doc.transitions ?? {})
+      .filter((tr) => trackIdsHere.has(tr.track))
+      .map((tr) => {
+        const fromClip = doc.clips[tr.fromClip];
+        const cutSeconds =
+          fromClip !== undefined ? toSeconds(add(fromClip.start, fromClip.dur)) : 0;
+        return {
+          id: tr.id,
+          track: tr.track,
+          fromClip: tr.fromClip,
+          kind: tr.kind,
+          durSeconds: toSeconds(tr.dur),
+          cutSeconds,
+        };
+      }),
   };
 }

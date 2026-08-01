@@ -6,7 +6,16 @@
 
 import type { RationalTime, SangamDocument } from '@sangam/formats';
 
-export interface FrameRequest {
+/**
+ * Which timeline a render request means. Absent = the document's active
+ * sequence, which is what the UI and an unqualified agent call want; an id or
+ * a name renders another one without opening it.
+ */
+export interface SequenceScoped {
+  sequence?: string;
+}
+
+export interface FrameRequest extends SequenceScoped {
   /** Timeline time of the frame. */
   at: RationalTime;
   /** Output width; height derives from the sequence aspect. Default 1280 capped to sequence size. */
@@ -25,7 +34,7 @@ export interface FrameResult {
   atSeconds: number;
 }
 
-export interface ContactSheetRequest {
+export interface ContactSheetRequest extends SequenceScoped {
   /** Explicit times, or omit to sample `count` frames evenly across the sequence. */
   times?: RationalTime[];
   count?: number;
@@ -46,7 +55,7 @@ export type ExportEncoder = 'x264' | 'h264_nvenc' | 'hevc_nvenc' | 'vp9';
 
 export type ExportFormat = 'mp4' | 'mov' | 'mkv' | 'webm';
 
-export interface ExportRequest {
+export interface ExportRequest extends SequenceScoped {
   outputPath: string;
   /**
    * Quality-targeted rate control (H.264/HEVC CRF or VP9 CRF; default 20).
@@ -111,7 +120,7 @@ export interface ExportResult {
 
 export type ScopeKind = 'waveform' | 'vectorscope' | 'histogram';
 
-export interface ScopeRequest {
+export interface ScopeRequest extends SequenceScoped {
   /** Timeline time to analyze. */
   at: RationalTime;
   kind: ScopeKind;
