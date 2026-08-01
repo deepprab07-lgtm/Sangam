@@ -92,6 +92,7 @@ import {
 import type { GeneratedLut } from './luts.js';
 import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './shapes.js';
 import { ffmpegBin } from './bin.js';
+import { colorWarnings } from './color-policy.js';
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
@@ -1994,6 +1995,7 @@ export class FfmpegRenderer implements Renderer {
     const luts = new LutSink(tmp, fps.num / fps.den);
     /** Animated params ffmpeg could not drive over time (reported, never silent). */
     const bakedAnimations: string[] = [];
+    const colorNotes = colorWarnings(doc, seq);
     /** Layer-level limits (per-character layout fallbacks, unrenderable props). */
     const layerWarnings: string[] = [];
     try {
@@ -2530,13 +2532,21 @@ export class FfmpegRenderer implements Renderer {
         srtPaths,
         durationSeconds: toSeconds(dur),
         wallTimeSeconds: (Date.now() - startedAt) / 1000,
-        ...(bakedAnimations.length > 0 || layerWarnings.length > 0 || nestWarnings.length > 0
+        // Colour declarations this lane does not honour travel with the
+        // export, beside the baked animations and the dropped layers. A
+        // reserved field is only honest if setting it says so — see
+        // render/color-policy.ts.
+        ...(bakedAnimations.length > 0 ||
+        layerWarnings.length > 0 ||
+        nestWarnings.length > 0 ||
+        colorNotes.length > 0
           ? {
               warnings: [
                 ...new Set([
                   ...bakedAnimations.map((p) => `animation baked: ${p}`),
                   ...layerWarnings,
                   ...nestWarnings,
+                  ...colorNotes.map((c: string) => `colour: ${c}`),
                 ]),
               ],
             }

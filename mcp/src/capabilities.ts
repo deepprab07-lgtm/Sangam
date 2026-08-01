@@ -19,7 +19,8 @@ import {
   SHAPE_KINDS,
   TRANSITION_KINDS,
 } from '@sangam/formats';
-import { EFFECT_CATALOG, exportLane } from '@sangam/engine';
+import { EFFECT_CATALOG, RENDERER_COLOR, exportLane } from '@sangam/engine';
+import { WORKING_SPACES, INPUT_SPACES, ALPHA_MODES, BIT_DEPTHS } from '@sangam/formats';
 
 export interface DescribeArgs {
   section?: string | undefined;
@@ -59,6 +60,17 @@ export interface CatalogueSections {
   blendModes?: string[];
   captionStyles?: string[];
   shapes?: string[];
+  color?: {
+    /** What a document may DECLARE. The format carries all of these. */
+    workingSpaces: string[];
+    inputSpaces: string[];
+    alphaModes: string[];
+    bitDepths: number[];
+    /** What the renderer ACTUALLY does, which is not the same thing. */
+    renderer: { bitDepth: number; workingSpace: string; blending: string; alphaMode: string };
+    /** Said plainly, because an agent must not promise a pipeline that is absent. */
+    honesty: string;
+  };
 }
 
 /**
@@ -104,6 +116,22 @@ export function catalogueSections(args: DescribeArgs): CatalogueSections {
   if (want('blendModes')) out.blendModes = [...BLEND_MODES];
   if (want('captionStyles')) out.captionStyles = [...CAPTION_STYLES];
   if (want('shapes')) out.shapes = [...SHAPE_KINDS];
+  if (want('color')) {
+    out.color = {
+      workingSpaces: [...WORKING_SPACES],
+      inputSpaces: [...INPUT_SPACES],
+      alphaModes: [...ALPHA_MODES],
+      bitDepths: [...BIT_DEPTHS],
+      renderer: { ...RENDERER_COLOR },
+      honesty:
+        'These fields are STORED but NOT HONOURED by the ffmpeg lane: it is 8-bit, applies no ' +
+        'colour transform, treats alpha as straight, and composites in YUV — further from linear ' +
+        'light than gamma-space compositing. Setting them is worth doing anyway (the document ' +
+        'format is final from day one and a project graded in an undeclared space cannot be ' +
+        'reinterpreted later), and every export names exactly which declarations it ignored. Do ' +
+        'not tell a user they have an ACES or HDR pipeline.',
+    };
+  }
   return out;
 }
 

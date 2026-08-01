@@ -1118,6 +1118,15 @@ for things deliberately ruled out.
 
 ## 12.1 Colour management — the largest structural omission
 
+> **The FIELDS are now reserved** — `bitDepth`, `workingSpace`, `outputSpace`,
+> `linearBlending` on a sequence and `inputSpace`, `alphaMode` on a media item,
+> settable through `set_sequence_props` / `set_media_props`, schema-validated,
+> and stored faithfully rather than clamped to what the renderer can do. The
+> **pipeline is not built**, and every export now names which declarations it
+> ignored (`engine/src/render/color-policy.ts`). That closes the
+> unretrofittable half — a project graded today declares what it meant — and
+> leaves the machinery below as the real work.
+
 Eight Lumetri sections ship and `match_color` works. What does not exist is any
 definition of **what a pixel value means**. Every one of the 45 planned effects
 would operate on numbers with no declared meaning.

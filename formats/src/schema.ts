@@ -45,6 +45,13 @@ const projectSettings = {
     height: { type: 'integer', minimum: 16, maximum: 16384 },
     fps: positiveRationalTime,
     sampleRate: { type: 'integer', enum: [44100, 48000, 96000] },
+    // Colour, reserved ahead of the machinery (types.ts explains why). Every
+    // one is optional and absent means what this build already does, so a
+    // document written before they existed stays valid.
+    bitDepth: { type: 'integer', enum: [8, 16, 32] },
+    workingSpace: { enum: ['rec709', 'srgb', 'rec2020', 'acescct'] },
+    outputSpace: { enum: ['rec709', 'srgb', 'rec2020', 'acescct'] },
+    linearBlending: { type: 'boolean' },
   },
   required: ['width', 'height', 'fps', 'sampleRate'],
   additionalProperties: false,
@@ -153,6 +160,10 @@ export const SANGAM_SCHEMA_V2 = {
           fps: positiveRationalTime,
           hasAudio: { type: 'boolean' },
           proxy: { type: 'string' },
+          inputSpace: {
+            enum: ['unknown', 'rec709', 'srgb', 'slog3', 'vlog', 'clog3', 'hlg', 'pq'],
+          },
+          alphaMode: { enum: ['straight', 'premultiplied'] },
           /** Set exactly when kind === 'sequence': the nested timeline. */
           sequence: { type: 'string', pattern: '^s_[A-Za-z0-9]+$' },
         },

@@ -1290,7 +1290,7 @@ export function createServer(): McpServer {
         'warns by name — so check it before promising a user an animation.',
       inputSchema: {
         section: z
-          .enum(['effects', 'transitions', 'blendModes', 'captionStyles', 'shapes', 'machine'])
+          .enum(['effects', 'transitions', 'blendModes', 'captionStyles', 'shapes', 'color', 'machine'])
           .optional()
           .describe('Omit for everything. Ask for one section to keep the reply small.'),
         category: z

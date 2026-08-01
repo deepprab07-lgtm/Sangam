@@ -96,6 +96,23 @@ export const editOpInput = z.discriminatedUnion('op', [
       .strictObject({ num: z.number().int().positive(), den: z.number().int().positive() })
       .optional(),
     sampleRate: z.number().int().optional(),
+    // Colour: stored faithfully, NOT yet honoured by the ffmpeg lane. Every
+    // export names which of these it ignored — call describe_capabilities
+    // { section: 'color' } before telling a user they have an HDR pipeline.
+    bitDepth: z.union([z.literal(8), z.literal(16), z.literal(32)]).optional(),
+    workingSpace: z.enum(['rec709', 'srgb', 'rec2020', 'acescct']).optional(),
+    outputSpace: z.enum(['rec709', 'srgb', 'rec2020', 'acescct']).optional(),
+    linearBlending: z.boolean().optional(),
+  }),
+  z.object({
+    op: z.literal('set_media_props'),
+    opId,
+    media: z.string(),
+    inputSpace: z
+      .enum(['unknown', 'rec709', 'srgb', 'slog3', 'vlog', 'clog3', 'hlg', 'pq'])
+      .optional()
+      .describe('What the source is encoded in. Do not guess a log curve — "unknown" is honest.'),
+    alphaMode: z.enum(['straight', 'premultiplied']).optional(),
   }),
   z.object({
     op: z.literal('set_active_sequence'),
@@ -549,6 +566,20 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.height !== undefined) out.height = input.height;
       if (input.fps !== undefined) out.fps = input.fps;
       if (input.sampleRate !== undefined) out.sampleRate = input.sampleRate;
+      if (input.bitDepth !== undefined) out.bitDepth = input.bitDepth;
+      if (input.workingSpace !== undefined) out.workingSpace = input.workingSpace;
+      if (input.outputSpace !== undefined) out.outputSpace = input.outputSpace;
+      if (input.linearBlending !== undefined) out.linearBlending = input.linearBlending;
+      return out;
+    }
+    case 'set_media_props': {
+      const out: Extract<EditOp, { op: 'set_media_props' }> = {
+        op: 'set_media_props',
+        media: input.media,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.inputSpace !== undefined) out.inputSpace = input.inputSpace;
+      if (input.alphaMode !== undefined) out.alphaMode = input.alphaMode;
       return out;
     }
     case 'add_nested_clip': {

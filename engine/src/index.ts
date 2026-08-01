@@ -32,6 +32,8 @@ export type {
 export { ffmpegBin, ffprobeBin } from './render/bin.js';
 export { SAMPLE_MEDIA, sampleMediaPath } from './render/sample.js';
 export { EFFECT_CATALOG, effectSpec, effectTypes, undescribedParams } from './render/catalog.js';
+export { RENDERER_COLOR, colorDeviations, colorWarnings } from './render/color-policy.js';
+export type { ColorDeviation } from './render/color-policy.js';
 export type { EffectSpec, ParamSpec } from './render/catalog.js';
 /**
  * Which path served the last frames — the fast Rust compositor or the ffmpeg

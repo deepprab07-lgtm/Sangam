@@ -689,7 +689,14 @@ export interface CommandMap {
   describe_capabilities: {
     args: {
       /** Omit for everything. */
-      section?: 'effects' | 'transitions' | 'blendModes' | 'captionStyles' | 'shapes' | 'machine';
+      section?:
+        | 'effects'
+        | 'transitions'
+        | 'blendModes'
+        | 'captionStyles'
+        | 'shapes'
+        | 'color'
+        | 'machine';
       /** Effects only: narrow to one category. */
       category?: string;
       /** 'summary' omits per-param detail; the full effect list is ~4k tokens. */
@@ -724,6 +731,14 @@ export interface CommandMap {
       blendModes?: string[];
       captionStyles?: string[];
       shapes?: string[];
+      color?: {
+        workingSpaces: string[];
+        inputSpaces: string[];
+        alphaModes: string[];
+        bitDepths: number[];
+        renderer: { bitDepth: number; workingSpace: string; blending: string; alphaMode: string };
+        honesty: string;
+      };
       machine?: {
         ffmpeg: { present: boolean; source: string; license: string; version: string | null };
         python: { aiWorker: boolean; path: string };

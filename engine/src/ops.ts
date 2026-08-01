@@ -11,6 +11,14 @@
  */
 
 import {
+  ALPHA_MODES,
+  BIT_DEPTHS,
+  INPUT_SPACES,
+  WORKING_SPACES,
+  type AlphaMode,
+  type BitDepth,
+  type InputSpace,
+  type WorkingSpace,
   add,
   allSequences,
   childSequences,
@@ -606,6 +614,33 @@ export type EditOp =
       height?: number;
       fps?: RationalTime;
       sampleRate?: number;
+      /**
+       * Colour. STORED FAITHFULLY AND NOT YET HONOURED by the ffmpeg lane —
+       * `colorDeviations()` reports exactly which of these the renderer is
+       * ignoring, and the export carries that list. Accepting them is the
+       * point: the `.sangam` rules make the format final from day one, and a
+       * project graded in an undeclared space cannot be reinterpreted later
+       * without changing how it looks.
+       */
+      bitDepth?: BitDepth;
+      workingSpace?: WorkingSpace;
+      outputSpace?: WorkingSpace;
+      linearBlending?: boolean;
+    }
+  | {
+      /**
+       * What a SOURCE is encoded in, and how it stores alpha.
+       *
+       * `inputSpace` defaults to `unknown` and stays there unless somebody
+       * says otherwise: guessing a log curve and being wrong looks far worse
+       * than an un-tagged clip. `alphaMode` is why a PNG logo arrives with a
+       * black fringe, and stops being optional once track mattes land.
+       */
+      op: 'set_media_props';
+      opId?: string;
+      media: string;
+      inputSpace?: InputSpace;
+      alphaMode?: AlphaMode;
     }
   | {
       /**
@@ -1460,6 +1495,24 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       return result;
     }
 
+    case 'set_media_props': {
+      const media = doc.media[op.media];
+      if (!media) fail('media.unknown', `/media/${op.media}`, `unknown media ${op.media}`);
+      if (op.inputSpace !== undefined) {
+        if (!(INPUT_SPACES as readonly string[]).includes(op.inputSpace)) {
+          fail('color.bad_input_space', `/media/${op.media}`, `inputSpace must be one of ${INPUT_SPACES.join(', ')}`);
+        }
+        media!.inputSpace = op.inputSpace;
+      }
+      if (op.alphaMode !== undefined) {
+        if (!(ALPHA_MODES as readonly string[]).includes(op.alphaMode)) {
+          fail('color.bad_alpha_mode', `/media/${op.media}`, `alphaMode must be one of ${ALPHA_MODES.join(', ')}`);
+        }
+        media!.alphaMode = op.alphaMode;
+      }
+      return result;
+    }
+
     case 'set_sequence_props': {
       const seq = getSequence(doc, op.sequence);
       if (op.name !== undefined) {
@@ -1480,6 +1533,21 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (op.height !== undefined) seq.settings.height = op.height;
       if (op.fps !== undefined) seq.settings.fps = op.fps;
       if (op.sampleRate !== undefined) seq.settings.sampleRate = op.sampleRate;
+      if (op.bitDepth !== undefined) {
+        if (!(BIT_DEPTHS as readonly number[]).includes(op.bitDepth)) {
+          fail('color.bad_bit_depth', `/sequences/${seq.id}`, `bitDepth must be one of ${BIT_DEPTHS.join(', ')}`);
+        }
+        seq.settings.bitDepth = op.bitDepth;
+      }
+      for (const key of ['workingSpace', 'outputSpace'] as const) {
+        const value = op[key];
+        if (value === undefined) continue;
+        if (!(WORKING_SPACES as readonly string[]).includes(value)) {
+          fail('color.bad_space', `/sequences/${seq.id}`, `${key} must be one of ${WORKING_SPACES.join(', ')}`);
+        }
+        seq.settings[key] = value;
+      }
+      if (op.linearBlending !== undefined) seq.settings.linearBlending = op.linearBlending;
       // Setting a frame size IS naming the format, so the first clip must not
       // undo it — the same act as create_project's width/height, just later.
       // Renaming or changing the sample rate is not, and leaves the flag alone.

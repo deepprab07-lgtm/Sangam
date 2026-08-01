@@ -192,3 +192,45 @@ measure a size. The replacement counts the run, and `goldens/cases/12-transform.
 records four frames — including **scale 200**, the direction nobody tests,
 where a fit running afterwards produces a *plausible* picture rather than an
 obviously broken one.
+
+## Colour: the fields are reserved, the pipeline is not
+
+The `.sangam` format carries `bitDepth`, `workingSpace`, `outputSpace` and
+`linearBlending` on a sequence, and `inputSpace` and `alphaMode` on a media
+item. **The ffmpeg lane honours none of them.**
+
+They exist anyway, and the reason is the format rule: the document is final from
+day one and only what is underneath changes. Colour is where that really bites.
+A project graded in an *undeclared* space cannot be reinterpreted later without
+changing how it looks, so the fields have to be in before anybody grades
+anything. Reserving them costs a schema revision; adding them afterwards costs
+every project made in between.
+
+What this build actually does, stated once and read from `RENDERER_COLOR`:
+
+| | |
+|---|---|
+| Depth | 8 bits per channel throughout |
+| Management | none — values mean whatever the source encoded them as |
+| Compositing | **YUV**, which is not merely un-linear. It is further from correct than gamma-space compositing, and it is why the Rust compositor's straight-RGBA path needs a mean-error tolerance to be compared against this one at all |
+| Alpha | treated as straight everywhere |
+
+`render/color-policy.ts` turns a document's declarations into the list of ones
+being ignored, each naming what happened **instead** and what the user will
+see — a log source rendering "flat and washed", a premultiplied logo showing a
+"dark fringe". Every export carries that list beside its baked-animation and
+dropped-layer warnings, and `describe_capabilities { section: 'color' }` says
+plainly: *do not tell a user they have an ACES or HDR pipeline.*
+
+Media the sequence does not read raises nothing — an imported-but-unused log
+clip is not a warning about a render that never touched it — and tagging a
+source as `rec709`/`unknown`/`straight` is not a deviation, because that is what
+the renderer already assumes.
+
+**The order this has to be built in.** Linear blending is the highest-value
+single item and it is not the first: it needs the compositor to work in RGB
+before "linear" means anything, which is the wgpu path. Input transforms need a
+working space to transform *into*. Bit depth above 8 needs the same compositor.
+So the sequence is: RGB compositing → a declared working space → linear
+blending → input transforms → depth → output transform. Nothing in the ffmpeg
+lane can be honestly promised before the first of those.

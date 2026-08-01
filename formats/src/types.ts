@@ -34,11 +34,77 @@ export type CaptionTrackId = `cap_${string}`;
 export type CaptionItemId = `w_${string}`;
 export type LinkId = `lk_${string}`;
 
+/**
+ * Colour spaces a SEQUENCE can work or deliver in.
+ *
+ * Reserved ahead of the machinery, deliberately. The `.sangam` rules say the
+ * document format is final from day one and only what is underneath changes,
+ * and colour is the one area where that rule really bites: a project graded in
+ * an undefined space cannot be reinterpreted later without changing how it
+ * looks. Every field below is optional and absent means exactly what this
+ * build already does, so nothing written today becomes wrong.
+ */
+export const WORKING_SPACES = ['rec709', 'srgb', 'rec2020', 'acescct'] as const;
+export type WorkingSpace = (typeof WORKING_SPACES)[number];
+
+/**
+ * What a SOURCE is encoded in, including the log and HDR curves a camera or a
+ * phone produces. `unknown` is honest and is the default: guessing a log curve
+ * and being wrong looks far worse than declining to guess.
+ */
+export const INPUT_SPACES = [
+  'unknown',
+  'rec709',
+  'srgb',
+  'slog3',
+  'vlog',
+  'clog3',
+  'hlg',
+  'pq',
+] as const;
+export type InputSpace = (typeof INPUT_SPACES)[number];
+
+/**
+ * How a source with alpha stores it. Getting this wrong is why a PNG logo
+ * arrives with a black fringe, and it stops being optional the moment track
+ * mattes land.
+ */
+export const ALPHA_MODES = ['straight', 'premultiplied'] as const;
+export type AlphaMode = (typeof ALPHA_MODES)[number];
+
+/** 8 is what this build renders; 16 and 32 are reserved for the GPU compositor. */
+export const BIT_DEPTHS = [8, 16, 32] as const;
+export type BitDepth = (typeof BIT_DEPTHS)[number];
+
 export interface ProjectSettings {
   width: number;
   height: number;
   fps: RationalTime;
   sampleRate: number;
+  /**
+   * Bits per channel. Absent means 8, which is what the ffmpeg lane renders.
+   * 8-bit gradients visibly stair-step and motion graphics is the worst case
+   * for it, so this is the field a glow or a blur will care about first.
+   */
+  bitDepth?: BitDepth;
+  /** What "0.5" means to an effect. Absent means rec709. */
+  workingSpace?: WorkingSpace;
+  /**
+   * The delivery space, separate from the working space, so one grade can
+   * produce an SDR and an HDR master without being regraded. Absent means the
+   * working space.
+   */
+  outputSpace?: WorkingSpace;
+  /**
+   * Composite in linear light rather than in the encoded curve. Blurs, glows
+   * and blend modes are all wrong in gamma space — this is the single setting
+   * that separates a cheap-looking composite from a correct one.
+   *
+   * Absent means false, which is what this build does today and, for the
+   * record, it is worse than gamma: the ffmpeg lane blends in YUV. See
+   * docs/engineering/rendering.md.
+   */
+  linearBlending?: boolean;
 }
 
 /**
@@ -90,6 +156,14 @@ export interface MediaItem {
   hasAudio: boolean;
   /** Optional proxy path (relative), produced for oversized or heavy files. */
   proxy?: string;
+  /**
+   * What this source is encoded in. Absent means `unknown` — the honest
+   * default, because a wrongly assumed log curve looks far worse than an
+   * un-tagged clip.
+   */
+  inputSpace?: InputSpace;
+  /** How this source stores alpha, when it has any. Absent means straight. */
+  alphaMode?: AlphaMode;
   /**
    * The nested sequence this media item stands for. Present exactly when
    * `kind === 'sequence'`; `path` is the placeholder string 'sequence' for
