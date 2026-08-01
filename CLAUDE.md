@@ -641,9 +641,32 @@ BYO API keys always allowed at zero markup.
     binary so the timeout is tested against a process that really hangs).
   - 550 TS tests (48 formats + 276 engine + 31 mcp + 195 desktop) + 4 golden
     cases + 117 Python.
+- **2026-08-01 (fonts): the app ships its own, and Windows text is FIXED.**
+  `assets/fonts/` = Noto Sans + Noto Sans Devanagari (Regular/Bold) + OFL.txt,
+  1.7 MB, ₹0 (Doc 04 asset manifest). `engine/src/render/fonts.ts` resolves
+  at CALL time — the old default was the literal path
+  `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf`, which does not
+  exist on Windows or macOS, so **no title rendered at all on the primary
+  target platform**. `resolveFont(text, requested)` keeps the requested face
+  when it covers the string, else picks the bundled face leaving the fewest
+  characters undrawable, and reports the swap; it runs BEFORE layout because
+  per-character advances must come from the font ffmpeg actually uses.
+  `SANGAM_FONT_DIR` relocates the bundle for a packaged app.
+  - Honest limit: ONE drawtext call means ONE font, and no Noto face carries
+    both Devanagari and Latin, so a layer mixing them draws one script and
+    boxes the other (warned, never silent). Per-run fallback = split by
+    script and draw positioned runs; a renderer change, not a resolver one.
+    Devanagari-only titles and romanized Hinglish both resolve cleanly —
+    verified by rendering नमस्ते दोस्तों and looking at it.
+  - The three kinetic goldens were re-recorded: same words, same pop wave,
+    new default typeface. Compared side by side first.
+  - 556 TS tests (48 formats + 282 engine + 31 mcp + 195 desktop) + 4 golden
+    cases + 117 Python.
 - Phase 2 remaining (needs hardware/dedicated sessions — the ONLY items left):
-  Rust milestones 2-3 (wgpu compositing parity, then the swap behind the
-  command API); real GPU model backends validated on the user's RTX machine
-  (rembg/BiRefNet, RIFE, Real-ESRGAN — code paths exist, guarded).
-- Next: Phase 1 polish (export presets UI, proxies/waveforms) continues alongside
-  Phase 2; then Rust engine hot paths (the performance release).
+  Rust milestone 3 (effect graph, transitions, non-video layers, the wgpu
+  path, then the swap behind the command API); real GPU model backends
+  validated on the user's RTX machine (rembg/BiRefNet, RIFE, Real-ESRGAN —
+  code paths exist, guarded).
+- Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
+  the bundled sample project) and Rust milestone 3. See
+  `docs/product/roadmap-status.md` for the five-minute read on every phase.
