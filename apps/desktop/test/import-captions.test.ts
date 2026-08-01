@@ -11,9 +11,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseSubtitles } from '@sangam/engine';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from '../src/host/handlers.ts';
 import { isCommandError, type CommandMap, type CommandName } from '../src/shared/commands.ts';
 
@@ -121,5 +122,46 @@ describe('import_captions', () => {
       expect(res.error.code).toBe('captions.unreadable');
       expect(res.error.message).toContain('does-not-exist.srt');
     }
+  });
+});
+
+describe('export_captions', () => {
+  it('writes an .srt that parses back to the same words', async () => {
+    const result = await call('export_captions', { fileName: 'out', format: 'srt' });
+    expect(result.fileName).toBe('out.srt');
+    expect(result.format).toBe('srt');
+    expect(result.bytes).toBeGreaterThan(0);
+    const text = await readFile(result.path, 'utf8');
+    // The real round trip: what we wrote is what our own parser reads.
+    const parsed = parseSubtitles(text);
+    expect(parsed.format).toBe('srt');
+    expect(parsed.cues.map((c) => c.text)).toEqual(['kya haal hai doston', 'aaj hum sangam editor']);
+  });
+
+  it('writes an .ass carrying the style, not just the words', async () => {
+    const result = await call('export_captions', { fileName: 'styled', format: 'ass' });
+    expect(result.fileName).toBe('styled.ass');
+    const text = await readFile(result.path, 'utf8');
+    expect(text).toContain('[Script Info]');
+    expect(text).toContain('[V4+ Styles]');
+    expect(result.lineCount).toBeGreaterThan(0);
+    // And it comes back through our own parser.
+    expect(parseSubtitles(text).format).toBe('ass');
+  });
+
+  it('uniquifies instead of destroying a file somebody already sent out', async () => {
+    const first = await call('export_captions', { fileName: 'twice' });
+    const second = await call('export_captions', { fileName: 'twice' });
+    expect(first.fileName).toBe('twice.srt');
+    expect(second.fileName).toBe('twice_2.srt');
+  });
+
+  it('refuses a format it does not write, and a track that is not there', async () => {
+    const bad = await dispatchCommand(handlers, 'export_captions', { format: 'vtt' as 'srt' });
+    expect(isCommandError(bad)).toBe(true);
+    if (isCommandError(bad)) expect(bad.error.code).toBe('bad_args');
+    const missing = await dispatchCommand(handlers, 'export_captions', { captionTrackId: 'cap_nope' });
+    expect(isCommandError(missing)).toBe(true);
+    if (isCommandError(missing)) expect(missing.error.code).toBe('captions.export_failed');
   });
 });

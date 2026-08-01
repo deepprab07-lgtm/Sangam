@@ -19,6 +19,8 @@ import {
   FfmpegRenderer,
   ProjectStore,
   importMedia,
+  generateAss,
+  generateSrt,
   otioDurationSeconds,
   probeMedia,
   sequenceDuration,
@@ -782,6 +784,68 @@ export class ProjectSession {
       warnings: result.warnings,
       dropped: result.dropped,
       roundTrip: false,
+    };
+  }
+
+  /**
+   * Write ONE caption track out as `.srt` or `.ass` — the outbound half of
+   * Doc 01 §6's subtitle interchange.
+   *
+   * A document walk, not a job: `start_export { writeSrt: true }` already
+   * produces a sidecar, but it re-encodes the whole programme to do it, which
+   * is minutes of work for a few kilobytes of text. Uniquified rather than
+   * overwritten, like the OTIO handoff and LUT imports — a second click must
+   * not destroy the file somebody already uploaded.
+   *
+   * ASS is generated from a SEQUENCE rather than a track because that is what
+   * carries the frame size the style positions against; when a specific track
+   * is asked for, the sequence is narrowed to it first so the file contains
+   * that track alone.
+   */
+  async exportCaptions(options: {
+    captionTrackId?: string | undefined;
+    format?: 'srt' | 'ass' | undefined;
+    fileName?: string | undefined;
+    sequence?: string | undefined;
+  }): Promise<{ path: string; fileName: string; format: 'srt' | 'ass'; lineCount: number; bytes: number }> {
+    const format = options.format ?? 'srt';
+    const seq = sequenceOrActive(this.store.doc, options.sequence);
+    const tracks =
+      options.captionTrackId === undefined
+        ? seq.captionTracks
+        : seq.captionTracks.filter((t) => t.id === options.captionTrackId);
+    if (tracks.length === 0) {
+      throw new Error(
+        options.captionTrackId === undefined
+          ? 'this sequence has no caption track to export'
+          : `no caption track ${options.captionTrackId} in this sequence`,
+      );
+    }
+    const track = tracks[0]!;
+    if (track.items.length === 0) throw new Error(`caption track ${track.id} has no words`);
+
+    const requested = options.fileName ?? 'captions';
+    if (requested !== basename(requested) || requested.includes('..') || requested.length === 0) {
+      throw new Error(`fileName must be a plain file name inside exports/, got "${requested}"`);
+    }
+    const stem = requested.replace(/\.(srt|ass|vtt)$/i, '') || 'captions';
+    await mkdir(this.exportsDir, { recursive: true });
+    let target = join(this.exportsDir, `${stem}.${format}`);
+    for (let n = 2; await exists(target); n++) {
+      target = join(this.exportsDir, `${stem}_${n}.${format}`);
+    }
+
+    const text =
+      format === 'srt'
+        ? generateSrt(track)
+        : generateAss({ ...seq, captionTracks: [track] });
+    await writeFile(target, text, 'utf8');
+    return {
+      path: target,
+      fileName: basename(target),
+      format,
+      lineCount: format === 'srt' ? text.split(/\n\n+/).filter((b) => b.trim()).length : text.split('\n').filter((l) => l.startsWith('Dialogue:')).length,
+      bytes: Buffer.byteLength(text, 'utf8'),
     };
   }
 

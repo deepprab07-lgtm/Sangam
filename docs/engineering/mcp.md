@@ -222,6 +222,15 @@ wants one asks the user to save it. Discovery does not need a tool either: an
 unknown `template` reference answers with the list of what IS there (see the
 templates section below).
 
+`export_captions` (write one caption track out as `.srt` or `.ass` without
+encoding the video) is UI-only for a sharper reason: **an agent already has
+it**. `start_export { writeSrt: true }` produces the sidecar, and an agent
+asking for subtitles almost always wants the video too. What it does NOT cover
+is a human who wants the text alone — `start_export` re-encodes the whole
+programme, minutes of work for a few kilobytes — and that is a button, not a
+tool. Its inbound counterpart `import_captions` IS a tool, because there the
+agent has no other route at all.
+
 AI-job tools land in BOTH modes together (the one-command-API rule: the UI,
 the standalone server and the live proxy all reach the same `run_ai_job` /
 `estimate_ai_job` commands). The two most recent:

@@ -785,6 +785,31 @@ export function createHandlers(state: HostState): CommandHandlers {
       };
     }),
 
+    /**
+     * Save a caption track as .srt or .ass without encoding the video — the
+     * outbound half of Doc 01 §6's subtitle interchange. Synchronous, like
+     * export_otio and for the same reason: it is a document walk.
+     *
+     * ONE implementation, shared with the standalone MCP server
+     * (ProjectSession.exportCaptions) — the one-command-API rule.
+     */
+    export_captions: guarded(async (args: Args<'export_captions'>) => {
+      const s = requireSession(state);
+      if (args.format !== undefined && args.format !== 'srt' && args.format !== 'ass') {
+        return commandError('bad_args', `format must be "srt" or "ass", got ${JSON.stringify(args.format)}`);
+      }
+      try {
+        return await s.exportCaptions({
+          ...(args.captionTrackId !== undefined ? { captionTrackId: args.captionTrackId } : {}),
+          ...(args.format !== undefined ? { format: args.format } : {}),
+          ...(args.fileName !== undefined ? { fileName: args.fileName } : {}),
+          ...(args.sequence !== undefined ? { sequence: args.sequence } : {}),
+        });
+      } catch (err) {
+        return commandError('captions.export_failed', (err as Error).message);
+      }
+    }),
+
     set_caption_style: guarded(async (args: Args<'set_caption_style'>) => {
       const s = requireSession(state);
       const styleCheck = captionStyleInput.safeParse(args.style);

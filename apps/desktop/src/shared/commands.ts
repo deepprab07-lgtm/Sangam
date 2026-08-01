@@ -427,6 +427,37 @@ export interface CommandMap {
       warnings?: string[];
     };
   };
+  /**
+   * The outbound half of Doc 01 §6's subtitle interchange: write the caption
+   * track out as a standalone `.srt` or `.ass` without encoding the video.
+   *
+   * `start_export { writeSrt: true }` already produces a sidecar, but it
+   * re-encodes the whole programme to do it — minutes of GPU for a few
+   * kilobytes of text. This is a document walk. Uniquified like every other
+   * thing written into exports/, never overwritten.
+   *
+   * ASS carries the STYLE (font, colour, outline, position, per-word karaoke
+   * timing); SRT carries the words and their line timings and nothing else,
+   * which is what every platform's upload form wants.
+   */
+  export_captions: {
+    args: {
+      /** Which track; omit for the first one in the sequence. */
+      captionTrackId?: string;
+      format?: 'srt' | 'ass';
+      /** Plain file name inside exports/; extension supplied from `format`. */
+      fileName?: string;
+      sequence?: string;
+    };
+    result: {
+      path: string;
+      fileName: string;
+      format: 'srt' | 'ass';
+      /** Cues for SRT (one per line), events for ASS. */
+      lineCount: number;
+      bytes: number;
+    };
+  };
   set_caption_style: {
     args: { captionTrackId: string; style: string };
     result: { ok: boolean };

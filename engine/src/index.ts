@@ -81,6 +81,8 @@ export {
 } from './ducking.js';
 export type { DuckCurve, DuckCurveRequest, DuckOptions, Region, SpeechRange, TimedWord } from './ducking.js';
 export { otioDurationSeconds, toOtio, writeOtio } from './interchange/otio.js';
+export { generateAss, groupCaptionLines } from './render/ass.js';
+export { generateSrt } from './render/srt.js';
 export {
   cuesToWords,
   detectSubtitleFormat,
