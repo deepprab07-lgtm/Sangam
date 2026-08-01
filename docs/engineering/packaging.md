@@ -227,9 +227,17 @@ Fixed the same way as the fonts, one layer at a time:
 
 **Source, not a frozen binary.** PyInstaller would mean a second ~100 MB
 interpreter per platform to run modules that are stdlib-only until a model
-backend is installed, and would break `pip install "sangam-ai-worker[asr]"` —
-the documented upgrade from mock to real. The trade is that these `.py` files
-are readable in an installed copy.
+backend is installed, and would break the upgrade from mock to real. The trade
+is that these `.py` files are readable in an installed copy.
+
+`pyproject.toml` ships beside `src/` for exactly that upgrade: the app told
+people to run `pip install "sangam-ai-worker[asr]"`, and **that package is not
+on PyPI and never was** — the one instruction for turning a mock backend into a
+real model could not be followed by anybody. `models.ts` now composes the line
+at listing time from the ai-worker directory that was actually resolved
+(`installCommand`), so it reads `pip install "…/resources/ai-worker[asr]"` — a
+directory that exists, with the extras declared in it. When nothing resolved it
+says `<the ai-worker directory>` rather than inventing a path.
 
 **Absent stays a supported state.** Every AI command already returns a
 structured "not installed" error, and the launcher checks before pointing

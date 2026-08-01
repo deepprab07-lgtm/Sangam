@@ -238,8 +238,8 @@ console.error(`bundle: ${placements.size} runtime packages` + (nested.length ? `
 //
 //    Source rather than a frozen binary, for the same reasons as the desktop
 //    app: these modules are stdlib-only until a model backend is installed,
-//    and `pip install "sangam-ai-worker[asr]"` is the documented upgrade from
-//    mock to real. Absent is a supported state — the launcher checks before
+//    and `pip install "<bundle>/ai-worker[asr]"` is the documented upgrade
+//    from mock to real. Absent is a supported state — the launcher checks before
 //    publishing the variable, and every AI command already reports "not
 //    installed" rather than crashing.
 const workerSrc = join(ROOT, 'ai-worker', 'src');
@@ -250,6 +250,10 @@ try {
     recursive: true,
     filter: (src) => !src.split(/[/\\]/).includes('__pycache__'),
   });
+  // pyproject.toml too, so `pip install "<bundle>/ai-worker[asr]"` works —
+  // the extras are declared nowhere else an unzipped bundle can see, and
+  // `sangam-ai-worker` is not a published package.
+  await cp(join(ROOT, 'ai-worker', 'pyproject.toml'), join(STAGE, 'ai-worker', 'pyproject.toml'));
   workerPacked = true;
 } catch {
   workerPacked = false;

@@ -64,15 +64,21 @@ extraResources:
   #
   # Source, not a frozen binary. Freezing it (PyInstaller) would mean shipping
   # a second ~100 MB interpreter per platform to run modules that are stdlib
-  # only until a model is installed, and would make `pip install
-  # "sangam-ai-worker[asr]"` — the documented upgrade path from mock to real
-  # backends — impossible. The trade is that these .py files are readable in an
-  # installed copy; the licence-critical parts of the app are not here.
+  # only until a model is installed, and would make the pip upgrade path below
+  # impossible. The trade is that these .py files are readable in an installed
+  # copy; the licence-critical parts of the app are not here.
   #
   # __pycache__ is excluded: it is machine-specific and stale by definition.
   - from: ../../ai-worker/src
     to: ai-worker/src
     filter: ['**/*.py', '!**/__pycache__/**']
+  # pyproject.toml rides along so `pip install "<resources>/ai-worker[asr]"`
+  # — the app's own instruction for turning a mock backend into a real model —
+  # is a command that can actually be run. Without it the extras are declared
+  # nowhere the installed copy can see, and `sangam-ai-worker` is not on PyPI.
+  - from: ../../ai-worker
+    to: ai-worker
+    filter: ['pyproject.toml', 'README.md']
 
 asar: true
 # The engine spawns ffmpeg and reads .cube/.ttf files by path; nothing it

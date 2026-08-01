@@ -48,7 +48,15 @@ export interface ModelEntry {
   /** SPDX-ish licence string. Screened per Doc 02 §7 — nothing GPL/NC here. */
   license: string;
   provider: string;
-  /** The Python extra that has to be installed before the weights matter. */
+  /**
+   * The `pip install` line that has to be run before the weights matter.
+   *
+   * Composed at LISTING time from the extra name and the ai-worker directory
+   * that was actually resolved (`installCommand` below), not written out here.
+   * The static strings used to read `pip install "sangam-ai-worker[asr]"` —
+   * a package name that is not on PyPI, so the one instruction the app gives
+   * for turning a mock into a real model could not be followed by anybody.
+   */
   requires: string;
   /**
    * Download size in bytes, or null when this repo genuinely does not know.
@@ -84,7 +92,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     purpose: 'Hinglish subtitles — Hindi speech to romanized Hinglish with word timestamps (Doc 01 §4.1, the wedge)',
     license: 'Apache-2.0',
     provider: 'Oriserve',
-    requires: 'pip install "sangam-ai-worker[asr]"',
+    requires: 'asr',
     approxBytes: null,
     sizeSource: '',
     sizeLabel:
@@ -101,7 +109,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     purpose: 'Background removal / no-green-screen matte (Doc 01 §4.6)',
     license: 'MIT',
     provider: 'rembg + BiRefNet',
-    requires: 'pip install "sangam-ai-worker[background]"',
+    requires: 'background',
     approxBytes: 900 * MB,
     sizeSource: 'ai-worker/src/sangam_ai/backends/rembg_bg.py ("~900 MB")',
     sizeLabel: '~900 MB — highest edge quality, slow.',
@@ -113,7 +121,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     purpose: 'Faster, softer background matte — the "fast" quality setting',
     license: 'Apache-2.0',
     provider: 'rembg',
-    requires: 'pip install "sangam-ai-worker[background]"',
+    requires: 'background',
     approxBytes: 4 * MB,
     sizeSource: 'ai-worker/src/sangam_ai/backends/rembg_bg.py ("~4 MB")',
     sizeLabel: '~4 MB — several times faster than BiRefNet, softer edges.',
@@ -125,7 +133,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     purpose: 'Local text-to-speech for tts_voiceover (Doc 01 §6)',
     license: 'Apache-2.0',
     provider: 'hexgrad',
-    requires: 'pip install "sangam-ai-worker[tts]"',
+    requires: 'tts',
     approxBytes: null,
     sizeSource: '',
     sizeLabel:
@@ -139,7 +147,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     purpose: 'Smooth 60/90 fps and slow motion (Doc 01 §4.2)',
     license: 'MIT',
     provider: 'Practical-RIFE',
-    requires: 'pip install "sangam-ai-worker[rife]"',
+    requires: 'rife',
     approxBytes: null,
     sizeSource: '',
     sizeLabel: 'not downloadable yet — the GPU inference path is not wired (Phase 2).',
@@ -152,7 +160,7 @@ export const MODEL_REGISTRY: readonly ModelEntry[] = [
     purpose: 'Upscale and detail recovery (Doc 01 §4.2)',
     license: 'BSD-3-Clause',
     provider: 'Real-ESRGAN',
-    requires: 'pip install "sangam-ai-worker[realesrgan]"',
+    requires: 'realesrgan',
     approxBytes: null,
     sizeSource: '',
     sizeLabel: 'not downloadable yet — the GPU inference path is not wired (Phase 2).',
@@ -268,6 +276,25 @@ async function dirBytes(path: string): Promise<number> {
   return total;
 }
 
+/**
+ * The real command for installing an optional backend.
+ *
+ * The worker ships as SOURCE beside the app (packaging.md §2c), and its
+ * `pyproject.toml` rides along precisely so this line works: pip installs a
+ * directory, and the extras are declared there. `sangam-ai-worker` is not a
+ * published package and never was — an instruction nobody can follow is worse
+ * than no instruction, because it reads as a supported path.
+ */
+export function installCommand(extra: string, env: NodeJS.ProcessEnv = process.env): string {
+  const src = env['SANGAM_AI_WORKER'];
+  // The directory pip wants is the one holding pyproject.toml — the PARENT of
+  // the source root the rest of the app points PYTHONPATH at.
+  const root = src !== undefined && src !== '' ? resolve(src, '..') : null;
+  return root === null
+    ? `pip install "<the ai-worker directory>[${extra}]"`
+    : `pip install "${root}[${extra}]"`;
+}
+
 export async function listModels(env: NodeJS.ProcessEnv = process.env): Promise<ModelsReport> {
   const root = modelsRoot(env);
   const models: InstalledModel[] = [];
@@ -288,7 +315,14 @@ export async function listModels(env: NodeJS.ProcessEnv = process.env): Promise<
     const sharesStorageWith = MODEL_REGISTRY.filter(
       (other) => other.id !== entry.id && other.paths.some((p) => entry.paths.includes(p)),
     ).map((other) => other.id);
-    models.push({ ...entry, installed: bytes > 0, bytesOnDisk: bytes, absolutePaths, sharesStorageWith });
+    models.push({
+      ...entry,
+      requires: installCommand(entry.requires, env),
+      installed: bytes > 0,
+      bytesOnDisk: bytes,
+      absolutePaths,
+      sharesStorageWith,
+    });
   }
   let totalBytesOnDisk = 0;
   for (const size of seen.values()) totalBytesOnDisk += size;

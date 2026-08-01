@@ -30,6 +30,7 @@ import {
 } from '../src/host/ffmpeg-runtime.ts';
 import { aiWorkerCandidates, applyAiWorkerRuntime } from '../src/host/ai-worker-runtime.ts';
 import {
+  installCommand,
   MODEL_REGISTRY,
   deleteModel,
   formatBytes,
@@ -403,6 +404,42 @@ describe('ai-worker resolution', () => {
       expect(applied.summary).toContain('ai-worker');
     } finally {
       if (before !== undefined) proc.resourcesPath = before;
+    }
+  });
+});
+
+/**
+ * The instruction for turning a mock backend into a real model.
+ *
+ * It used to read `pip install "sangam-ai-worker[asr]"` — a package that is
+ * not on PyPI, so the app's only advice for enabling real Hinglish ASR was a
+ * command that fails for everyone who tries it.
+ */
+describe('installCommand', () => {
+  it('names the directory that was actually resolved, where pyproject.toml is', () => {
+    // SANGAM_AI_WORKER points at the SOURCE root; pip wants its parent.
+    const line = installCommand('asr', { SANGAM_AI_WORKER: '/opt/Sangam/resources/ai-worker/src' });
+    expect(line).toBe('pip install "/opt/Sangam/resources/ai-worker[asr]"');
+  });
+
+  it('says so rather than inventing a path when nothing resolved', () => {
+    const line = installCommand('tts', {});
+    expect(line).toContain('<the ai-worker directory>');
+    expect(line).toContain('[tts]');
+  });
+
+  it('every registry entry carries a real extra, and listing composes the line', async () => {
+    // The static field is the EXTRA now; a leftover full command would compose
+    // into `pip install "<dir>[pip install ...]"`.
+    for (const entry of MODEL_REGISTRY) {
+      expect(entry.requires).toMatch(/^[a-z]+$/);
+    }
+    const report = await listModels({
+      SANGAM_MODELS_DIR: work,
+      SANGAM_AI_WORKER: '/opt/Sangam/resources/ai-worker/src',
+    });
+    for (const model of report.models) {
+      expect(model.requires).toContain('pip install "/opt/Sangam/resources/ai-worker[');
     }
   });
 });
