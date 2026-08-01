@@ -111,16 +111,34 @@ and milestone 1 (decoder pool + stdio frame service) are done. Milestone 2
 `SANGAM_RUST_FRAMES=1`, plain compositions render at ~6 ms/frame against
 ~110 ms through ffmpeg.
 
-Milestone 3 is the large one and has not started: an effect graph, transitions,
-non-video layers, the wgpu path, and then moving the frame server and export
-behind it. Until that lands, anything with an effect falls back to ffmpeg —
-correct, just slow.
+Milestone 3 is the large one and has **started**. Its first slice is done and
+wired end to end: the compositor renders `color.basic` and `color.lut` (ported
+from the FFmpeg C, two of them byte-for-byte) and composites PNG still layers,
+and the TypeScript client routes graded frames and shape layers to it instead
+of bailing on every effect. A colour-graded 640x360 scrub is **166-173 ms per
+frame spawning ffmpeg against 43-45 ms through the service — 3.9x**, protocol
+framing and PNG encode included.
+
+Eligibility is decided by a `capabilities` request the service answers, asked
+once and cached, so the two sides cannot drift into rendering something the
+client only assumed was supported.
+
+Still on ffmpeg, and each declines by name rather than guessing: blend modes
+(ten are implemented and the operand order now agrees, but nothing has measured
+the pair mode by mode), the generated-LUT effects, adjustment layers,
+transitions, shape masks, captions, text layers, nests. The wgpu path and
+moving export behind the service have not started.
+
+Records: `engine-rs/README.md` (the Rust side) and
+`docs/engineering/rust-path.md` (the routing rules, the golden comparison and
+the numbers).
 
 ## Known-wrong things, filed rather than hidden
 
-- Blending happens in YUV, not RGB. The operand order is now right, but the
-  colour space still differs from `engine-rs/src/compose.rs`, which blends
-  straight RGBA — the parity gate is a mean-error tolerance for that reason.
+- Blending happens in YUV, not RGB. The operand order is now right on both
+  sides, but the colour space still differs from `engine-rs/src/compose.rs`,
+  which blends straight RGBA — the parity gate is a mean-error tolerance for
+  that reason, and it is why a blended clip still declines the fast path.
 - A crop inside a transition window reveals black rather than the layer
   below: `xfade` needs `yuv420p` and flattens the alpha the crop cut.
 - The Rust compositor still crops before the fit, so it serves only
