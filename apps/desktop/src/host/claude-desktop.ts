@@ -131,6 +131,16 @@ async function exists(path: string): Promise<boolean> {
  */
 export function claudeDesktopLocation(): { platform: string; configDir: string | null; note?: string } {
   const platform = process.platform;
+  // Escape hatch for a non-standard install, and the seam the tests use so
+  // they can exercise the real merge/backup/refusal paths on any OS instead of
+  // only the one they happen to run on. An ENVIRONMENT variable, like
+  // SANGAM_NO_HTTP and SANGAM_ALLOW_LOCAL_URL_IMPORT: no command in this API
+  // writes the host's environment, so nothing running inside the app can point
+  // the writer somewhere else. The install path is still confirmed against
+  // whatever this returns (`confirmPath`), so redirecting it does not widen
+  // what a caller can ask for.
+  const override = process.env['SANGAM_CLAUDE_CONFIG_DIR'];
+  if (override !== undefined && override !== '') return { platform, configDir: resolve(override) };
   if (platform === 'win32') {
     const appData = process.env['APPDATA'];
     const base = appData !== undefined && appData !== '' ? appData : join(homedir(), 'AppData', 'Roaming');

@@ -1,0 +1,163 @@
+/* Claude Desktop / MCP setup — the Settings row and its dialog.
+ *
+ * Doc 04's red discipline: red appears on exactly two things here — the "on"
+ * dot beside a live command API (active + Claude presence, which is what this
+ * switch is for) and the one primary action. The "off" state is muted grey,
+ * never a second colour, and every red state carries a word beside it so the
+ * colour is never the only cue (Doc 04 §8). */
+
+.mcp-note {
+  margin: -4px 0 0 22px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  border-left: 2px solid var(--border);
+  padding-left: 8px;
+}
+
+.mcp-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mcp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border);
+  flex: none;
+}
+
+.mcp-state.on .mcp-dot {
+  background: var(--red);
+}
+
+/* The dialog rides onboarding.css's scrim + card. */
+.mcp-card {
+  width: min(680px, 100%);
+}
+
+.mcp-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.mcp-fact {
+  display: grid;
+  grid-template-columns: 130px 1fr;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.mcp-fact dt {
+  color: var(--text-muted);
+}
+
+.mcp-fact dd {
+  margin: 0;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.mcp-fact dd.mono {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  user-select: all;
+}
+
+.mcp-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mcp-section-head h3 {
+  margin: 0;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.mcp-section-head button {
+  margin-left: auto;
+}
+
+.mcp-code {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre;
+  user-select: all;
+}
+
+.mcp-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.mcp-notes li {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+}
+
+.mcp-notes li > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+/* Outcome of an install: the shape (icon) carries the meaning, the colour only
+   reinforces it. Failure is NOT red — red is reserved, and a failure line is
+   body text that has to stay readable (Doc 04 §8). */
+.mcp-result {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 6px);
+  background: var(--bg-raised);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.mcp-result.ok > svg {
+  color: var(--success);
+  flex: none;
+  margin-top: 2px;
+}
+
+.mcp-result.bad > svg {
+  color: var(--text-muted);
+  flex: none;
+  margin-top: 2px;
+}
+
+.mcp-result span {
+  min-width: 0;
+  word-break: break-word;
+}
