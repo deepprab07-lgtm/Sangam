@@ -1237,3 +1237,35 @@ changelog written from commit subjects would lose.
     caller does. Both modes now agree with the host command.
   - 1243 TS tests (89 formats + 561 engine + 129 mcp + 464 desktop, 1 skipped)
     + 15 golden cases. `docs/engineering/media.md` is new.
+
+- **2026-08-01 (source timecode): the last cheap item on the build order, and
+  what makes the new masters an actual hand-off.** A client's notes, a chapter
+  list and a colourist's conform are all conversations in timecode; a ProRes
+  master that starts at 00:00:00:00 when the timeline starts at 01:00:00:00
+  puts every one of those notes an hour out.
+  - `MediaItem.startTimecode` read at import from a `tmcd` stream, a
+    format-level tag or a video-stream tag — which one is a property of the
+    CAMERA, not the format. **Absent when the file has none**, because an
+    invented 00:00:00:00 is indistinguishable from a real one and a conform
+    against it would look right and be wrong.
+  - `ProjectSettings.startTimecode` for the sequence, `sourceTimecodeIn` on
+    every clip in `get_clip`, `set_media_props` / `set_sequence_props` to set
+    them, and `-timecode` on every export defaulting to the sequence's own —
+    an export that needed it passed by hand is one somebody forgets on the
+    take that matters.
+  - **`formats/src/timecode.ts` is integer arithmetic on FRAME NUMBERS**, never
+    seconds: going through a float is how a long timeline lands one frame out.
+    Drop frame is done properly — the SEPARATOR carries the flag (`;` vs `:`,
+    108 frames an hour apart), a label drop frame skips is REFUSED rather than
+    rounded to a neighbour, and a `;` on 25 fps is refused rather than read as
+    non-drop. 23.976 has base 24 and no drop-frame form.
+  - The test **round-trips every frame of an hour at 29.97 drop** and ten
+    minutes at 59.94. A hand-written table only covers the cases somebody
+    thought of; the walk covers the 54 minute boundaries, the six ten-minute
+    exemptions and the hour rollover without anybody having to think of them.
+    The first hand-derived implementation was right for the first minute and
+    wrong at 01:00:00;00, which is exactly what that test is for.
+  - Still missing, and named: a timecode BURN-IN effect and a timecode-mode
+    readout in the timeline.
+  - 1266 TS tests (102 formats + 571 engine + 129 mcp + 464 desktop, 1 skipped)
+    + 15 golden cases.

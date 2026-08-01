@@ -233,7 +233,14 @@ export interface TimelineSummary {
   sequenceName?: string;
   /** Every sequence in the project, one line each. */
   sequences?: SequenceBrief[];
-  settings: { width: number; height: number; fps: string; sampleRate: number };
+  settings: {
+    width: number;
+    height: number;
+    fps: string;
+    sampleRate: number;
+    /** Timecode of the sequence's first frame; absent means 00:00:00:00. */
+    startTimecode?: string;
+  };
   durationSeconds: number;
   mediaCount: number;
   tracks: Array<{
@@ -402,6 +409,9 @@ export function summarizeTimeline(
       height: seq.settings.height,
       fps: `${seq.settings.fps.num}/${seq.settings.fps.den}`,
       sampleRate: seq.settings.sampleRate,
+      ...(seq.settings.startTimecode !== undefined
+        ? { startTimecode: seq.settings.startTimecode }
+        : {}),
     },
     durationSeconds: toSeconds(sequenceDuration(doc, seq)),
     mediaCount: Object.keys(doc.media).length,

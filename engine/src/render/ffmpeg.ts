@@ -1182,6 +1182,7 @@ export function buildEncodeArgs(
     | 'alpha'
     | 'proresProfile'
     | 'dnxhrProfile'
+    | 'startTimecode'
   >,
   sequenceSampleRate: number,
 ): string[] {
@@ -1280,6 +1281,21 @@ export function buildEncodeArgs(
 
   if (format === 'mp4' || format === 'mov') {
     args.push('-movflags', '+faststart');
+  }
+
+  /*
+   * The sequence's start timecode, written into the file.
+   *
+   * This is what makes a master a hand-off rather than a video: a colourist,
+   * a broadcaster and anybody reading a client's notes are all working in
+   * timecode, and a file that starts at 00:00:00:00 when the timeline starts
+   * at 01:00:00:00 puts every note an hour out.
+   *
+   * ffmpeg wants the drop-frame form with `;`, which is the same convention
+   * the document uses, so the string passes through unchanged.
+   */
+  if (req.startTimecode !== undefined && req.startTimecode !== '') {
+    args.push('-timecode', req.startTimecode);
   }
 
   /*
@@ -2958,7 +2974,18 @@ export class FfmpegRenderer implements Renderer {
         '[vout]',
         '-map',
         '[aout]',
-        ...buildEncodeArgs(req, sampleRate),
+        // The sequence's own start timecode is the default, so an export
+        // inherits it without anybody having to remember. An explicit
+        // req.startTimecode still wins.
+        ...buildEncodeArgs(
+          {
+            ...req,
+            ...(req.startTimecode === undefined && seq.settings.startTimecode !== undefined
+              ? { startTimecode: seq.settings.startTimecode }
+              : {}),
+          },
+          sampleRate,
+        ),
         req.outputPath,
       );
       await luts.writeAll();

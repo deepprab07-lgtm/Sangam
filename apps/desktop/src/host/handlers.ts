@@ -921,6 +921,7 @@ export function createHandlers(state: HostState): CommandHandlers {
         'audioChannels',
         'loudnessTargetLufs',
         'loudnessTruePeakDb',
+        'startTimecode',
         'writeSrt',
         'burnCaptions',
         'overwrite',

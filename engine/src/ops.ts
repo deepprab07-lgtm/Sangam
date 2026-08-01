@@ -78,6 +78,10 @@ import {
   RANGE_UNITS,
   SHAPE_KINDS,
   type SangamTemplate,
+  TimecodeError,
+  isTimecode,
+  timecodeFormat,
+  timecodeToFrames,
 } from '@sangam/formats';
 import { KINETIC_STYLES } from './kinetic.js';
 import { audioTracks, sequenceDuration } from './timeline.js';
@@ -639,6 +643,16 @@ export type EditOp =
       workingSpace?: WorkingSpace;
       outputSpace?: WorkingSpace;
       linearBlending?: boolean;
+      /**
+       * Timecode of the sequence's first frame, e.g. `01:00:00:00` — the
+       * broadcast convention, which leaves an hour of room for bars, tone and
+       * a countdown ahead of the programme. `null` restores 00:00:00:00.
+       *
+       * REFUSED at this sequence's frame rate, not merely shape-checked: at
+       * 29.97 drop frame `00:01:00;00` is a label that does not exist, and
+       * accepting it would put every timecode after it one frame out.
+       */
+      startTimecode?: string | null;
     }
   | {
       /**
@@ -654,6 +668,12 @@ export type EditOp =
       media: string;
       inputSpace?: InputSpace;
       alphaMode?: AlphaMode;
+      /**
+       * SMPTE source timecode at the file's first frame. Set it when the file
+       * carries none and the paperwork does — a conform is a conversation in
+       * timecode, and a clip with none cannot join it. `null` clears it.
+       */
+      startTimecode?: string | null;
     }
   | {
       /**
@@ -1576,6 +1596,23 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         }
         media!.alphaMode = op.alphaMode;
       }
+      if (op.startTimecode !== undefined) {
+        if (op.startTimecode === null) delete media!.startTimecode;
+        else {
+          // Shape only. Whether the LABEL exists at this rate (drop frame
+          // skips two per minute) is a question for the sequence's rate, which
+          // a media item does not have — `timecodeToFrames` answers it where
+          // the rate is known, and refuses there.
+          if (!isTimecode(op.startTimecode)) {
+            fail(
+              'timecode.malformed',
+              `/media/${op.media}`,
+              `"${op.startTimecode}" is not a timecode — expected HH:MM:SS:FF (or ;FF for drop frame)`,
+            );
+          }
+          media!.startTimecode = op.startTimecode.trim();
+        }
+      }
       return result;
     }
 
@@ -1614,6 +1651,22 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         seq.settings[key] = value;
       }
       if (op.linearBlending !== undefined) seq.settings.linearBlending = op.linearBlending;
+      if (op.startTimecode !== undefined) {
+        if (op.startTimecode === null) delete seq.settings.startTimecode;
+        else {
+          const fps = op.fps ?? seq.settings.fps;
+          try {
+            timecodeToFrames(op.startTimecode, timecodeFormat(fps.num / fps.den));
+          } catch (err) {
+            fail(
+              err instanceof TimecodeError ? err.code : 'timecode.malformed',
+              `/sequences/${seq.id}`,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+          seq.settings.startTimecode = op.startTimecode.trim();
+        }
+      }
       // Setting a frame size IS naming the format, so the first clip must not
       // undo it — the same act as create_project's width/height, just later.
       // Renaming or changing the sample rate is not, and leaves the flag alone.

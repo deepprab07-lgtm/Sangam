@@ -22,6 +22,7 @@ import {
   applySgfxRuntime,
   findRelinkCandidates,
   mediaOnline,
+  sourceTimecodeAt,
   ffmpegBin,
   ffprobeBin,
   cuesToWords,
@@ -158,7 +159,7 @@ function mediaSummary(item: MediaItem): Record<string, unknown> {
   };
 }
 
-function clipDetail(clip: Clip): Record<string, unknown> {
+function clipDetail(clip: Clip, media?: MediaItem): Record<string, unknown> {
   return {
     id: clip.id,
     track: clip.track,
@@ -177,6 +178,16 @@ function clipDetail(clip: Clip): Record<string, unknown> {
     // by another layer must be TOLD, and an absent key reads as "not asked"
     // rather than "not cut".
     trackMatte: clip.trackMatte ?? null,
+    // WHICH FRAME OF THE ORIGINAL this is — the question a client's note, a
+    // chapter list and a colourist's conform are all asking. Absent when the
+    // source carries no timecode, which is most consumer footage; inventing
+    // 00:00:00:00 would be indistinguishable from a real one.
+    ...(media !== undefined
+      ? (() => {
+          const tc = sourceTimecodeAt(media, clip.in);
+          return tc !== undefined ? { sourceTimecodeIn: tc } : {};
+        })()
+      : {}),
     fx: clip.fx,
   };
 }
@@ -196,7 +207,7 @@ function timelineDetail(doc: SangamDocument, sequence?: string): Record<string, 
       clips: track.clips
         .map((cid) => doc.clips[cid])
         .filter((c): c is Clip => c !== undefined)
-        .map(clipDetail),
+        .map((c) => clipDetail(c, doc.media[c.media])),
     })),
     captionTracks: seq.captionTracks.map((cap) => ({
       id: cap.id,
@@ -336,7 +347,7 @@ export function createServer(): McpServer {
       const clip = s.store.doc.clips[args.clipId];
       if (!clip) return errorResult(`unknown clip ${args.clipId} — call get_project_summary`);
       const media = s.store.doc.media[clip.media];
-      return jsonResult({ clip: clipDetail(clip), media: media ? mediaSummary(media) : null });
+      return jsonResult({ clip: clipDetail(clip, media), media: media ? mediaSummary(media) : null });
     }),
   );
 
@@ -1183,6 +1194,14 @@ export function createServer(): McpServer {
           .max(0)
           .optional()
           .describe('True-peak ceiling in dBTP for that normalization (default -1.0).'),
+        startTimecode: z
+          .string()
+          .optional()
+          .describe(
+            'Timecode for the output’s first frame, e.g. 01:00:00:00 (;00 = drop frame). ' +
+              'Defaults to the sequence’s own start timecode — what makes a master a hand-off ' +
+              'rather than a video, because a client’s notes are written in it.',
+          ),
         writeSrt: z.boolean().optional().describe('Also write SRT sidecar(s) (default false).'),
         burnCaptions: z.boolean().optional().describe('Burn captions into the picture (default true).'),
         overwrite: z.boolean().optional().describe('Allow replacing an existing output file (default false).'),
@@ -1206,6 +1225,7 @@ export function createServer(): McpServer {
         audioChannels?: 1 | 2 | undefined;
         loudnessTargetLufs?: number | undefined;
         loudnessTruePeakDb?: number | undefined;
+        startTimecode?: string | undefined;
         writeSrt?: boolean | undefined;
         burnCaptions?: boolean | undefined;
         overwrite?: boolean | undefined;
@@ -1699,7 +1719,7 @@ export function createServer(): McpServer {
       const clip = s.store.doc.clips[clipId];
       if (!clip) throw new Error(`unknown clip ${clipId}`);
       const media = s.store.doc.media[clip.media];
-      return { clip: clipDetail(clip), media: media ? mediaSummary(media) : null };
+      return { clip: clipDetail(clip, media), media: media ? mediaSummary(media) : null };
     },
     get_selection: async () => ({
       hasSelection: false,

@@ -1307,7 +1307,7 @@ Appendix A.1 lists what already ships. These are the remainder.
 | **Variable frame rate detection and conform** | Phone and mirrorless footage. The most common cause of drift in real projects | pipeline |
 | **Alpha interpretation on import** (straight vs premultiplied) | Get it wrong and every PNG logo has a black fringe. Not optional once track mattes land | op |
 | Pixel aspect ratio | Anamorphic and legacy SD. Masks store frame fractions (good); PAR is undefined | format |
-| Source timecode, drop-frame, display and burn-in | Rational `{num,den}` is better maths, but **TC is the lingua franca of every note, review and hand-off** | format + effect |
+| ~~Source timecode, drop-frame~~ **BUILT** (display and burn-in are not) | Read at import, `sourceTimecodeIn` per clip, a sequence start, and `-timecode` on every export. Drop frame is real arithmetic with an exhaustive round-trip test. What is missing is a timecode BURN-IN effect and a timecode-mode readout in the UI | effect + ui |
 | Subclips | A named in/out region of a source, as its own bin item | op |
 | Ingest with checksum verification | Card offload that can prove nothing was lost | tool |
 | Project manager / consolidate / collect | Trim a project to used media and hand it over | tool |
@@ -1475,7 +1475,7 @@ stated user, in order:
 | 8 | **Variable fonts + OpenType Devanagari shaping** | Directly load-bearing for the stated wedge |
 | 9 | **Multicam with waveform sync** | Largest editorial absence, and an agent is unusually good at it |
 | ~~10~~ | ~~**Relink / offline media**~~ **DONE** | A missing file renders a MEDIA OFFLINE card instead of nothing, `list_media` reports `online` and finds candidates in a folder you name, and `relink_media` is an ordinary undoable op |
-| 11 | **Source timecode** | Cheap, and review, chapters, notes and hand-off all depend on it |
+| ~~11~~ | ~~**Source timecode**~~ **DONE** | Read at import, offset per clip (`sourceTimecodeIn`), settable on media and sequences, and written into every export. Drop frame included, with an exhaustive round-trip test |
 | 12 | **Audio submix routing + track volume** | The architecture that makes the six proposed processors worth having |
 
 ---
@@ -1550,6 +1550,12 @@ templates built from selected clips, auto-exposing every `text.basic` layer as
 a text slot and the palette as colour slots. **This is substantially the
 "save an effect stack and reuse it" feature**; what it lacks is exposed numeric
 controls, which is §12.8's expression controls.
+
+**Timecode**: SMPTE source timecode read at import, `sourceTimecodeIn` on
+every clip, a sequence start (`01:00:00:00` broadcast-style), and `-timecode`
+written into every export. **Drop frame** is real arithmetic in
+`formats/src/timecode.ts` — the separator carries the flag, skipped labels are
+refused, and the test round-trips every frame of an hour at 29.97.
 
 **Media management**: `online` per item (checked, never stored), a MEDIA
 OFFLINE card that names the missing file instead of a failed render,

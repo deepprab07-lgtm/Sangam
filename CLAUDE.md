@@ -309,8 +309,8 @@ mattes** are in; the colour fields are
 reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
 none of them. Export now
 reaches a professional pipeline: **ProRes, DNxHR, lossless Animation and ALPHA**
-(ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. A moved drive is
-recoverable rather than fatal: media reports `online`, a missing file renders a
+(ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. **Source timecode** is read at import, offset per clip, and written into every
+export, drop frame included. A moved drive is recoverable rather than fatal: media reports `online`, a missing file renders a
 MEDIA OFFLINE card naming it, and `relink_media` is an undoable op. Still open
 and structural: **colour management is a FORMAT decision and the only
 unretrofittable one**; nothing stabilises anything; no MXF. **Appendix A of that file

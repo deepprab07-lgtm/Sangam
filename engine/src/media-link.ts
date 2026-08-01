@@ -26,7 +26,13 @@
 
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, resolve } from 'node:path';
-import type { MediaItem, SangamDocument } from '@sangam/formats';
+import {
+  framesToTimecode,
+  timecodeFormat,
+  timecodeToFrames,
+  type MediaItem,
+  type SangamDocument,
+} from '@sangam/formats';
 
 /**
  * Media kinds that are not files. A shape layer has no path to lose, so
@@ -159,4 +165,38 @@ export function findRelinkCandidates(
   // Exact matches first, so a caller taking the head of the list per media id
   // gets the best one without having to sort itself.
   return out.sort((a, b) => (a.match === b.match ? 0 : a.match === 'exact' ? -1 : 1));
+}
+
+
+/**
+ * The SOURCE TIMECODE at a clip's in-point.
+ *
+ * "Which frame of the original is this" — the question a client's note, a
+ * chapter list and a colourist's conform are all asking. Absent when the file
+ * carries no timecode, which is most consumer footage: inventing 00:00:00:00
+ * would be indistinguishable from a real one, and a conform against it would
+ * look right and be wrong.
+ *
+ * Frame arithmetic, never seconds: `in` is a rational, the label is a frame
+ * index, and going through a float is how a long timeline lands a frame out.
+ */
+export function sourceTimecodeAt(
+  media: Pick<MediaItem, 'startTimecode' | 'fps'>,
+  inPoint: { num: number; den: number },
+  fallbackFps?: { num: number; den: number },
+): string | undefined {
+  if (media.startTimecode === undefined) return undefined;
+  const fps = media.fps ?? fallbackFps;
+  if (fps === undefined || fps.den === 0) return undefined;
+  const rate = fps.num / fps.den;
+  try {
+    const fmt = timecodeFormat(rate, media.startTimecode.includes(';'));
+    const startFrames = timecodeToFrames(media.startTimecode, fmt);
+    const offset = Math.round((inPoint.num / inPoint.den) * rate);
+    return framesToTimecode(startFrames + offset, fmt);
+  } catch {
+    // A source whose timecode this build cannot read is reported as ABSENT
+    // rather than as a guess. The document keeps the string either way.
+    return undefined;
+  }
 }

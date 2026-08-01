@@ -103,6 +103,16 @@ export const editOpInput = z.discriminatedUnion('op', [
     workingSpace: z.enum(['rec709', 'srgb', 'rec2020', 'acescct']).optional(),
     outputSpace: z.enum(['rec709', 'srgb', 'rec2020', 'acescct']).optional(),
     linearBlending: z.boolean().optional(),
+    startTimecode: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'Timecode of the sequence’s FIRST FRAME, e.g. 01:00:00:00 — the broadcast convention, ' +
+          'which leaves an hour ahead of the programme for bars and a countdown. Checked against ' +
+          'this sequence’s rate: at 29.97 drop frame, 00:01:00;00 is a label that does not exist. ' +
+          'null restores 00:00:00:00.',
+      ),
   }),
   z.object({
     op: z.literal('set_media_props'),
@@ -113,6 +123,14 @@ export const editOpInput = z.discriminatedUnion('op', [
       .optional()
       .describe('What the source is encoded in. Do not guess a log curve — "unknown" is honest.'),
     alphaMode: z.enum(['straight', 'premultiplied']).optional(),
+    startTimecode: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'SMPTE source timecode at the file’s first frame, e.g. 10:31:44:02 (;02 = drop frame). ' +
+          'Set it when the file carries none and the paperwork does; null clears it.',
+      ),
   }),
   z.object({
     op: z.literal('set_active_sequence'),
@@ -604,6 +622,7 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.workingSpace !== undefined) out.workingSpace = input.workingSpace;
       if (input.outputSpace !== undefined) out.outputSpace = input.outputSpace;
       if (input.linearBlending !== undefined) out.linearBlending = input.linearBlending;
+      if (input.startTimecode !== undefined) out.startTimecode = input.startTimecode;
       return out;
     }
     case 'set_media_props': {
@@ -614,6 +633,7 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.opId !== undefined) out.opId = input.opId;
       if (input.inputSpace !== undefined) out.inputSpace = input.inputSpace;
       if (input.alphaMode !== undefined) out.alphaMode = input.alphaMode;
+      if (input.startTimecode !== undefined) out.startTimecode = input.startTimecode;
       return out;
     }
     case 'add_nested_clip': {

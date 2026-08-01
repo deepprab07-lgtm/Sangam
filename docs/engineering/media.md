@@ -76,3 +76,53 @@ the result directly — **a tool's result shape is an API**, and the only thing
 that caught it was a test that consumed the tool the way a caller does. Both
 modes now agree with the host command, which is the shape they should have
 shared in the first place.
+
+
+# Source timecode
+
+`MediaItem.startTimecode` is the SMPTE label of the file's first frame, read at
+import from wherever the container put it — a `tmcd` stream (QuickTime, MXF), a
+format-level tag (MP4, MKV) or a video-stream tag, because which one is a
+property of the camera rather than of the format.
+
+**Absent when the file has none.** Most consumer footage carries no timecode,
+and an invented `00:00:00:00` is indistinguishable from a real one — a conform
+against it would look right and be wrong.
+
+`ProjectSettings.startTimecode` is the sequence's first frame, conventionally
+`01:00:00:00`: an hour of room ahead of the programme for bars, tone and a
+countdown, none of it carrying a negative timecode.
+
+`sourceTimecodeAt(media, clip.in)` answers "which frame of the ORIGINAL is
+this", which is what a client's note, a chapter list and a colourist's conform
+are all asking. It is on every clip in `get_clip` as `sourceTimecodeIn`.
+
+**The export writes it** (`-timecode`), defaulting to the sequence's own, so a
+master carries it without anybody having to remember. That is most of what
+separates a hand-off from a video: a file starting at 00:00:00:00 when the
+timeline starts at 01:00:00:00 puts every note an hour out.
+
+## Drop frame, and why it is its own module
+
+`formats/src/timecode.ts` is integer arithmetic on FRAME NUMBERS, never
+seconds — going through a float is how a long timeline lands one frame out.
+
+NTSC runs at 30000/1001, so a counter ticking 30 per second drifts ~3.6 s per
+hour ahead of the clock. Drop frame fixes the LABEL: it skips `;00` and `;01`
+at the top of every minute except every tenth. No frames are dropped; two
+labels are never used.
+
+- **The separator carries the flag**, as it does industry-wide: `01:00:00:00`
+  is non-drop, `01:00:00;00` is drop. Parsing reads the SEPARATOR, not the
+  caller's format — the same digits are 108 frames apart otherwise.
+- **A skipped label is refused** (`timecode.dropped_label`). `00:01:00;00` is
+  not a moment; answering with the frame before or after is a one-frame
+  conform error nobody traces back.
+- **Drop frame on 25 fps is refused** (`timecode.no_drop_frame`) rather than
+  read as non-drop.
+- 23.976 has base 24 and NO drop-frame form. Film rates never did.
+
+The test walks **every frame of an hour at 29.97 drop** and round-trips it,
+plus ten minutes at 59.94. A hand-written table only covers the cases somebody
+thought of; the walk covers the 54 minute boundaries, the six ten-minute
+exemptions and the hour rollover without anybody having to.

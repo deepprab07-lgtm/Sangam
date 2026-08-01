@@ -45,6 +45,8 @@ const projectSettings = {
     height: { type: 'integer', minimum: 16, maximum: 16384 },
     fps: positiveRationalTime,
     sampleRate: { type: 'integer', enum: [44100, 48000, 96000] },
+    /** Timecode of the sequence's first frame; `;` = drop frame. */
+    startTimecode: { type: 'string', pattern: '^\\d{2,3}:[0-5]\\d:[0-5]\\d[:;.]\\d{2,3}$' },
     // Colour, reserved ahead of the machinery (types.ts explains why). Every
     // one is optional and absent means what this build already does, so a
     // document written before they existed stays valid.
@@ -162,6 +164,8 @@ export const SANGAM_SCHEMA_V2 = {
           proxy: { type: 'string' },
           /** File size at import; the relink disambiguator. See types.ts. */
           sizeBytes: { type: 'integer', minimum: 0 },
+          /** SMPTE source timecode at the first frame; `;` = drop frame. */
+          startTimecode: { type: 'string', pattern: '^\\d{2,3}:[0-5]\\d:[0-5]\\d[:;.]\\d{2,3}$' },
           inputSpace: {
             enum: ['unknown', 'rec709', 'srgb', 'slog3', 'vlog', 'clog3', 'hlg', 'pq'],
           },

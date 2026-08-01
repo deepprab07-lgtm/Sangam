@@ -533,6 +533,12 @@ export interface CommandMap {
       loudnessTargetLufs?: number;
       /** True-peak ceiling in dBTP for that normalization (default -1.0). */
       loudnessTruePeakDb?: number;
+      /**
+       * Timecode for the output's FIRST FRAME, e.g. `01:00:00:00`. Defaults to
+       * the sequence's own `startTimecode` — what makes a master a hand-off
+       * rather than a video, because a client's notes are written in it.
+       */
+      startTimecode?: string;
       writeSrt?: boolean;
       burnCaptions?: boolean;
       overwrite?: boolean;

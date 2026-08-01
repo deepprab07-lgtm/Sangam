@@ -148,6 +148,14 @@ export interface ExportRequest extends SequenceScoped {
   loudnessTargetLufs?: number;
   /** True-peak ceiling in dBTP for that normalization (default −1.0). */
   loudnessTruePeakDb?: number;
+  /**
+   * SMPTE timecode for the output's first frame, e.g. `01:00:00:00`.
+   *
+   * Defaults to the sequence's own `startTimecode` when it has one. What makes
+   * a master a hand-off rather than a video: a file that starts at 00:00:00:00
+   * when the timeline starts at 01:00:00:00 puts every note an hour out.
+   */
+  startTimecode?: string;
   /** Also write an SRT sidecar next to the output for each caption track. */
   writeSrt?: boolean;
   /** Burn captions into the picture (default true). */

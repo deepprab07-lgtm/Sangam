@@ -82,6 +82,16 @@ export interface ProjectSettings {
   fps: RationalTime;
   sampleRate: number;
   /**
+   * The timecode of the sequence's FIRST FRAME, e.g. `01:00:00:00`. Absent
+   * means `00:00:00:00`.
+   *
+   * An hour is the broadcast convention, and not an arbitrary one: starting at
+   * 01:00:00:00 leaves room for bars, tone and a countdown before the
+   * programme without any of it carrying a negative timecode. The separator
+   * decides drop frame, and at 29.97 the default is drop.
+   */
+  startTimecode?: string;
+  /**
    * Bits per channel. Absent means 8, which is what the ffmpeg lane renders.
    * 8-bit gradients visibly stair-step and motion graphics is the worst case
    * for it, so this is the field a glow or a blur will care about first.
@@ -171,6 +181,16 @@ export interface MediaItem {
    * this is a disambiguator rather than a proof.
    */
   sizeBytes?: number;
+  /**
+   * SOURCE TIMECODE at the file's first frame, e.g. `10:31:44:02` (or
+   * `;02` for drop frame). Read from the file's `tmcd` track at import; absent
+   * when the file carries none, which is most consumer footage.
+   *
+   * This is what a client's notes, a chapter list and a colourist's conform
+   * are all written in, and it is why `get_clip` can answer "which frame of
+   * the original is this" rather than only "how far into the clip".
+   */
+  startTimecode?: string;
   /**
    * What this source is encoded in. Absent means `unknown` — the honest
    * default, because a wrongly assumed log curve looks far worse than an

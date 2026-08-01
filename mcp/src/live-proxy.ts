@@ -496,6 +496,7 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         proresProfile: z.enum(['proxy', 'lt', 'standard', 'hq', '4444', '4444xq']).optional(),
         dnxhrProfile: z.enum(['lb', 'sq', 'hq', 'hqx', '444']).optional(),
         alpha: z.boolean().optional(),
+        startTimecode: z.string().optional(),
         format: z.enum(['mp4', 'mov', 'mkv', 'webm']).optional(),
         fps: z.number().positive().optional(),
         fpsMode: z.enum(['duplicate', 'interpolate']).optional(),

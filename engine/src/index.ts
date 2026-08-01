@@ -21,6 +21,7 @@ export {
   mediaAbsolutePath,
   mediaOnline,
   offlineMedia,
+  sourceTimecodeAt,
 } from './media-link.js';
 export type { RelinkCandidate } from './media-link.js';
 export type { TimelineSummary, SequenceBrief, SourceWord } from './timeline.js';

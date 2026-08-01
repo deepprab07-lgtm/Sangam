@@ -16,6 +16,7 @@ import {
   type MediaItem,
   type MediaKind,
   type SangamDocument,
+  isTimecode,
 } from '@sangam/formats';
 import { ffprobeBin } from './render/bin.js';
 
@@ -37,11 +38,31 @@ interface FfprobeStream {
   height?: number;
   r_frame_rate?: string;
   duration?: string;
+  tags?: Record<string, string>;
 }
 
 interface FfprobeResult {
   streams?: FfprobeStream[];
-  format?: { duration?: string; format_name?: string };
+  format?: { duration?: string; format_name?: string; tags?: Record<string, string> };
+}
+
+/**
+ * The file's source timecode, from wherever this container put it.
+ *
+ * QuickTime and MXF carry it on a `tmcd` stream; MP4 and MKV usually put it in
+ * a format-level tag; some cameras write it on the video stream. All three are
+ * checked because "which one" is a property of the camera, not of the format,
+ * and missing it means a clip that cannot be conformed.
+ */
+function readTimecode(probed: FfprobeResult, streams: FfprobeStream[]): string | undefined {
+  const candidates = [
+    probed.format?.tags?.['timecode'],
+    ...streams.map((st) => st.tags?.['timecode']),
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === 'string' && isTimecode(raw)) return raw.trim();
+  }
+  return undefined;
 }
 
 function parseFrameRate(raw: string | undefined): { num: number; den: number } | undefined {
@@ -109,6 +130,11 @@ export async function probeMedia(path: string): Promise<Omit<MediaItem, 'id'>> {
   } catch {
     /* leave absent */
   }
+  // Absent rather than invented. Most consumer footage carries no timecode,
+  // and a made-up 00:00:00:00 would be indistinguishable from a real one — so
+  // a conform against it would look right and be wrong.
+  const tc = readTimecode(probed, streams);
+  if (tc !== undefined) item.startTimecode = tc;
   const fps = parseFrameRate(video?.r_frame_rate);
   if (fps && kind === 'video') item.fps = fps;
   return item;
