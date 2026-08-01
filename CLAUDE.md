@@ -341,6 +341,14 @@ Hard-won, and not obvious from the code:
   a "vertical Short" that came back 16:9, live mode rejecting the URL its own
   manifest told you to paste, an installed app hunting the Python worker
   inside its own asar, `transform.scale` doing nothing whatsoever.
+- **A brightness threshold is not an extent measurement.** Finding "where the
+  layer starts" by scanning for the first pixel above a threshold works on
+  colour bars and lies on real footage: the sample clip opens on a shadowed
+  cabin, and 33 columns of genuine picture read as black. That nearly became a
+  filed anchor-point bug. Measure extent against a BRIGHT source of the same
+  shape, or by differencing against a render with the layer absent.
+- **`SANGAM_DUMP_FILTERS=1` prints the filter graph.** Reading the graph that
+  actually ran settles in a minute what deriving it a third time does not.
 - **A test that samples two points cannot measure a size.** The transform test
   asserted "red here, black there" and passed for months while scale was dead,
   because both assertions held either way. Measure the thing that changed —

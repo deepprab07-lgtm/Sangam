@@ -93,6 +93,21 @@ import type { GeneratedLut } from './luts.js';
 import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './shapes.js';
 import { ffmpegBin } from './bin.js';
 import { colorWarnings } from './color-policy.js';
+
+/**
+ * Print the filter graph when SANGAM_DUMP_FILTERS=1.
+ *
+ * Added while chasing an anchor offset that the arithmetic and the rendered
+ * pixels disagreed about by 212px. Deriving the graph a third time was never
+ * going to settle it; reading the one that actually ran did, in a minute. A
+ * renderer whose output cannot be inspected is a renderer you debug by
+ * guessing.
+ */
+function dumpFilters(where: string, filters: string[]): void {
+  if (process.env['SANGAM_DUMP_FILTERS'] !== '1') return;
+  console.error(`--- ${where} filter graph ---`);
+  for (const f of filters) console.error(`  ${f}`);
+}
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
@@ -1757,6 +1772,7 @@ export class FfmpegRenderer implements Renderer {
       tail.push(`scale=${outW}:${outH}:flags=${flags}`);
       filters.push(`[${cur}]${tail.join(',')}[out]`);
       assertFiniteFilters(filters, 'renderFrame');
+      dumpFilters('renderFrame', filters);
 
       const outPath = join(tmp, 'frame.png');
       args.push(

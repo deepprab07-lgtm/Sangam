@@ -26,18 +26,25 @@
  *    sections either hold their direction or do not.
  *  - **3s · blurred** — `blur.gaussian` from the new effect library on actual
  *    detail, not on a synthetic edge.
- *  - **4s · scaled, centred anchor** — scale 140% on footage whose aspect does
- *    not match the sequence, which the synthetic cases cannot exercise (their
+ *  - **4s · scaled and anchored** — scale 140% about the layer's TOP-LEFT
+ *    corner, with the position moved by -W/2, -H/2 so that corner lands at the
+ *    frame's corner rather than its centre. On footage whose aspect does not
+ *    match the sequence, which the synthetic cases cannot exercise (their
  *    sources are already 16:9).
  *
- *    This deliberately uses the DEFAULT centred anchor. The first cut used a
- *    top-left anchor with a compensating -W/2, -H/2 offset, expecting the
- *    corner to land at the frame's corner; the anchor arrived 212px in on both
- *    axes instead, and the arithmetic says it should have been 0. The engine's
- *    own anchor tests measure exact spans and pass, so this is a composition
- *    question about anchor + scale + offset on a letterboxed layer that is not
- *    yet understood — and a golden nobody can explain is worse than no golden.
- *    Recorded as a task rather than papered over.
+ *    The offset is what makes this frame worth recording. Anchored at the
+ *    corner with position 0, the layer's top-left sits at the frame CENTRE and
+ *    three-quarters of the picture is black — correct, and nearly information-
+ *    free. Pushed to the corner, the frame stays full either way, so a
+ *    regression that ignored the anchor and scaled about the centre gives the
+ *    same brightness and a different crop.
+ *
+ *    A NOTE ON HOW THIS WAS ALMOST GOT WRONG. Recording it the first time, an
+ *    edge-detection check said the layer began 212px in rather than at 0, and
+ *    it was very nearly filed as an anchor bug. It was the CHECK that was
+ *    wrong: it looked for the first pixel brighter than a threshold, and this
+ *    clip opens on a shadowed cabin whose left columns are darker than that.
+ *    On a bright source of identical shape the anchor lands at exactly 0, 0.
  */
 
 import { fromSeconds as t } from '@sangam/formats';
@@ -75,7 +82,9 @@ export function* build({ media, ids }) {
       },
       {
         op: 'add_effect', clip: ids.scaled, type: 'transform',
-        params: { scale: 140, x: 0, y: 0, rotation: 0, opacity: 100 },
+        // -W/2, -H/2 in sequence pixels: the anchored corner goes to the
+        // frame's top-left instead of its centre.
+        params: { scale: 140, x: -640, y: -360, rotation: 0, opacity: 100, anchorX: 0, anchorY: 0 },
       },
     ],
   };
