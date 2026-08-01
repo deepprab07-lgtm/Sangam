@@ -37,6 +37,25 @@ So a case passes only if **both** hold:
 
 The second gate is the one that catches a clip drawn in the wrong place.
 
+## What is covered
+
+| case | what a wrong frame here would mean |
+|---|---|
+| `01-cut` | the cut grammar itself: which source frame each clip reads |
+| `02-crop` | a crop takes a bite out of the layer in place; it does not zoom |
+| `03-captions` | ASS burn-in, styling and word timing through a cut |
+| `04-kinetic-text` | per-character animators mid-selector-sweep |
+| `05-track-mute` | mute reaches the compositor, not just the button |
+| `06-template` | a `.sgt` instantiates with its slots filled |
+| `07-track-solo` | solo is its own flag, not a mute of everything else |
+| `08-nested-sequence` | a nest renders as its own timeline, conformed not reshaped |
+| `09-blend-modes` | blend operand ORDER — the bug that shipped once |
+| `10-transition` | a transition is centred on the cut and really mixes two shots |
+
+Uncovered, and worth adding when someone touches them: speed ramps, colour
+grading beyond what `06-template` incidentally exercises, adjustment layers,
+shape layers, and the Ultra Key.
+
 ## Adding a case
 
 Add a file to `goldens/cases/`. It exports `name`, `settings`, a `build(ctx)`
@@ -44,6 +63,14 @@ that returns the edit ops, and `frames` — the times to capture. `ctx` carries
 the media ids the harness imported for you. Keep cases small and single-
 purpose: a case that renders six features tells you something broke, not
 what.
+
+**Look at the frames you record, and check they show what the case claims.**
+Recording is not verification — a case whose expected frames were never
+inspected pins whatever the renderer did that day, including a bug. Two of
+these caught their own mistake that way: `02-crop` was re-recorded when the
+crop turned out to zoom, and `10-transition`'s first draft sampled the
+"middle" of a crossfade at the instant the window ENDS, and came back showing
+one shot alone.
 
 ## When a case fails
 
