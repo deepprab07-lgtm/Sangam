@@ -1265,7 +1265,16 @@ changelog written from commit subjects would lose.
     exemptions and the hour rollover without anybody having to think of them.
     The first hand-derived implementation was right for the first minute and
     wrong at 01:00:00;00, which is exactly what that test is for.
-  - Still missing, and named: a timecode BURN-IN effect and a timecode-mode
-    readout in the timeline.
-  - 1266 TS tests (102 formats + 571 engine + 129 mcp + 464 desktop, 1 skipped)
+  - **`text.timecode`, the burn-in**, closing the gap this entry first named
+    as missing. Two implementations of one effect: `drawtext`'s `timecode=`
+    counts up from the first frame the FILTER sees, which is right for an
+    export and wrong for the frame server (a single-frame render would show
+    the clip's opening label whatever instant was asked for), so the preview
+    draws a fixed string the renderer computed. It draws NOTHING when there is
+    no timecode to draw — a confidently wrong 00:00:00:00 is worse than none.
+    The label needs its own escaping, not `escapeDrawtext`: that turns a colon
+    into `\\:`, ffmpeg splits the option list there, and the error you get is
+    about a nonsense COLOUR.
+  - Still missing, and named: a timecode-mode readout in the timeline.
+  - 1268 TS tests (102 formats + 573 engine + 129 mcp + 464 desktop, 1 skipped)
     + 15 golden cases.

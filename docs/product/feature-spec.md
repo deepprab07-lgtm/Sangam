@@ -1307,7 +1307,7 @@ Appendix A.1 lists what already ships. These are the remainder.
 | **Variable frame rate detection and conform** | Phone and mirrorless footage. The most common cause of drift in real projects | pipeline |
 | **Alpha interpretation on import** (straight vs premultiplied) | Get it wrong and every PNG logo has a black fringe. Not optional once track mattes land | op |
 | Pixel aspect ratio | Anamorphic and legacy SD. Masks store frame fractions (good); PAR is undefined | format |
-| ~~Source timecode, drop-frame~~ **BUILT** (display and burn-in are not) | Read at import, `sourceTimecodeIn` per clip, a sequence start, and `-timecode` on every export. Drop frame is real arithmetic with an exhaustive round-trip test. What is missing is a timecode BURN-IN effect and a timecode-mode readout in the UI | effect + ui |
+| ~~Source timecode, drop-frame, burn-in~~ **BUILT** (the UI readout is not) | Read at import, `sourceTimecodeIn` per clip, a sequence start, `-timecode` on every export, and a `text.timecode` burn-in that counts the timeline or the source. Drop frame is real arithmetic with an exhaustive round-trip test. What is missing is a timecode-mode readout in the timeline | ui |
 | Subclips | A named in/out region of a source, as its own bin item | op |
 | Ingest with checksum verification | Card offload that can prove nothing was lost | tool |
 | Project manager / consolidate / collect | Trim a project to used media and hand it over | tool |
@@ -1599,7 +1599,7 @@ adjustment layers · speed ramps
 (`ramp_speed`) · ~19 transitions with beat-snap · 8 kinetic caption styles
 driven by real per-word text layers.
 
-**Effects: 33 types** — 15 hand-written plus 18 `.sgfx` manifests, of which
+**Effects: 34 types** — 16 hand-written plus 18 `.sgfx` manifests, of which
 three are GRAPH effects (`stylize.glow`, `stylize.drop_shadow`,
 `blur.soft_focus`): the layer split, a copy processed, the two recombined with
 `blend` or `overlay`. The drop shadow runs at `stage: 'post_geometry'` — after

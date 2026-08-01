@@ -64,6 +64,9 @@ import {
   type Sequence,
   type Track,
   type Transition,
+  framesToTimecode,
+  timecodeFormat,
+  timecodeToFrames,
 } from '@sangam/formats';
 import {
   clipAt,
@@ -112,7 +115,7 @@ function dumpFilters(where: string, filters: string[]): void {
   for (const f of filters) console.error(`  ${f}`);
 }
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
-import { mediaOnline } from '../media-link.js';
+import { mediaOnline, sourceTimecodeAt } from '../media-link.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
   compressSeries,
@@ -158,6 +161,59 @@ const execFileAsync = promisify(execFile);
  */
 const alphaOverlayOpts = (alphaOut: boolean): string =>
   alphaOut ? ':format=yuv444:alpha=straight' : '';
+
+/**
+ * The label a `text.timecode` burn-in should show, or the counting form.
+ *
+ * `at` present -> a FIXED label for that instant, which is what a single-frame
+ * render needs: `drawtext`'s own counter starts at the first frame the filter
+ * sees, so a preview would show the clip's first label whatever time was
+ * asked for. `at` absent -> the start label and rate, and drawtext counts.
+ *
+ * `source: 'source'` reads the ORIGINAL file's timecode (what a colourist
+ * conforms against); the default reads the SEQUENCE's (what a client's note
+ * about "the shot at 01:04" means). Absent either way when nothing supplies
+ * one, and then nothing is drawn — a burn-in showing a confidently wrong
+ * number is worse than no burn-in.
+ */
+function burnInOpts(
+  doc: SangamDocument,
+  seq: Sequence,
+  clip: Clip,
+  effect: Effect,
+  at?: RationalTime,
+): Partial<EffectBuildOptions> {
+  if (effect.type !== 'text.timecode') return {};
+  const rate = seq.settings.fps;
+  const fromSource = effect.params['source'] === 'source';
+  const media = doc.media[clip.media];
+
+  let startLabel: string | undefined;
+  if (fromSource) {
+    startLabel = media ? sourceTimecodeAt(media, clip.in, rate) : undefined;
+  } else {
+    const seqStart = seq.settings.startTimecode ?? '00:00:00:00';
+    try {
+      const fmt = timecodeFormat(rate.num / rate.den, seqStart.includes(';'));
+      const offset = Math.round(toSeconds(clip.start) * (rate.num / rate.den));
+      startLabel = framesToTimecode(timecodeToFrames(seqStart, fmt) + offset, fmt);
+    } catch {
+      startLabel = undefined;
+    }
+  }
+  if (startLabel === undefined) return { timecode: {} };
+  if (at === undefined) {
+    return { timecode: { startTimecode: startLabel, rate: `${rate.num}/${rate.den}` } };
+  }
+
+  try {
+    const fmt = timecodeFormat(rate.num / rate.den, startLabel.includes(';'));
+    const into = Math.max(0, Math.round((toSeconds(at) - toSeconds(clip.start)) * (rate.num / rate.den)));
+    return { timecode: { label: framesToTimecode(timecodeToFrames(startLabel, fmt) + into, fmt) } };
+  } catch {
+    return { timecode: {} };
+  }
+}
 
 /**
  * The MEDIA OFFLINE card: a lavfi source that stands in for a file that is
@@ -343,9 +399,15 @@ class LutSink {
     private readonly fps = 30,
   ) {}
 
-  /** Effect filter steps, with any generated files remembered for writing. */
-  steps(effect: Effect, scope: string): string[] {
-    const built = buildEffect(effect, this.options(scope));
+  /**
+   * Effect filter steps, with any generated files remembered for writing.
+   *
+   * `extra` carries the context an effect cannot get from its own params —
+   * today only `text.timecode`, whose label depends on where the clip sits and
+   * what the sequence starts at.
+   */
+  steps(effect: Effect, scope: string, extra?: Partial<EffectBuildOptions>): string[] {
+    const built = buildEffect(effect, { ...this.options(scope), ...extra });
     this.take(built.luts);
     this.takeAssets(built.assets ?? []);
     return built.steps;
@@ -1703,7 +1765,9 @@ export class FfmpegRenderer implements Renderer {
             steps.push(...textLayerStatic(doc, effect, animators, tInClip).steps);
             continue;
           }
-          steps.push(...luts.steps(effectAt(doc, effect, tInClip), clip.id));
+          steps.push(
+            ...luts.steps(effectAt(doc, effect, tInClip), clip.id, burnInOpts(doc, seq, clip, effect, req.at)),
+          );
         }
         return steps;
       };
@@ -2601,7 +2665,12 @@ export class FfmpegRenderer implements Renderer {
                   // after the crop and mask but BEFORE the transform, so a drop
                   // shadow has a silhouette to cast and still travels with the
                   // layer (see styleSteps()).
-                  bucketFor(effect.type).push(...luts.steps(effect, clip.id));
+                  bucketFor(effect.type).push(
+                    // No `at`: the export gets the COUNTING form, so the
+                    // burn-in ticks with the picture instead of freezing on the
+                    // clip's first label.
+                    ...luts.steps(effect, clip.id, burnInOpts(doc, seq, clip, effect)),
+                  );
                   continue;
                 }
                 // text.basic animates through drawtext expressions, which

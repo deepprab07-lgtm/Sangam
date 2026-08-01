@@ -126,3 +126,28 @@ The test walks **every frame of an hour at 29.97 drop** and round-trips it,
 plus ten minutes at 59.94. A hand-written table only covers the cases somebody
 thought of; the walk covers the 54 minute boundaries, the six ten-minute
 exemptions and the hour rollover without anybody having to.
+
+## The burn-in
+
+`text.timecode` draws the running timecode onto the picture — the window burn
+every review copy carries. `source: 'sequence'` (default) counts this
+timeline, offset by the sequence start; `source: 'source'` counts the ORIGINAL
+file, which is what a colourist conforms against.
+
+**Two implementations of one effect, and the difference is not cosmetic.**
+`drawtext`'s `timecode=` option counts up from the first frame the FILTER
+sees. That is exactly right for an export and exactly wrong for the frame
+server: a single-frame render would show the clip's opening label whatever
+instant was asked for. So the preview draws a fixed string the renderer
+computed for that frame, and the export draws the counting form.
+
+**It draws NOTHING when there is no timecode to draw** — `source: 'source'` on
+a file that carries none, for instance. A burn-in showing a confidently wrong
+00:00:00:00 is worse than no burn-in.
+
+One escaping note, because it cost a debugging round: the label goes through
+its own escape (`:` and `;` prefixed with a single backslash), NOT
+`escapeDrawtext`. That function escapes arbitrary user text and turns a colon
+into `\\:`, which inside the quotes leaves a literal backslash and an
+unquoted colon — ffmpeg then splits the option list there and reports a
+nonsense colour instead of a timecode problem.

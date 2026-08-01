@@ -299,8 +299,8 @@ keyboard map and the Hindi/Hinglish UI.
 
 **"Built" means the plan, not the market.** Measured against After Effects and
 Premiere, `docs/product/feature-spec.md` finds ~110 unbuilt AE capabilities and
-a Premiere half that is barely started. Chipped at since: **33 effect types**
-(15 hand-written + 18 `.sgfx` manifests) against Doc 01 §4.10's ~60, so blur,
+a Premiere half that is barely started. Chipped at since: **34 effect types**
+(16 hand-written + 18 `.sgfx` manifests) against Doc 01 §4.10's ~60, so blur,
 sharpen, mosaic, distort, grain and — since the graph-shaped `.sgfx` step —
 **glow, drop shadow and soft focus** exist; compound blur and displacement map
 still do not, because a branch copies its own stream and cannot pull in a
@@ -309,8 +309,8 @@ mattes** are in; the colour fields are
 reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
 none of them. Export now
 reaches a professional pipeline: **ProRes, DNxHR, lossless Animation and ALPHA**
-(ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. **Source timecode** is read at import, offset per clip, and written into every
-export, drop frame included. A moved drive is recoverable rather than fatal: media reports `online`, a missing file renders a
+(ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. **Source timecode** is read at import, offset per clip, written into every
+export and drawable as a burn-in, drop frame included. A moved drive is recoverable rather than fatal: media reports `online`, a missing file renders a
 MEDIA OFFLINE card naming it, and `relink_media` is an undoable op. Still open
 and structural: **colour management is a FORMAT decision and the only
 unretrofittable one**; nothing stabilises anything; no MXF. **Appendix A of that file

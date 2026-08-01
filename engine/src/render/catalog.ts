@@ -242,6 +242,32 @@ export const EFFECT_CATALOG: readonly EffectSpec[] = [
     ],
   },
   {
+    type: 'text.timecode',
+    name: 'Timecode Burn-in',
+    category: 'text',
+    purpose:
+      'Draws the running timecode onto the picture — the window burn every review copy carries. ' +
+      'source="sequence" (default) shows where the clip sits on THIS timeline, offset by the ' +
+      'sequence start; source="source" shows the ORIGINAL file\u2019s timecode, which is what a ' +
+      'colourist conforms against. Draws NOTHING when neither is available, rather than a ' +
+      'confidently wrong number.',
+    params: [
+      { id: 'size', type: 'number', min: 6, max: 200, default: 28, unit: 'px', purpose: 'Type size' },
+      { id: 'margin', type: 'number', min: 0, max: 400, default: 20, unit: 'px', purpose: 'Distance from the frame edge' },
+      {
+        id: 'position', type: 'choice', default: 'bottom',
+        choices: ['top_left', 'top', 'top_right', 'bottom_left', 'bottom', 'bottom_right'],
+        purpose: 'Where the burn sits',
+      },
+      { id: 'boxOpacity', type: 'number', min: 0, max: 100, default: 60, unit: '%', purpose: 'Backing box behind the digits; 0 for none' },
+      { id: 'color', type: 'color', default: '#FFFFFF', purpose: 'Digit colour' },
+      {
+        id: 'source', type: 'choice', default: 'sequence', choices: ['sequence', 'source'],
+        purpose: 'Count the timeline, or the original file',
+      },
+    ],
+  },
+  {
     type: 'text.animator',
     name: 'Text animator',
     category: 'text',

@@ -137,6 +137,12 @@ function colorBasicFilters(effect: Effect): string[] {
   return steps;
 }
 
+/** A numeric param with a fallback when it is absent or not a number. */
+function numOrDefault(params: Effect['params'], key: string, fallback: number): number {
+  const v = params[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
 function str(params: Effect['params'], key: string, fallback: string): string {
   const v = params[key];
   return typeof v === 'string' && v.length > 0 ? v : fallback;
@@ -702,6 +708,76 @@ function shapeBuild(effect: Effect, opts: EffectBuildOptions, exprs: ShapeExprs 
   return { steps: [step], luts: [], assets: [asset] };
 }
 
+/** Where a burn-in sits, as drawtext x/y expressions. */
+const TIMECODE_ANCHORS: Record<string, { x: string; y: string }> = {
+  top_left: { x: 'M', y: 'M' },
+  top: { x: '(w-text_w)/2', y: 'M' },
+  top_right: { x: 'w-text_w-M', y: 'M' },
+  bottom_left: { x: 'M', y: 'h-text_h-M' },
+  bottom: { x: '(w-text_w)/2', y: 'h-text_h-M' },
+  bottom_right: { x: 'w-text_w-M', y: 'h-text_h-M' },
+};
+
+/**
+ * TIMECODE BURN-IN — the window burn every review copy carries.
+ *
+ * What it is for: a client watching a cut writes "the shot at 01:04:12" and
+ * expects that to mean something. Without a burn-in they are reading their
+ * player's own clock, which starts at zero and knows nothing about the
+ * sequence's start or the source's.
+ *
+ * TWO FORMS, and the difference is not cosmetic. `drawtext`'s `timecode=`
+ * option counts UP from the first frame the filter sees, which is exactly
+ * right for an export and exactly wrong for the frame server: a single-frame
+ * render always shows frame 0's label whatever instant was asked for. So the
+ * preview draws a fixed string the renderer computed, and the export draws the
+ * counting form. Same effect, same params, one honest picture each.
+ *
+ * Nothing is drawn when the renderer supplied neither — a burn-in showing a
+ * confidently wrong number is worse than no burn-in.
+ */
+function timecodeFilters(effect: Effect, opts: EffectBuildOptions): string[] {
+  const tc = opts.timecode;
+  if (tc === undefined) return [];
+  const size = Math.max(6, Math.round(num(effect.params, 'size') || 28));
+  const margin = Math.max(0, Math.round(numOrDefault(effect.params, 'margin', 20)));
+  const where = str(effect.params, 'position', 'bottom');
+  const anchor = TIMECODE_ANCHORS[where] ?? TIMECODE_ANCHORS['bottom']!;
+  const boxOpacity = Math.min(1, Math.max(0, numOrDefault(effect.params, 'boxOpacity', 60) / 100));
+  const color = str(effect.params, 'color', '#FFFFFF').replace(/^#/, '0x');
+
+  const font = defaultFontFile();
+  const parts = [
+    ...(font === null ? [] : [`fontfile='${filterPath(font)}'`]),
+    `fontcolor=${color}`,
+    `fontsize=${size}`,
+    `x=${anchor.x.replace(/M/g, String(margin))}`,
+    `y=${anchor.y.replace(/M/g, String(margin))}`,
+  ];
+  if (boxOpacity > 0) {
+    parts.push('box=1', `boxcolor=black@${boxOpacity.toFixed(3)}`, `boxborderw=${Math.round(size / 3)}`);
+  }
+  if (tc.label !== undefined) {
+    // NOT escapeDrawtext: that one escapes for arbitrary user text and turns a
+    // colon into `\\:`, which inside the quotes leaves a literal backslash and
+    // an unquoted colon — ffmpeg then splits the option list there and reports
+    // a nonsense colour. A timecode is a fixed alphabet (digits, `:`, `;`), so
+    // it gets the exact escaping ffmpeg documents for it.
+    parts.push(`text='${tc.label.replace(/[:;]/g, (c) => `\\${c}`)}'`);
+  } else if (tc.startTimecode !== undefined && tc.rate !== undefined) {
+    // `timecode=` needs its colons escaped, and `text=''` alongside it because
+    // drawtext refuses a timecode with no text option at all.
+    parts.push(
+      `timecode='${tc.startTimecode.replace(/[:;]/g, (c) => `\\${c}`)}'`,
+      `timecode_rate=${tc.rate}`,
+      "text=''",
+    );
+  } else {
+    return [];
+  }
+  return [`drawtext=${parts.join(':')}`];
+}
+
 /* ------------------------------------------------------------------------ */
 /* Dispatch                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -719,6 +795,17 @@ export interface EffectBuildOptions {
    * otherwise collide. Callers pass the clip id.
    */
   scope: string;
+  /**
+   * Context for `text.timecode`, which cannot be built from its params alone:
+   * the label depends on WHERE the clip sits and what the sequence starts at.
+   *
+   * `label` is a fixed string for a single frame (the frame server renders one
+   * instant, and `drawtext`'s own counter would show the clip's first frame
+   * whatever time was asked for). `startTimecode` + `rate` drive the counting
+   * form for an export. Exactly one is used; both may be absent, and then the
+   * effect draws nothing rather than a wrong number.
+   */
+  timecode?: { label?: string; startTimecode?: string; rate?: string };
   /**
    * Sequence frame rate. A shape layer pulls its raster in with a LOOPING
    * `movie` source, which carries no timestamps of its own — without a time
@@ -776,6 +863,8 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
       return { steps: transformFilters(effect), luts: [] };
     case 'text.basic':
       return { steps: textFilters(effect), luts: [] };
+    case 'text.timecode':
+      return { steps: timecodeFilters(effect, opts), luts: [] };
     case 'shape.basic':
       return shapeBuild(effect, opts);
     case 'solid.basic':

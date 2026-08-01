@@ -159,6 +159,59 @@ describe('set_media_props / set_sequence_props', () => {
   });
 });
 
+describe('the burn-in', () => {
+  /** Non-empty pixels in the bottom strip — where the burn sits. */
+  const inkInBottomStrip = async (png: Buffer, label: string): Promise<number> => {
+    const p = join(dir, `${label}.png`);
+    const raw = join(dir, `${label}.raw`);
+    await (await import('node:fs/promises')).writeFile(p, png);
+    await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', p,
+      '-vf', 'crop=320:40:0:140,format=gray', '-f', 'rawvideo', '-pix_fmt', 'gray', raw]);
+    const buf = (await run('cat', [raw], { encoding: 'buffer', maxBuffer: 1 << 24 }) as unknown as { stdout: Buffer }).stdout;
+    let bright = 0;
+    for (const v of buf) if (v > 200) bright++;
+    return bright;
+  };
+
+  it('draws the label for the instant asked for, not the clip’s first frame', async () => {
+    /*
+     * The reason a burn-in is two implementations rather than one. drawtext's
+     * own `timecode=` counter starts at the first frame the FILTER sees, so a
+     * single-frame render would show the clip's opening label whatever time
+     * was requested — a preview that is wrong everywhere except frame 0.
+     *
+     * Measured as ink, not as a string: this reads the picture, and two
+     * different instants must not produce identical pixels.
+     */
+    let d = doc(stamped);
+    const seqId = activeSequence(d).id;
+    d = edit(d, [{ op: 'set_sequence_props', sequence: seqId, startTimecode: '01:00:00:00' }]);
+    d = edit(d, [{ op: 'add_effect', clip: 'c_1', type: 'text.timecode', params: { size: 24, position: 'bottom' } }]);
+
+    const first = await renderer.renderFrame(d, { at: rt(0, 1), width: 320 });
+    const later = await renderer.renderFrame(d, { at: rt(20, 25), width: 320 });
+    // There IS a burn-in…
+    expect(await inkInBottomStrip(first.png, 'burn-0')).toBeGreaterThan(50);
+    // …and it is not the same digits at a different instant.
+    expect(await inkInBottomStrip(later.png, 'burn-20')).not.toBe(
+      await inkInBottomStrip(first.png, 'burn-0'),
+    );
+  }, 240_000);
+
+  it('draws NOTHING when there is no timecode to draw, rather than a wrong number', async () => {
+    // source='source' on a file with no timecode. A burn-in showing a
+    // confidently wrong 00:00:00:00 is worse than no burn-in.
+    const d = edit(doc(bare), [
+      { op: 'add_effect', clip: 'c_1', type: 'text.timecode', params: { size: 24, source: 'source' } },
+    ]);
+    const { png } = await renderer.renderFrame(d, { at: rt(0, 1), width: 320 });
+    const plain = await renderer.renderFrame(doc(bare), { at: rt(0, 1), width: 320 });
+    expect(await inkInBottomStrip(png, 'burn-none')).toBe(
+      await inkInBottomStrip(plain.png, 'burn-plain'),
+    );
+  }, 240_000);
+});
+
 describe('the export carries it', () => {
   it('writes the sequence start timecode into the file, without being asked', async () => {
     // Inherited, not re-specified: an export that needed the timecode passed
