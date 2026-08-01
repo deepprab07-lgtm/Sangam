@@ -20,7 +20,7 @@ import {
   TRACK_MATTE_MODES,
   TRANSITION_KINDS,
 } from '@sangam/formats';
-import { RENDERER_COLOR, allEffectSpecs, exportLane } from '@sangam/engine';
+import { RENDERER_COLOR, allEffectSpecs, exportLane, sgfxLoadReport } from '@sangam/engine';
 import { WORKING_SPACES, INPUT_SPACES, ALPHA_MODES, BIT_DEPTHS } from '@sangam/formats';
 
 export interface DescribeArgs {
@@ -52,6 +52,13 @@ export interface EffectDescription {
   category: string;
   purpose: string;
   requiresLayerKind?: string;
+  /**
+   * Present only for a `.sgfx` loaded from a folder on THIS machine, naming
+   * it. Its absence means the effect ships with Sangam and will be there
+   * everywhere; do not promise a user an effect that carries a source without
+   * saying it is local to them.
+   */
+  source?: string;
   params?: ParamDescription[];
 }
 
@@ -67,6 +74,18 @@ export interface CatalogueSections {
   blendModes?: string[];
   captionStyles?: string[];
   shapes?: string[];
+  /**
+   * The user's effects folder, and what it did. Present in the `effects`
+   * section because a pack that did not load is a question about effects, and
+   * the answer has to be somewhere an agent can read it — "my effect does not
+   * appear" is otherwise unanswerable without a log file.
+   */
+  effectsFolder?: {
+    dir: string | null;
+    loaded: number;
+    rejected: Array<{ file: string; code: string; message: string }>;
+    note: string;
+  };
   color?: {
     /** What a document may DECLARE. The format carries all of these. */
     workingSpaces: string[];
@@ -107,6 +126,7 @@ export function catalogueSections(args: DescribeArgs): CatalogueSections {
       category: e.category,
       purpose: e.purpose,
       ...(e.requiresLayerKind !== undefined ? { requiresLayerKind: e.requiresLayerKind } : {}),
+      ...(e.source !== undefined ? { source: e.source } : {}),
       ...(full
         ? {
             params: e.params.map((p) => ({
@@ -123,6 +143,20 @@ export function catalogueSections(args: DescribeArgs): CatalogueSections {
           }
         : {}),
     }));
+  }
+  if (want('effects')) {
+    const report = sgfxLoadReport();
+    out.effectsFolder = {
+      dir: report.dir,
+      loaded: report.loaded.length,
+      rejected: report.rejected.map((r) => ({ ...r })),
+      note:
+        report.dir === null
+          ? 'No effects folder configured, so every effect above ships with Sangam. Set ' +
+            'SANGAM_SGFX_DIR, or drop .sgfx files in <userData>/effects, to add your own.'
+          : `Effects loaded from ${report.dir}. Anything with a "source" exists only on this ` +
+            'machine — a project using it will render without that effect elsewhere.',
+    };
   }
   if (want('transitions')) out.transitions = [...TRANSITION_KINDS];
   if (want('trackMatteModes')) out.trackMatteModes = [...TRACK_MATTE_MODES];

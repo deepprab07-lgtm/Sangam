@@ -326,6 +326,11 @@ What remains, and what each waits on:
 | GPU model backends (rembg/BiRefNet, RIFE, Real-ESRGAN) | an NVIDIA machine — the code paths exist and are guarded |
 | Rust milestone 3 beyond colour: blend modes, adjustment layers, transitions, the wgpu path | engineering |
 
+A `.sgfx` effect is now a FILE a user can write: `SANGAM_SGFX_DIR` or
+`<userData>/effects`, with `examples/effects/` as the working pack and guide.
+Refusals are named at boot and in `describe_capabilities`; a manifest may not
+redefine a built-in; an export made where that folder is not warns by name.
+
 `docs/product/open-decisions.md` is the brief for the five product questions,
 including the two that stop being cheap soon: the repo has **no LICENSE file**,
 and the appId and MCP server name are free to change only until the first

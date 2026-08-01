@@ -235,9 +235,49 @@ function guardHolds(guard: SgfxGuard, spec: ParamSpec, raw: unknown): boolean {
  * call on a user's file. Every failure names the manifest and the field.
  */
 export function validateManifest(m: SgfxManifest): void {
-  const where = `sgfx ${m.id}`;
-  if (!/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(m.id)) {
+  /*
+   * SHAPE FIRST, because this is the boundary for a file somebody else wrote.
+   * Every check below indexes into `m` as if it were a manifest; a JSON object
+   * with `params: "hi"` would otherwise read `.length` off a string and sail
+   * through, and one with no `ffmpeg` key would throw a TypeError the disk
+   * loader would report as "unreadable" instead of "malformed".
+   */
+  const id: unknown = (m as { id?: unknown }).id;
+  if (typeof id !== 'string') {
+    throw new SgfxError('sgfx.bad_id', 'sgfx: id must be a string');
+  }
+  const where = `sgfx ${id}`;
+  if (!/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(id)) {
     throw new SgfxError('sgfx.bad_id', `${where}: id must look like "category.name"`);
+  }
+  for (const key of ['name', 'category', 'purpose'] as const) {
+    if (typeof (m as unknown as Record<string, unknown>)[key] !== 'string') {
+      throw new SgfxError('sgfx.bad_field', `${where}: ${key} must be a string`);
+    }
+  }
+  if (!Array.isArray(m.params)) {
+    throw new SgfxError('sgfx.bad_field', `${where}: params must be an array`);
+  }
+  for (const p of m.params) {
+    if (typeof p?.id !== 'string' || typeof p?.type !== 'string') {
+      throw new SgfxError('sgfx.bad_param', `${where}: every param needs an id and a type`);
+    }
+  }
+  if (!Array.isArray(m.ffmpeg)) {
+    throw new SgfxError('sgfx.bad_field', `${where}: ffmpeg must be an array of steps`);
+  }
+  for (const step of m.ffmpeg) {
+    if (typeof step !== 'object' || step === null) {
+      throw new SgfxError('sgfx.bad_step', `${where}: a step must be an object`);
+    }
+    for (const key of ['filter', 'branch'] as const) {
+      if (step[key] !== undefined && typeof step[key] !== 'string') {
+        throw new SgfxError('sgfx.bad_step', `${where}: step.${key} must be a string`);
+      }
+    }
+  }
+  if (m.stage !== undefined && m.stage !== 'clip' && m.stage !== 'post_geometry') {
+    throw new SgfxError('sgfx.bad_stage', `${where}: stage must be "clip" or "post_geometry"`);
   }
   if (m.params.length === 0) throw new SgfxError('sgfx.no_params', `${where}: no params`);
   const ids = new Set(m.params.map((p) => p.id));
@@ -363,6 +403,25 @@ export function compileSgfx(m: SgfxManifest, effect: Effect, scope = 'g'): strin
      * to learn a new shape.
      */
     const L = `sx_${effect.id}_${scope}_${branchIndex++}`;
+    /*
+     * A `blend` merge is forced into planar RGB, and this is not a taste call.
+     *
+     * ffmpeg's `blend` applies the mode to EVERY plane it is handed. On a YUV
+     * stream that includes U and V, which are centred at 128 — so screening a
+     * blurred copy pushes both toward 255 and the whole frame swings violet.
+     * Rendered through the frame server (where the clip chain is YUV) a
+     * "spotlight" effect came back purple; the same manifest run against an
+     * RGB PNG looked perfect, which is how it survived a first look.
+     *
+     * A manifest author cannot be expected to know that, and the intent of
+     * "screen a blurred copy back" is unambiguous, so the compiler pins the
+     * format rather than each manifest remembering to. `gbrap` and not `gbrp`:
+     * a text or shape layer carries alpha, and dropping it here would make a
+     * glow on a title composite as an opaque rectangle.
+     *
+     * `overlay` needs none of this — it composites by alpha and already
+     * handles YUV correctly.
+     */
     const merged =
       step.merge.kind === 'blend'
         ? `[${L}a][${L}p]blend=all_mode=${step.merge.mode}` +
@@ -372,9 +431,12 @@ export function compileSgfx(m: SgfxManifest, effect: Effect, scope = 'g'): strin
         : step.merge.under === true
           ? `[${L}p][${L}a]overlay=x=0:y=0`
           : `[${L}a][${L}p]overlay=x=0:y=0`;
-    out.push(
-      `split=2[${L}a][${L}c];[${L}c]${interpolate(step.branch)}[${L}p];${merged}`,
-    );
+    const rgb = step.merge.kind === 'blend';
+    const head = rgb ? 'format=gbrap,split=2' : 'split=2';
+    const branch = rgb
+      ? `${interpolate(step.branch)},format=gbrap`
+      : interpolate(step.branch);
+    out.push(`${head}[${L}a][${L}c];[${L}c]${branch}[${L}p];${merged}`);
   }
   return out;
 }

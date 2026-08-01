@@ -19,6 +19,7 @@ import {
   ColorMatchError,
   DocumentError,
   TemplateError,
+  applySgfxRuntime,
   ffmpegBin,
   ffprobeBin,
   cuesToWords,
@@ -1810,6 +1811,13 @@ export async function main(): Promise<void> {
     console.error(`sangam-mcp: LIVE mode — forwarding to the Sangam app at ${connectUrl}`);
     return;
   }
+  // A user's own .sgfx effects, so the standalone server has the same
+  // vocabulary the app does. SANGAM_SGFX_DIR only — this process has no
+  // Electron `userData` to fall back on, and inventing an OS-specific guess
+  // here would be a second place that has to agree with the app's.
+  const sgfx = applySgfxRuntime(undefined);
+  if (sgfx.dir !== null) console.error(`sangam-mcp: ${sgfx.summary}`);
+
   await openFromEnv();
   const server = createServer();
   await server.connect(new StdioServerTransport());

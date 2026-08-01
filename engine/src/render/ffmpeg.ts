@@ -94,6 +94,7 @@ import type { GeneratedLut } from './luts.js';
 import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './shapes.js';
 import { ffmpegBin } from './bin.js';
 import { colorWarnings } from './color-policy.js';
+import { isKnownEffectType } from './catalog.js';
 
 /**
  * Print the filter graph when SANGAM_DUMP_FILTERS=1.
@@ -2103,6 +2104,31 @@ export class FfmpegRenderer implements Renderer {
     const colorNotes = colorWarnings(doc, seq);
     /** Layer-level limits (per-character layout fallbacks, unrenderable props). */
     const layerWarnings: string[] = [];
+
+    /*
+     * Effects nothing in this build can render.
+     *
+     * A document from a newer Sangam, or one using a `.sgfx` that lives only
+     * on the machine it was made on, still renders — minus the effect. That
+     * forward-compatibility rule is right and stays. Doing it SILENTLY is not:
+     * an export that quietly drops a grade is a file somebody ships and a
+     * client watches. Collected once for the whole document rather than per
+     * clip, so a title used forty times is one sentence.
+     */
+    {
+      const unknown = new Map<string, number>();
+      for (const effect of Object.values(doc.effects)) {
+        if (isKnownEffectType(effect.type)) continue;
+        unknown.set(effect.type, (unknown.get(effect.type) ?? 0) + 1);
+      }
+      for (const [type, count] of unknown) {
+        layerWarnings.push(
+          `effect type "${type}" is not known to this build (${count} use(s)) and was SKIPPED. ` +
+            'If it is a .sgfx from your effects folder, this render was made somewhere that ' +
+            'folder is not — check describe_capabilities > effects > effectsFolder.',
+        );
+      }
+    }
     try {
       const args: string[] = [
         '-f',

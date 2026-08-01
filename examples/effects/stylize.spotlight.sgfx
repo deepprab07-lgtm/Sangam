@@ -1,0 +1,18 @@
+{
+  "id": "stylize.spotlight",
+  "name": "Spotlight",
+  "category": "stylize",
+  "purpose": "Darkens the frame and screens a soft bright copy back through the middle — a vignette that adds light instead of only taking it away.",
+  "params": [
+    { "id": "falloff", "type": "number", "min": 0, "max": 100, "default": 40, "unit": "px", "purpose": "How soft the pool of light is" },
+    { "id": "strength", "type": "number", "min": 0, "max": 100, "default": 55, "unit": "%", "purpose": "How much light comes back. 0 is off" }
+  ],
+  "ffmpeg": [
+    { "when": { "param": "strength", "gt": 0 },
+      "filter": "eq=brightness=-0.12" },
+    { "when": { "param": "strength", "gt": 0 },
+      "branch": "vignette=angle=PI/5,gblur=sigma=${falloff}:steps=2",
+      "merge": { "kind": "blend", "mode": "screen", "opacity": "${strength}/100" } }
+  ],
+  "ffmpegNote": "The pool of light is centred; ffmpeg's vignette takes an angle, not a position, on this lane."
+}

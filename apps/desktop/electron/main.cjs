@@ -217,6 +217,14 @@ async function main() {
   const aiWorker = await applyAiWorkerRuntime();
   console.error(`sangam: ${aiWorker.summary}`);
 
+  // A user's own .sgfx effects, from <userData>/effects (or SANGAM_SGFX_DIR).
+  // Printed whatever happens: "my effect does not appear" has to be
+  // answerable without a debugger, and a refused manifest is named here with
+  // its reason.
+  const { applySgfxRuntime } = await import('@sangam/engine');
+  const sgfx = applySgfxRuntime(app.getPath('userData'));
+  console.error(`sangam: ${sgfx.summary}`);
+
   const handlers = createHandlers(state);
 
   // SANGAM_PROJECT_DIR: open it, or CREATE it when the folder holds no project

@@ -34,7 +34,18 @@ export { SAMPLE_MEDIA, sampleMediaPath } from './render/sample.js';
 export { EFFECT_CATALOG, allEffectSpecs, effectSpec, effectTypes, undescribedParams } from './render/catalog.js';
 export { compileSgfx, validateManifest, SgfxError } from './render/sgfx.js';
 export type { SgfxManifest, SgfxStep } from './render/sgfx.js';
-export { allSgfx, registerSgfx, sgfxById } from './render/sgfx-registry.js';
+export {
+  allSgfx,
+  installSgfxDir,
+  registerSgfx,
+  sgfxById,
+  sgfxLoadReport,
+  sgfxSource,
+} from './render/sgfx-registry.js';
+export { readSgfxDir } from './render/sgfx-load.js';
+export type { SgfxLoadResult, SgfxRejection } from './render/sgfx-load.js';
+export { applySgfxRuntime, sgfxDir, suggestedSgfxDir } from './render/sgfx-runtime.js';
+export type { SgfxRuntime } from './render/sgfx-runtime.js';
 export { BUILTIN_SGFX } from './render/sgfx-builtin.js';
 export { RENDERER_COLOR, colorDeviations, colorWarnings } from './render/color-policy.js';
 export type { ColorDeviation } from './render/color-policy.js';

@@ -59,6 +59,16 @@ enumerated list, because it reaches the filter string as text — or
 untouched layer composite over it, which is the entire difference between a
 drop shadow and a smear on top.
 
+**A `blend` merge is forced into planar RGB (`gbrap`), by the compiler, not by
+the manifest.** ffmpeg's `blend` applies the mode to every plane it is handed;
+on YUV that includes U and V, which are centred at 128, so screening a blurred
+copy pushes both toward 255 and the whole frame swings violet. A "spotlight"
+effect came back purple through the frame server and looked perfect run against
+an RGB PNG — which is exactly how it survived a first look. `gbrap` rather than
+`gbrp` because a text or shape layer carries alpha, and losing it would make a
+glow on a title composite as an opaque rectangle. `overlay` needs none of this:
+it composites by alpha and handles YUV correctly.
+
 The emitted string is still one entry in `steps[]`, and the last chain in it
 carries no output label, so whatever the caller appends (`,nextFilter…[out]`)
 continues from it. Nothing upstream had to learn a new shape — this is the same
@@ -93,6 +103,38 @@ stage. They are separate functions building separate graphs, so
 `engine/test/sgfx.test.ts` measures a shadow **out of an encoded file** as well
 as out of a preview frame.
 
+## Loading from a folder
+
+`.sgfx` files are read from `SANGAM_SGFX_DIR`, or `<userData>/effects` when
+that is unset — one level of subdirectory, so `effects/my-pack/thing.sgfx`
+works. `applySgfxRuntime(userData)` does it at boot in the Electron shell, the
+dev host and the standalone MCP server, and every one of them prints the
+summary. `examples/effects/` is a working pack plus the author's guide.
+
+The rules, and the reason for each:
+
+- **Nothing throws.** A folder with one broken manifest still loads the other
+  nine, and the broken one is named with its file and a code. A loader that
+  threw would turn a typo in somebody's effect into an app that will not start.
+- **A user manifest may not shadow a built-in** (`sgfx.shadows_builtin`).
+  Otherwise `blur.gaussian` means two different things and the same project
+  renders differently on another machine with nothing on screen to say so.
+- **Where a manifest came from is recorded.** `describe_capabilities` puts a
+  `source` on anything not built in, and an `effectsFolder` block carrying the
+  directory, the count and every rejection — "my effect does not appear" has to
+  be answerable without a log file.
+- **Project-local effect folders are deliberately absent.** A `.sangam`
+  arriving from someone else must not bring effects the person opening it never
+  chose to install.
+- **An unknown effect type still renders the picture, minus the effect** — the
+  forward-compatibility rule — **and the export warns by name**
+  (`isKnownEffectType`). An export that quietly drops a grade is a file
+  somebody ships.
+
+`validateManifest` is the boundary, and it checks SHAPE before anything else: a
+JSON object with `params: "hi"` would otherwise read `.length` off a string and
+sail through.
+
 ## Animation and export
 
 `.sgfx` params are not in `ANIMATABLE`, so `exportLane` reports **`baked`**:
@@ -100,7 +142,7 @@ an export takes the clip-midpoint value and names the param in its warnings.
 That is correct rather than a gap — sendcmd addresses filters by position in a
 chain, and a branch's filters live in sub-chains it cannot reach.
 
-## Two bugs worth keeping
+## Three bugs worth keeping
 
 **The magenta glow.** The bright pass was `lutyuv=y=if(gt(val,T),val,0)`, which
 zeroes a dark pixel's LUMA and leaves its CHROMA untouched. Screened back, a
@@ -123,3 +165,10 @@ Input area 18:18:657:377 not within the padded area 0:0:656:376
 Moving the shift BEFORE the blur fixes it and costs nothing — a blur is
 translation-invariant. The general lesson: **do not put a size-changing,
 `iw`-relative filter downstream of a buffering one in a branch.**
+
+**The purple spotlight.** A `blend` merge left in YUV screens the chroma
+planes. See the note under "Two step shapes" — it is filed there because it is
+now a property of the compiler rather than a bug that was fixed once. What
+makes it worth repeating: the identical manifest, run against an RGB PNG on the
+command line, produced a perfect picture. Prototyping a filter outside the
+renderer proves less than it looks like it does.

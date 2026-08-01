@@ -243,8 +243,12 @@ describe('.sgfx safety', () => {
     expect(a).toContain('sx_fx_1_c_1_0');
     expect(b).toContain('sx_fx_1_c_2_0');
     // …and the graph really is a split/merge, ending WITHOUT an output label
-    // so the caller's chain continues from it.
-    expect(a).toMatch(/^split=2\[/);
+    // so the caller's chain continues from it. A blend merge pins BOTH
+    // operands to planar RGB first: ffmpeg's blend applies the mode to every
+    // plane, and on YUV that includes the two centred at 128, so a screen
+    // swings the whole frame violet.
+    expect(a).toMatch(/^format=gbrap,split=2\[/);
+    expect(a).toContain(',format=gbrap[');
     expect(a).toContain('blend=all_mode=screen:all_opacity=5.000000/100');
     expect(a.endsWith(']')).toBe(false);
   });

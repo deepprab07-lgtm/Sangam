@@ -1,0 +1,18 @@
+{
+  "id": "stylize.duotone",
+  "name": "Duotone",
+  "category": "stylize",
+  "purpose": "Crushes the picture to two tones — the poster/Spotify look. Desaturates, then remaps the channels.",
+  "params": [
+    { "id": "amount", "type": "number", "min": 0, "max": 100, "default": 100, "unit": "%", "purpose": "How far toward two tones. 0 is off" },
+    { "id": "warm", "type": "number", "min": 0, "max": 2, "default": 1.4, "purpose": "Red/orange weight of the highlights" },
+    { "id": "cool", "type": "number", "min": 0, "max": 2, "default": 1.3, "purpose": "Blue weight of the shadows" }
+  ],
+  "ffmpeg": [
+    { "when": { "param": "amount", "gt": 0 },
+      "filter": "hue=s=0" },
+    { "when": { "param": "amount", "gt": 0 },
+      "filter": "colorchannelmixer=rr=${warm}:rg=0:rb=0:gr=0:gg=0.6:gb=0:br=0:bg=0:bb=${cool}" }
+  ],
+  "ffmpegNote": "A two-step approximation, not a true gradient map: the shadow and highlight colours are channel weights rather than a ramp between two picked colours."
+}

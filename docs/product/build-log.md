@@ -1123,4 +1123,42 @@ changelog written from commit subjects would lose.
     untouched frame: a graph effect that silently did nothing would make one
     panel identical to the reference, which no per-effect threshold catches.
   - 1211 TS tests (89 formats + 532 engine + 129 mcp + 461 desktop, 1 skipped)
-    + 15 golden cases. `docs/engineering/effects.md` is new.
+    + 15 golden cases.
+
+- **2026-08-01 (`.sgfx` from disk): the format becomes a PLUGIN story.** Until
+  now a manifest had to be compiled into the bundle, which gets "the 45th
+  effect costs what the 5th did" for us and none of it for a user. `.sgfx`
+  files now load from `SANGAM_SGFX_DIR` or `<userData>/effects` (one level of
+  subfolder), at boot in the Electron shell, the dev host and the standalone
+  MCP server, each printing what happened. `examples/effects/` ships a working
+  pack — a duotone and a graph-shaped spotlight — plus the author's guide.
+  - **Nothing throws.** A folder with one broken manifest loads the other nine
+    and names the broken one with its file and a code. A loader that threw
+    would turn a typo in somebody's effect into an app that will not start.
+    `validateManifest` grew SHAPE checks first, because it is now the boundary
+    for a file somebody else wrote: `params: "hi"` would otherwise read
+    `.length` off a string and sail through.
+  - **A user manifest may not redefine a built-in** (`sgfx.shadows_builtin`),
+    because `blur.gaussian` meaning two things is a project that renders
+    differently elsewhere with nothing on screen to say so. Anything from disk
+    carries a `source` in `describe_capabilities`, which also gained an
+    `effectsFolder` block with the directory, the count and every rejection —
+    "my effect does not appear" has to be answerable without a log file.
+    Project-local effect folders are deliberately NOT read: a `.sangam` from
+    someone else must not bring effects the person opening it never installed.
+  - **An unknown effect type now WARNS at export** rather than vanishing.
+    Rendering the picture minus the effect is the forward-compatibility rule
+    and stays; doing it silently is how a delivered file loses a grade.
+  - **The purple spotlight.** ffmpeg's `blend` applies its mode to every plane
+    it is handed, and on YUV that includes U and V — centred at 128 — so
+    screening a blurred copy swung the whole frame violet. The example
+    spotlight came back purple through the frame server and looked perfect run
+    against an RGB PNG on the command line, which is exactly how it survived a
+    first look. `blend` merges are now pinned to `gbrap` by the COMPILER: a
+    manifest author cannot be expected to know this, and `gbrp` would drop the
+    alpha a title needs. Glow was already correct by accident — its branch
+    forced `format=gbrp`, so negotiation had already moved the blend to RGB.
+    Prototyping a filter outside the renderer proves less than it looks like.
+  - 1220 TS tests (89 formats + 541 engine + 129 mcp + 461 desktop, 1 skipped)
+    + 15 golden cases (`graphfx@2_5` re-recorded and looked at:
+    soft focus deepens and blooms, with no colour cast). `docs/engineering/effects.md` is new.

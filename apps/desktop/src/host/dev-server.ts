@@ -24,6 +24,7 @@ import { isCommandError } from '../shared/commands.ts';
 import { applyFfmpegRuntime } from './ffmpeg-runtime.ts';
 import { applyModelEnv } from './models.ts';
 import { applyFontRuntime } from './fonts-runtime.ts';
+import { applySgfxRuntime } from '@sangam/engine';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
 import { createMcpBridge } from './mcp-bridge.ts';
 import { defaultProjectsDir, uiTransportFor } from './shell.ts';
@@ -223,6 +224,11 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
     const fonts = await applyFontRuntime();
     console.error(`sangam-host: ${fonts.summary}`);
   }
+  // A user's own .sgfx effects. Outside the `once` guard above only in the
+  // sense that it is cheap and idempotent; printed whatever happens, because
+  // "my effect does not appear" has to be answerable without a debugger.
+  const sgfx = applySgfxRuntime(process.env['SANGAM_USER_DATA']);
+  console.error(`sangam-host: ${sgfx.summary}`);
   let projectError: string | null = null;
   if (options.projectDir !== undefined && state.session === null) {
     try {

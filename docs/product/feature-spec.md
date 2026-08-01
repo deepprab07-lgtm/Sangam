@@ -538,11 +538,17 @@ Small, unglamorous, used constantly:
 
 ## 3.1 The `.sgfx` format ~~`[none]`~~ **BUILT** — see Appendix A.6
 
-> Manifests are TypeScript data today rather than files on disk, and the
+> Manifests load from a FOLDER (`SANGAM_SGFX_DIR`, or `<userData>/effects`) as
+> well as from this bundle — `examples/effects/` is a working pack and the
+> author's guide. The
 > implementation is an **ffmpeg filter chain** with the `shader` field reserved
 > for the wgpu program. That ordering is deliberate: effects became data on the
 > lane that actually renders, and the shader half arrives without the format
-> changing. Loading `.sgfx` from a user's folder is the next step and is small.
+> changing.
+>
+> A user manifest may not redefine a built-in id, anything loaded from disk
+> carries a `source` in `describe_capabilities`, and an export made where that
+> folder is not **warns by name** rather than silently dropping the effect.
 >
 > A step is either LINEAR (`filter`) or a GRAPH (`branch` + `merge`): the graph
 > form splits the layer, runs the branch on a copy, and recombines with
@@ -1461,7 +1467,7 @@ stated user, in order:
 |---|---|---|
 | 1 | **Colour: working space + bit depth + linear blending** | A format decision that cannot be retrofitted. Reserve the fields now even if nothing reads them |
 | 2 | **Warp stabilisation** | The target user shoots handheld. Nothing here stabilises anything |
-| 3 | **The effect library + `.sgfx`** | The format ships and 18 manifests with it, including the graph-shaped glow, drop shadow and soft focus. Still the largest single gap by COUNT (33 of ~60) — and loading `.sgfx` from a user folder, which is what makes it a plugin story rather than a build-time list |
+| 3 | **The effect library + `.sgfx`** | The format ships, 18 manifests with it (including the graph-shaped glow, drop shadow and soft focus), and it **loads from a user folder** — so it is a plugin story now, not a build-time list. Still the largest single gap by COUNT: 33 of ~60 |
 | ~~4~~ | ~~**Track mattes** (§1.5)~~ **DONE** | Unlocked more real compositing than any other single item, as expected. What is left is CHAINS and the AE gesture for reusing one matte across layers |
 | 5 | **Mastering codec + alpha export** | Without ProRes and alpha, output cannot enter a professional pipeline |
 | 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |

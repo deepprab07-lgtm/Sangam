@@ -25,7 +25,7 @@
  */
 
 import type { Effect } from '@sangam/formats';
-import { allSgfx } from './sgfx-registry.js';
+import { allSgfx, sgfxSource } from './sgfx-registry.js';
 
 /** One knob on an effect. */
 export interface ParamSpec {
@@ -65,6 +65,12 @@ export interface EffectSpec {
   params: readonly ParamSpec[];
   /** Set when the effect only makes sense on a particular virtual layer kind. */
   requiresLayerKind?: 'text' | 'shape' | 'solid';
+  /**
+   * Absent for everything this build ships. Present, and naming the folder,
+   * for a `.sgfx` loaded from disk — the one signal that a project using it
+   * will not render the same on another machine.
+   */
+  source?: string;
 }
 
 const pct = (id: string, purpose: string, def = 0): ParamSpec => ({
@@ -314,6 +320,14 @@ export function allEffectSpecs(): EffectSpec[] {
         // a caveat nobody reads is a caveat somebody discovers in an export.
         purpose: m.ffmpegNote === undefined ? m.purpose : `${m.purpose} NOTE: ${m.ffmpegNote}`,
         params: m.params,
+        // Only when it is NOT built in. An agent promising a user an effect
+        // that exists on that user's disk alone is a promise the next machine
+        // cannot keep, and a project that renders differently elsewhere needs
+        // one place to say why.
+        ...(() => {
+          const src = sgfxSource(m.id);
+          return src !== undefined && src !== 'builtin' ? { source: src } : {};
+        })(),
       }),
     ),
   ];
@@ -327,6 +341,29 @@ export function effectTypes(): string[] {
 /** One effect's spec, or undefined for a type this build does not know. */
 export function effectSpec(type: string): EffectSpec | undefined {
   return allEffectSpecs().find((e) => e.type === type);
+}
+
+/**
+ * Types the renderer knows about but the catalogue does not describe.
+ *
+ * `text.animator` draws nothing on its own — it modifies the `text.basic`
+ * beside it — and `audio.gain` is applied on the audio pass. Both are real and
+ * neither has a picture-side entry, so they are named here rather than being
+ * reported as unknown to somebody whose project uses them.
+ */
+const UNDESCRIBED_BUT_REAL = new Set(['text.animator', 'audio.gain']);
+
+/**
+ * False when nothing in this build will render this effect at all.
+ *
+ * A document from a newer Sangam, or one using a `.sgfx` that lives only on
+ * the machine it was made on, still renders — minus the effect. That is the
+ * forward-compatibility rule and it is right. What is NOT right is doing it
+ * silently: an export that quietly leaves out a grade is a file somebody
+ * ships. Callers use this to warn by name.
+ */
+export function isKnownEffectType(type: string): boolean {
+  return UNDESCRIBED_BUT_REAL.has(type) || effectSpec(type) !== undefined;
 }
 
 /**
