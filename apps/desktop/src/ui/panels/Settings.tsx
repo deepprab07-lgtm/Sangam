@@ -531,14 +531,27 @@ function McpSetupDialog({ onClose }: { onClose: () => void }) {
             <RotateCcw size={13} />
             {t('mcp.recheck')}
           </button>
+          {/* Disabled once the file already holds this exact entry: there is
+              nothing to write, and offering the click anyway would only leave
+              another backup behind. It re-enables by itself if the entry ever
+              stops matching (a different port, a moved install). */}
           <button
             className="primary"
             style={{ marginLeft: 'auto' }}
-            disabled={config?.canInstall !== true || installing}
-            title={config?.blockedReason ?? t('mcp.install.title', { path: config?.configPath ?? '' })}
+            disabled={config?.canInstall !== true || installing || config?.upToDate === true}
+            title={
+              config?.blockedReason ??
+              (config?.upToDate === true
+                ? t('mcp.install.upToDate')
+                : t('mcp.install.title', { path: config?.configPath ?? '' }))
+            }
             onClick={() => void install()}
           >
-            {installing ? t('mcp.install.running') : t('mcp.install')}
+            {installing
+              ? t('mcp.install.running')
+              : config?.upToDate === true
+                ? t('mcp.install.done')
+                : t('mcp.install')}
           </button>
           <button onClick={onClose}>{t('mcp.close')}</button>
         </div>

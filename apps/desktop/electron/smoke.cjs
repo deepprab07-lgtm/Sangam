@@ -65,6 +65,43 @@ async function runSmoke(win, shotPath) {
   if (typeof health.node !== 'string') fail('check_health', 'no node version in the reply');
   checks.push(`check_health over IPC (ffmpeg: ${health.ffmpeg})`);
 
+  // 2b. The MCP switch, which only exists in this shell: the HTTP command API
+  //     that Claude Desktop's spawned server proxies onto is started here, so
+  //     nothing but a real Electron boot can prove its wiring.
+  //
+  //     Both branches are checked because both are real states. The launcher
+  //     (scripts/smoke-electron.mjs) sets SANGAM_NO_HTTP=1 so the window does
+  //     not fight a dev host for port 5175 — which conveniently makes the
+  //     locked path the one CI exercises: the switch must report itself
+  //     unavailable, NAME the variable that did it, and refuse the change.
+  const mcp = await viaRenderer(win, 'get_mcp_status', {});
+  if (!mcp || mcp.error) fail('get_mcp_status', JSON.stringify(mcp));
+  if (mcp.host !== '127.0.0.1') fail('get_mcp_status', `bound host is ${mcp.host}, not loopback`);
+  if (mcp.uiTransport !== 'ipc') {
+    fail('get_mcp_status', `uiTransport is "${mcp.uiTransport}" — this window talks over IPC, so the switch is safe here`);
+  }
+  if (process.env.SANGAM_NO_HTTP === '1') {
+    if (mcp.listening !== false) fail('get_mcp_status', 'SANGAM_NO_HTTP=1 but the port is open');
+    if (mcp.canToggle !== false) fail('get_mcp_status', 'SANGAM_NO_HTTP=1 but the switch is offered');
+    if (!/SANGAM_NO_HTTP/.test(mcp.reason || '')) {
+      fail('get_mcp_status', `the refusal does not name the variable: ${mcp.reason}`);
+    }
+    const refused = await viaRenderer(win, 'set_mcp_enabled', { enabled: true });
+    if (!refused || !refused.error || refused.error.code !== 'mcp.toggle_unavailable') {
+      fail('set_mcp_enabled', `the lock did not refuse: ${JSON.stringify(refused)}`);
+    }
+    checks.push('MCP switch locked by SANGAM_NO_HTTP=1, refused with a reason that names it');
+  } else {
+    if (mcp.listening !== true) fail('get_mcp_status', 'the command API did not start with the shell');
+    const off = await viaRenderer(win, 'set_mcp_enabled', { enabled: false });
+    if (!off || off.error || off.listening !== false || off.verified !== true) {
+      fail('set_mcp_enabled', `off did not take: ${JSON.stringify(off)}`);
+    }
+    const on = await viaRenderer(win, 'set_mcp_enabled', { enabled: true });
+    if (!on || on.error || on.listening !== true) fail('set_mcp_enabled', `on did not take: ${JSON.stringify(on)}`);
+    checks.push(`MCP switch closed and reopened ${on.url} (verified by probe)`);
+  }
+
   // 3. A write command, then a read that must observe it. This is the part
   //    that proves the window and the HTTP command API share ONE handler map
   //    and one session — the thing main.cjs's single flavour pick is for.
