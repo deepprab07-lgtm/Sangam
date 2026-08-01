@@ -34,6 +34,8 @@ const cropInput = z.strictObject({
   bottom: z.number().min(0).max(1),
   radius: z.number().min(0),
   feather: z.number().min(0).optional(),
+  /** Zoom-to-fill: scale the cropped region up to fill the frame (default false). */
+  zoom: z.boolean().optional(),
 });
 
 export const captionWordInput = z.object({
@@ -314,6 +316,7 @@ export function toEditOp(input: EditOpInput): EditOp {
                 radius: input.crop.radius,
                 // exactOptionalPropertyTypes: omit feather rather than store undefined.
                 ...(input.crop.feather !== undefined ? { feather: input.crop.feather } : {}),
+                ...(input.crop.zoom !== undefined ? { zoom: input.crop.zoom } : {}),
               };
       }
       if (input.speed !== undefined) out.speed = toRational(input.speed);

@@ -86,6 +86,13 @@ export interface CropParams {
   radius: number;
   /** Edge feather in output pixels (alpha blur; 0/absent = hard edge). */
   feather?: number;
+  /**
+   * Zoom-to-fill (Doc 01 §4.8): scale the cropped region back up to fill the
+   * frame. OFF by default — a crop reveals whatever is behind it, the way
+   * Premiere's Crop does. `true` restores the older fill behaviour as the
+   * opt-in it was always meant to be.
+   */
+  zoom?: boolean;
 }
 
 /**

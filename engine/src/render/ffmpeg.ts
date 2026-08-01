@@ -3,10 +3,16 @@
  *
  * Composition rules (shared by renderFrame and exportSequence):
  *  - Black base at the sequence size; video tracks composite bottom-up.
- *  - Each source is cropped first (crop fractions of the SOURCE frame; the
- *    rounded-corner radius needs an alpha mask the CLI compositor doesn't do
- *    yet and is ignored in Phase 0), then scaled to FIT inside the sequence
- *    frame preserving aspect (centered, letterboxed), then overlaid.
+ *  - Each source is scaled to FIT inside the sequence frame preserving aspect
+ *    (centered, letterboxed), and THEN cropped: a crop takes a bite out of
+ *    the layer in place and reveals whatever is behind it, the way Premiere's
+ *    Crop does. Cropping before the fit would let the fit scale the remainder
+ *    back up, turning every crop into an always-on zoom — that is
+ *    `crop.zoom: true`, an explicit opt-in, not the default (Doc 01 §4.8).
+ *  - A layer with a blend mode is the TOP operand of ffmpeg's `blend`, the
+ *    composite below it the bottom — the Photoshop/AE meaning our
+ *    BLEND_MODES names promise, and what engine-rs/src/compose.rs does.
+ *    ffmpeg's `blend` takes the top layer as its FIRST input.
  *  - Captions burn in via a generated ASS file and the libass "ass" filter.
  *  - Transitions: exportSequence groups each track's touching clips into
  *    "runs" (see the Run type below). A run with no transitions keeps the
@@ -97,13 +103,137 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-async function runFfmpeg(args: string[]): Promise<void> {
+/**
+ * A renderer failure with a machine-readable code, so callers (the command
+ * API, the MCP server, the UI) can tell "you passed the wrong thing" from
+ * "ffmpeg fell over" without parsing prose.
+ *
+ *  - `render.bad_time`   — a time field was not a `{num, den}` rational.
+ *  - `render.bad_params` — a geometry parameter was not a finite number.
+ *  - `render.bad_filter` — a built filter expression contained NaN/Infinity.
+ *  - `render.timeout`    — ffmpeg exceeded its bounded run time and was killed.
+ *  - `render.failed`     — ffmpeg exited non-zero.
+ */
+export class RenderError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RenderError';
+  }
+}
+
+/**
+ * Time budgets for one ffmpeg spawn. A frame render is a seconds-scale job
+ * and a wedged one freezes the viewer, so it gets a short leash; an export is
+ * legitimately long and gets hours. Both are overridable for slow machines
+ * (documented in docs/engineering/rendering.md):
+ *
+ *   SANGAM_FFMPEG_TIMEOUT_MS         frames, scopes, contact-sheet tiles
+ *   SANGAM_FFMPEG_EXPORT_TIMEOUT_MS  exports
+ */
+const DEFAULT_FRAME_TIMEOUT_MS = 120_000;
+const DEFAULT_EXPORT_TIMEOUT_MS = 6 * 60 * 60_000;
+
+type FfmpegJobKind = 'frame' | 'export';
+
+function timeoutMsFor(kind: FfmpegJobKind): number {
+  const key = kind === 'export' ? 'SANGAM_FFMPEG_EXPORT_TIMEOUT_MS' : 'SANGAM_FFMPEG_TIMEOUT_MS';
+  const raw = process.env[key];
+  const parsed = raw === undefined ? Number.NaN : Number(raw);
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  return kind === 'export' ? DEFAULT_EXPORT_TIMEOUT_MS : DEFAULT_FRAME_TIMEOUT_MS;
+}
+
+/** Last ~240 characters of the command line — enough to identify the job. */
+function commandTail(argv: readonly string[]): string {
+  const joined = argv.join(' ');
+  return joined.length <= 240 ? joined : `…${joined.slice(-240)}`;
+}
+
+async function runFfmpeg(args: string[], kind: FfmpegJobKind = 'frame'): Promise<void> {
   const full = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', ...args];
+  const bin = process.env['SANGAM_FFMPEG'] ?? 'ffmpeg';
+  const timeout = timeoutMsFor(kind);
   try {
-    await execFileAsync('ffmpeg', full, { maxBuffer: 64 * 1024 * 1024 });
+    await execFileAsync(bin, full, {
+      maxBuffer: 64 * 1024 * 1024,
+      timeout,
+      // SIGKILL, not SIGTERM: the failure mode this guards against is an
+      // ffmpeg that is stuck rather than one that is merely slow to notice.
+      killSignal: 'SIGKILL',
+    });
   } catch (err) {
-    const stderr = (err as { stderr?: string }).stderr ?? '';
-    throw new Error(`ffmpeg failed: ${stderr.trim() || (err as Error).message}`);
+    const e = err as { killed?: boolean; code?: unknown; stderr?: string };
+    const stderr = (e.stderr ?? '').trim();
+    if (e.killed === true && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      throw new RenderError(
+        'render.timeout',
+        `ffmpeg exceeded its ${(timeout / 1000).toFixed(0)}s budget and was killed. ` +
+          `Raise ${kind === 'export' ? 'SANGAM_FFMPEG_EXPORT_TIMEOUT_MS' : 'SANGAM_FFMPEG_TIMEOUT_MS'} ` +
+          `if this machine is simply slow. Command tail: ${commandTail(full)}` +
+          (stderr ? `\nffmpeg said: ${stderr}` : ''),
+      );
+    }
+    throw new RenderError(
+      'render.failed',
+      `ffmpeg failed: ${stderr || (err as Error).message}\nCommand tail: ${commandTail(full)}`,
+    );
+  }
+}
+
+/** How a rejected value looks in an error message, without dumping a document. */
+function describeValue(value: unknown): string {
+  if (typeof value === 'number' || typeof value === 'boolean') return `${String(value)} (${typeof value})`;
+  if (typeof value === 'string') return `"${value}" (string)`;
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  try {
+    return `${JSON.stringify(value)} (${typeof value})`;
+  } catch {
+    return `(${typeof value})`;
+  }
+}
+
+/**
+ * Rational time or a coded error. Times are rational by contract (Doc 02 §4)
+ * and every renderer entry point checks its own inputs, because the failure
+ * mode otherwise is silent: a plain `1.5` makes `toSeconds` return NaN, which
+ * formats as the literal string "NaN" in `setpts=PTS+NaN/TB`, which composes
+ * a BLACK frame from an ffmpeg process that then never exits.
+ */
+function assertRationalTime(value: unknown, field: string): asserts value is RationalTime {
+  const bad = (why: string): never => {
+    throw new RenderError(
+      'render.bad_time',
+      `${field} must be a rational time {num, den} — ${why}, got ${describeValue(value)}. ` +
+        'Use fromSeconds(seconds) or rt(num, den) from @sangam/formats.',
+    );
+  };
+  if (typeof value !== 'object' || value === null) bad('not an object');
+  const { num, den } = value as { num?: unknown; den?: unknown };
+  if (typeof num !== 'number' || typeof den !== 'number') bad('num and den must be numbers');
+  if (!Number.isFinite(num as number) || !Number.isFinite(den as number)) bad('num and den must be finite');
+  if (den === 0) bad('den must not be zero');
+}
+
+/**
+ * Last line of defence before ffmpeg: a NaN or Infinity anywhere in the built
+ * graph means some arithmetic upstream went wrong, and handing it to ffmpeg
+ * buys a black frame and a hung process instead of an error. JavaScript
+ * formats these two values with exactly these spellings, so the check is
+ * case-sensitive and cannot fire on a filter name.
+ */
+function assertFiniteFilters(filters: readonly string[], where: string): void {
+  const bad = filters.find((f) => f.includes('NaN') || f.includes('Infinity'));
+  if (bad !== undefined) {
+    throw new RenderError(
+      'render.bad_filter',
+      `${where}: built a filter with a non-finite value, refusing to run ffmpeg: ${
+        bad.length > 240 ? `${bad.slice(0, 240)}…` : bad
+      }`,
+    );
   }
 }
 
@@ -166,7 +296,7 @@ function clipEffects(doc: SangamDocument, clip: Clip): Effect[] {
     .filter((e): e is Effect => e !== undefined);
 }
 
-/** Crop fractions of the source frame, applied BEFORE scaling. */
+/** Crop fractions of the frame, as a `crop` filter step. */
 function cropFilter(crop: CropParams): string {
   const w = Math.max(0.01, 1 - crop.left - crop.right);
   const h = Math.max(0.01, 1 - crop.top - crop.bottom);
@@ -174,6 +304,108 @@ function cropFilter(crop: CropParams): string {
     `crop=iw*${w.toFixed(6)}:ih*${h.toFixed(6)}:` +
     `iw*${crop.left.toFixed(6)}:ih*${crop.top.toFixed(6)}`
   );
+}
+
+/** True when any edge is actually cut (radius/feather alone move no edge). */
+function cropCutsEdges(crop: CropParams): boolean {
+  return crop.left > 0 || crop.top > 0 || crop.right > 0 || crop.bottom > 0;
+}
+
+/**
+ * Every comparison against a NaN is false, so a NaN crop value would slip
+ * past `radius > 0` and simply do nothing — silently wrong, which is the
+ * whole class of bug this module now refuses to have.
+ */
+function assertFiniteCrop(crop: CropParams): void {
+  const fields: Array<[string, number]> = [
+    ['left', crop.left],
+    ['top', crop.top],
+    ['right', crop.right],
+    ['bottom', crop.bottom],
+    ['radius', crop.radius],
+    ['feather', crop.feather ?? 0],
+  ];
+  for (const [name, value] of fields) {
+    if (!Number.isFinite(value)) {
+      throw new RenderError(
+        'render.bad_params',
+        `crop.${name} must be a finite number, got ${describeValue(value)}`,
+      );
+    }
+  }
+}
+
+/**
+ * Crop steps that run BEFORE the fit scale. Only zoom-to-fill crops belong
+ * here: cropping first makes the fit scale the remaining region back up to
+ * fill the frame, which is exactly what "zoom" means and exactly what the
+ * default crop must NOT do.
+ */
+function cropBeforeFit(crop: CropParams | undefined): string[] {
+  if (crop === undefined) return [];
+  assertFiniteCrop(crop);
+  return crop.zoom === true ? [cropFilter(crop)] : [];
+}
+
+/**
+ * Crop steps that run AFTER the fit scale — the default, Premiere-style
+ * behaviour: the layer keeps the position and size the fit gave it and the
+ * crop takes a bite out of it, revealing the layers below (or black).
+ *
+ * The chain is cut → round → put back:
+ *
+ *   1. `crop` the fitted layer to the kept rectangle. Because this runs after
+ *      the fit, the result is already in OUTPUT pixels, which is what the
+ *      corner radius and the feather are authored in.
+ *   2. the rounded-corner alpha mask, applied to the cut rectangle so the
+ *      radius rounds the crop, not the whole frame.
+ *   3. `pad` the rectangle back into a transparent canvas the size of the
+ *      fitted layer, at the offset it was cut from, so the centered overlay
+ *      that composites it puts it back exactly where it was. The original
+ *      width is recovered as `iw / (1 - left - right)` — the crop truncates
+ *      to whole pixels, so this can land a pixel short on odd sizes.
+ *   4. the feather, as a blur of the alpha plane only. It needs transparent
+ *      pixels to roll off into: the pad in step 3 supplies them at any cut
+ *      edge, and a margin supplies them where the layer edge IS the frame
+ *      edge (a radius-only crop). The margin is symmetric, so the centered
+ *      overlay is unaffected.
+ *
+ * Not applied inside transition windows in a form that survives: xfade
+ * flattens to yuv420p, so the revealed area lands as black there.
+ */
+export function cropRevealSteps(crop: CropParams): string[] {
+  const radius = crop.radius;
+  const feather = crop.feather ?? 0;
+  const cuts = cropCutsEdges(crop);
+  if (!cuts && radius <= 0 && feather <= 0) return [];
+
+  const keepW = Math.max(0.01, 1 - crop.left - crop.right);
+  const keepH = Math.max(0.01, 1 - crop.top - crop.bottom);
+  const margin = feather > 0 ? Math.ceil(feather * 2) : 0;
+
+  const steps: string[] = [];
+  if (cuts) steps.push(cropFilter(crop));
+  steps.push('format=yuva444p');
+  if (radius > 0) steps.push(roundedCornerStep(radius));
+  if (cuts || margin > 0) {
+    // round(): pad truncates its expressions, and 1/0.7 * 224 evaluates a
+    // hair under 320 in floating point.
+    steps.push(
+      `pad=w=round(iw*${(1 / keepW).toFixed(9)})+${2 * margin}:` +
+        `h=round(ih*${(1 / keepH).toFixed(9)})+${2 * margin}:` +
+        `x=round(iw*${(crop.left / keepW).toFixed(9)})+${margin}:` +
+        `y=round(ih*${(crop.top / keepH).toFixed(9)})+${margin}:color=black@0`,
+    );
+  }
+  if (feather > 0) steps.push(featherStep(feather));
+  return steps;
+}
+
+/** Crop steps after the fit: zoom-to-fill keeps the pre-existing mask path. */
+function cropAfterFit(crop: CropParams | undefined): string[] {
+  if (crop === undefined) return [];
+  assertFiniteCrop(crop);
+  return crop.zoom === true ? roundedMaskSteps(crop) : cropRevealSteps(crop);
 }
 
 /**
@@ -191,23 +423,29 @@ export function roundedMaskSteps(crop: CropParams): string[] {
   const feather = crop.feather ?? 0;
   if (radius <= 0 && feather <= 0) return [];
   const steps: string[] = ['format=yuva444p'];
-  if (radius > 0) {
-    const expr =
-      `st(0,min(${radius.toFixed(3)},min(W,H)/2));` +
-      `if(lte(hypot(max(abs(X+0.5-W/2)-(W/2-ld(0)),0),max(abs(Y+0.5-H/2)-(H/2-ld(0)),0)),ld(0)),alpha(X,Y),0)`;
-    steps.push(`geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='${expr}'`);
-  }
+  if (radius > 0) steps.push(roundedCornerStep(radius));
   if (feather > 0) {
     // Blurring a fully-opaque alpha plane does nothing at the frame border,
     // so pad a transparent margin first — the blur then rolls alpha off
     // across the straight edges too, not just the rounded-mask boundary.
     const margin = Math.ceil(feather * 2);
-    steps.push(
-      `pad=w=iw+${2 * margin}:h=ih+${2 * margin}:x=${margin}:y=${margin}:color=black@0`,
-      `gblur=sigma=${feather.toFixed(3)}:planes=8`,
-    );
+    steps.push(`pad=w=iw+${2 * margin}:h=ih+${2 * margin}:x=${margin}:y=${margin}:color=black@0`);
+    steps.push(featherStep(feather));
   }
   return steps;
+}
+
+/** Rounded-rect alpha mask over the whole of the step's input frame. */
+function roundedCornerStep(radius: number): string {
+  const expr =
+    `st(0,min(${radius.toFixed(3)},min(W,H)/2));` +
+    `if(lte(hypot(max(abs(X+0.5-W/2)-(W/2-ld(0)),0),max(abs(Y+0.5-H/2)-(H/2-ld(0)),0)),ld(0)),alpha(X,Y),0)`;
+  return `geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='${expr}'`;
+}
+
+/** Gaussian blur of the alpha plane only (yuva444p plane 3 = bitmask 8). */
+function featherStep(feather: number): string {
+  return `gblur=sigma=${feather.toFixed(3)}:planes=8`;
 }
 
 /**
@@ -675,12 +913,16 @@ function transitionSegmentSteps(
     steps.push('setpts=PTS-STARTPTS');
   }
   steps.push(`fps=${fps.num}/${fps.den}`);
-  if (clip.crop) steps.push(cropFilter(clip.crop));
+  steps.push(...cropBeforeFit(clip.crop));
   for (const fxId of clip.fx) {
     const effect = doc.effects[fxId];
     if (effect) steps.push(...luts.steps(effect, clip.id));
   }
   steps.push(fitFilter(seqW, seqH, 'bicubic'));
+  // A revealing crop cuts alpha out of the layer; xfade needs yuv420p, so
+  // what shows through inside a transition window is black rather than the
+  // layer below (documented in docs/engineering/rendering.md).
+  steps.push(...cropAfterFit(clip.crop));
   steps.push(`pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black`);
   steps.push('format=yuv420p');
   return steps;
@@ -829,6 +1071,10 @@ export class FfmpegRenderer implements Renderer {
       const clip = clipAt(doc, track, req.at);
       if (!clip) continue;
       if (clip.fx.length > 0) return null;
+      // The Rust compositor crops BEFORE the fit (zoom-to-fill). That is the
+      // opt-in path here, so a default revealing crop falls back to ffmpeg
+      // until engine-rs learns the reveal order (milestone 3).
+      if (clip.crop && clip.crop.zoom !== true && cropCutsEdges(clip.crop)) return null;
       const media = doc.media[clip.media];
       if (!media) continue;
       if (media.kind === 'audio') continue;
@@ -864,6 +1110,7 @@ export class FfmpegRenderer implements Renderer {
   }
 
   async renderFrame(doc: SangamDocument, req: FrameRequest): Promise<FrameResult> {
+    assertRationalTime(req.at, 'renderFrame: req.at');
     const { width: seqW, height: seqH, fps } = doc.settings;
     // Never upscale beyond the sequence size.
     const outW = Math.min(req.width ?? 1280, seqW);
@@ -894,7 +1141,7 @@ export class FfmpegRenderer implements Renderer {
       /** Per-clip chain up to (not including) placement: rebase, crop, fx. */
       const clipSteps = (clip: (typeof doc.clips)[string]): string[] => {
         const steps: string[] = ['setpts=PTS-STARTPTS'];
-        if (clip.crop) steps.push(cropFilter(clip.crop));
+        steps.push(...cropBeforeFit(clip.crop));
         // Keyframes are clip-relative, so animation survives moves and trims.
         const tInClip = toSeconds(req.at) - toSeconds(clip.start);
         const animators = clipEffects(doc, clip).filter((e) => e.type === 'text.animator');
@@ -949,8 +1196,12 @@ export class FfmpegRenderer implements Renderer {
           const a = addClipInput(fromClip, fromMedia, windowStart);
           const b = addClipInput(toClip, toMedia, windowStart);
           const pad = `,pad=${seqW}:${seqH}:(ow-iw)/2:(oh-ih)/2:black,fps=${fps.num}/${fps.den},format=yuv420p`;
-          filters.push(`[${a}:v]${clipSteps(fromClip).join(',')},${fitFilter(seqW, seqH, flags)}${pad}[ta${inputIndex}]`);
-          filters.push(`[${b}:v]${clipSteps(toClip).join(',')},${fitFilter(seqW, seqH, flags)}${pad}[tb${inputIndex}]`);
+          const tail = (clip: Clip): string => {
+            const after = cropAfterFit(clip.crop);
+            return `${fitFilter(seqW, seqH, flags)}${after.length > 0 ? `,${after.join(',')}` : ''}${pad}`;
+          };
+          filters.push(`[${a}:v]${clipSteps(fromClip).join(',')},${tail(fromClip)}[ta${inputIndex}]`);
+          filters.push(`[${b}:v]${clipSteps(toClip).join(',')},${tail(toClip)}[tb${inputIndex}]`);
           const local = sub(req.at, windowStart);
           filters.push(
             `[ta${inputIndex}][tb${inputIndex}]xfade=transition=${XFADE_BY_KIND[transition.kind]}:` +
@@ -987,7 +1238,7 @@ export class FfmpegRenderer implements Renderer {
         }
         const k = addClipInput(clip, media, req.at);
         const mask = [
-          ...(clip.crop ? roundedMaskSteps(clip.crop) : []),
+          ...cropAfterFit(clip.crop),
           ...(clip.mask ? maskSteps(clip.mask) : []),
         ];
         const maskTail = mask.length > 0 ? `,${mask.join(',')}` : '';
@@ -1006,7 +1257,16 @@ export class FfmpegRenderer implements Renderer {
               `x=(ow-iw)/2+(${off.x}):y=(oh-ih)/2+(${off.y}):color=black,` +
               `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2[bl${k}]`,
           );
-          filters.push(`[${cur}][bl${k}]blend=all_mode=${blendMode}:shortest=1[o${k}]`);
+          // The LAYER is ffmpeg's first (top) input and the composite below
+          // it the second (bottom). The reverse reads upside down for every
+          // asymmetric mode — overlay, colour burn/dodge, subtract, hard and
+          // soft light — because vf_blend's formulas are written as f(top,
+          // bottom). See the module comment and engine-rs/src/compose.rs.
+          // format=yuv420p pins the result opaque: `blend` happily blends the
+          // ALPHA plane too, and if anything downstream wants an alpha format
+          // the negotiation hands blend yuva inputs, grain-extracts 255 vs 255
+          // into a 50% alpha and half-composites the layer (measured).
+          filters.push(`[bl${k}][${cur}]blend=all_mode=${blendMode}:shortest=1,format=yuv420p[o${k}]`);
         } else {
           filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2+(${off.x}):y=(H-h)/2+(${off.y})[o${k}]`);
         }
@@ -1023,6 +1283,7 @@ export class FfmpegRenderer implements Renderer {
       }
       tail.push(`scale=${outW}:${outH}:flags=${flags}`);
       filters.push(`[${cur}]${tail.join(',')}[out]`);
+      assertFiniteFilters(filters, 'renderFrame');
 
       const outPath = join(tmp, 'frame.png');
       args.push(
@@ -1048,6 +1309,7 @@ export class FfmpegRenderer implements Renderer {
   }
 
   async renderScope(doc: SangamDocument, req: ScopeRequest): Promise<FrameResult> {
+    assertRationalTime(req.at, 'renderScope: req.at');
     // Two passes keep this simple and exact: compose the frame at full
     // sequence resolution, then run ffmpeg's video-analysis filter over it.
     const frame = await this.renderFrame(doc, {
@@ -1092,6 +1354,7 @@ export class FfmpegRenderer implements Renderer {
   }
 
   async renderContactSheet(doc: SangamDocument, req: ContactSheetRequest): Promise<FrameResult> {
+    (req.times ?? []).forEach((t, i) => assertRationalTime(t, `renderContactSheet: req.times[${i}]`));
     const columns = Math.max(1, req.columns ?? 3);
     const tileWidth = req.tileWidth ?? 426;
     let times: RationalTime[];
@@ -1147,6 +1410,15 @@ export class FfmpegRenderer implements Renderer {
 
   async exportSequence(doc: SangamDocument, req: ExportRequest): Promise<ExportResult> {
     const startedAt = Date.now(); // wall-time reporting only, never composition
+    // An export takes hours of machine time; check the times that build the
+    // graph up front rather than discovering "NaN" in an encoder log.
+    assertRationalTime(doc.settings.fps, 'exportSequence: doc.settings.fps');
+    for (const clip of Object.values(doc.clips)) {
+      assertRationalTime(clip.in, `exportSequence: clip ${clip.id} .in`);
+      assertRationalTime(clip.dur, `exportSequence: clip ${clip.id} .dur`);
+      assertRationalTime(clip.start, `exportSequence: clip ${clip.id} .start`);
+      assertRationalTime(clip.speed, `exportSequence: clip ${clip.id} .speed`);
+    }
     const { width: seqW, height: seqH, fps, sampleRate } = doc.settings;
     const dur = sequenceDuration(doc);
     if (dur.num <= 0) {
@@ -1291,7 +1563,7 @@ export class FfmpegRenderer implements Renderer {
                 steps.push('setpts=PTS-STARTPTS');
               }
               steps.push(`fps=${fps.num}/${fps.den}`);
-              if (clip.crop) steps.push(cropFilter(clip.crop));
+              steps.push(...cropBeforeFit(clip.crop));
               // Animated params: force-emit their filters with instance names
               // and drive them from a clip-relative sendcmd script inserted
               // here (timestamps are clip-relative after setpts=PTS-STARTPTS).
@@ -1429,7 +1701,7 @@ export class FfmpegRenderer implements Renderer {
               }
               steps.push(...effectSteps);
               steps.push(fitFilter(seqW, seqH, 'bicubic'));
-              if (clip.crop) steps.push(...roundedMaskSteps(clip.crop));
+              steps.push(...cropAfterFit(clip.crop));
               if (clip.mask) steps.push(...maskSteps(clip.mask));
               steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
               const i = plainClipIdx++;
@@ -1443,8 +1715,22 @@ export class FfmpegRenderer implements Renderer {
                   `[v${i}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):x=(ow-iw)/2:y=(oh-ih)/2:color=black,` +
                     `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2[bp${i}]`,
                 );
+                // Same operand order as the frame server: layer on top,
+                // composite below. The clip's time range can no longer be
+                // gated with blend's own `enable`, because a disabled filter
+                // passes its FIRST input through — which is now the layer,
+                // so the layer would cover the whole timeline. Gate an
+                // overlay of the blended result instead (the same split +
+                // enable pattern adjustment layers use just above).
+                filters.push(`[${cur}]split[bs${i}a][bs${i}b]`);
                 filters.push(
-                  `[${cur}][bp${i}]blend=all_mode=${blendMode}:shortest=1:` +
+                  // format=yuv420p: see the frame server's note — without it the
+                  // blended alpha plane comes out at 128 and the overlay below
+                  // composites the result at half strength.
+                  `[bp${i}][bs${i}b]blend=all_mode=${blendMode}:shortest=1,format=yuv420p[bx${i}]`,
+                );
+                filters.push(
+                  `[bs${i}a][bx${i}]overlay=x=0:y=0:eof_action=pass:` +
                     `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
                 );
               } else {
@@ -1625,6 +1911,7 @@ export class FfmpegRenderer implements Renderer {
         filters.push(`[1:a]apad,atrim=0:${durS},asetpts=PTS-STARTPTS[aout]`);
       }
 
+      assertFiniteFilters(filters, 'exportSequence');
       await mkdir(dirname(req.outputPath), { recursive: true });
       // libx264 is fine for the dev container; shipped builds route H.264
       // through hardware/OS encoders per the license guardrails (never a
@@ -1640,7 +1927,7 @@ export class FfmpegRenderer implements Renderer {
         req.outputPath,
       );
       await luts.writeAll();
-      await runFfmpeg(args);
+      await runFfmpeg(args, 'export');
 
       const srtPaths: string[] = [];
       if (req.writeSrt) {

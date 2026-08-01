@@ -150,8 +150,9 @@ async function runCase(testCase, sources) {
   const renderer = new FfmpegRenderer();
   const results = [];
   for (const at of testCase.frames) {
-    // FrameRequest.at is a RationalTime — a plain number silently becomes NaN
-    // in the filter graph rather than an error (see goldens/README.md).
+    // FrameRequest.at is a RationalTime. A plain number used to become NaN in
+    // the filter graph — a black frame from an ffmpeg that never exited; it is
+    // now a coded error (docs/engineering/rendering.md).
     const frame = await renderer.renderFrame(store.doc, { at: fromSeconds(at), width: 320, quality: 'full' });
     const label = `${testCase.name}@${String(at).replace('.', '_')}`;
     const actualPath = join(ACTUAL, `${label}.png`);

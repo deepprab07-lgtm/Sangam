@@ -46,7 +46,15 @@ matching After Effects.
 
 Clips also carry an optional `blend` (39 modes, Photoshop/AE names mapped onto
 ffmpeg `blend`). A blended layer pads to full frame first — `blend` requires
-matching input sizes — then composites in place of the overlay.
+matching input sizes — then composites in place of the overlay, as the TOP
+operand: ffmpeg's first `blend` input is the top layer, the composite below it
+the second. See `docs/engineering/rendering.md` for that contract, for the
+`format=yuv420p` the blended result needs, and for why the export gates the
+blend with an overlay instead of `enable`.
+
+Crop geometry lives in the same file: a crop reveals what is behind it (the
+fit runs on the uncropped source), and `crop.zoom` is the opt-in
+scale-to-fill.
 
 Virtual media kinds: `adjustment` (fx apply to everything below), `text` (a
 title layer with no source file) and `shape` (a parametric shape layer). All

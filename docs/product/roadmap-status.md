@@ -5,7 +5,7 @@ built and verified, what is built but unproven on real hardware, and what has
 not been started. It is written to be read in five minutes by someone
 deciding what to do next, not to make the project look finished.
 
-Last updated: 31 July 2026.
+Last updated: 1 August 2026.
 
 ## Phase 0 — proof of the loop · **done**
 
@@ -40,17 +40,22 @@ mock paths are what CI exercises. Until someone runs rembg/BiRefNet, RIFE and
 Real-ESRGAN on the RTX baseline and looks at the output, "works" means "the
 plumbing works".
 
-## Phase 3 — motion graphics · **most of it**
+## Phase 3 — motion graphics · **done**
 
-Built: the keyframe animation core (six easings including author-controlled
-bezier, clip-relative times so animation survives edits), a transform effect,
-text/title layers, 39 blend modes, shape masks, the Motion workspace with
-keyframe lanes, all eight caption styles, and the full Lumetri section set
-with a chroma keyer.
+The keyframe animation core (six easings including author-controlled bezier,
+clip-relative times so animation survives edits), a transform effect,
+text/title layers, shape layers (rectangle, ellipse, polygon, star), After
+Effects-style text animators with range selectors, kinetic caption styles
+built from real per-word text layers, 39 blend modes, shape masks, the Motion
+workspace with keyframe lanes, all eight ASS caption styles, and the full
+Lumetri section set with a chroma keyer.
 
-Not built: **shape layers** and **per-character text animators** — the
-kinetic-type half of Doc 01 §4.10. Expressions, 3D and planar tracking are
-explicitly 2.0, not this phase.
+Expressions, 3D and planar tracking are explicitly 2.0, not this phase.
+
+Two limits worth knowing, both reported rather than silent: per-character
+*rotation* is stored and keyframable but not rendered (drawtext cannot rotate
+one glyph), and complex scripts — Devanagari, Arabic, Thai — fall back to
+whole-line animation because they must be shaped as one run.
 
 ## Phase 4 — 1.0 launch · **started**
 
@@ -75,13 +80,16 @@ correct, just slow.
 
 ## Known-wrong things, filed rather than hidden
 
-- Cropping a clip rescales it to fill the frame, so crop acts as an always-on
-  zoom. Premiere's Crop reveals what is behind it.
-- The ffmpeg frame server wires blend with the composite as the top input and
-  the new layer as the bottom — inverted for asymmetric modes like overlay
-  and burn.
-- A non-rational time in a frame request becomes `NaN` in the filter graph: a
-  silently black frame, and an ffmpeg process that never exits because the
-  renderer has no timeout.
 - Track lock and mute are visual only; there is no engine op behind them.
 - Nesting (multiple sequences) needs a format v2 and is not started.
+- Blending happens in YUV, not RGB. The operand order is now right, but the
+  colour space still differs from `engine-rs/src/compose.rs`, which blends
+  straight RGBA — the parity gate is a mean-error tolerance for that reason.
+- A crop inside a transition window reveals black rather than the layer
+  below: `xfade` needs `yuv420p` and flattens the alpha the crop cut.
+- The Rust compositor still crops before the fit, so it serves only
+  `crop.zoom` layers; a revealing crop falls back to ffmpeg.
+
+Fixed on 1 August 2026 (see `docs/engineering/rendering.md`): crop no longer
+zooms, blend operands are no longer inverted, and a non-rational time is a
+coded error instead of a black frame from an ffmpeg that never exits.

@@ -1,7 +1,10 @@
 /**
  * Timeline-toolbar controls for crop & rounded crop (Doc 01 §4.8, the
  * podcast-clip look): edge crops as percentages, corner radius and edge
- * feather in output pixels. Renders when a clip is selected (Timeline keeps
+ * feather in output pixels, and the zoom-to-fill toggle. Crop REVEALS what is
+ * behind it by default, the way Premiere's Crop does; "Zoom" scales the
+ * cropped region back up to fill the frame instead.
+ * Renders when a clip is selected (Timeline keeps
  * clip and transition selection mutually exclusive). Values commit on
  * change-end through the same applyOps plumbing as every other timeline
  * edit — a `set_clip_props` op with the full crop object, or `crop: null`
@@ -19,6 +22,8 @@ export interface ClipCrop {
   bottom: number;
   radius: number;
   feather?: number;
+  /** Zoom-to-fill: scale the cropped region back up to fill the frame. */
+  zoom?: boolean;
 }
 
 export interface CropControlsProps {
@@ -28,10 +33,16 @@ export interface CropControlsProps {
   onApply: (ops: WireEditOp[], description: string) => Promise<boolean>;
 }
 
-const EMPTY: ClipCrop = { left: 0, top: 0, right: 0, bottom: 0, radius: 0, feather: 0 };
+const EMPTY: ClipCrop = { left: 0, top: 0, right: 0, bottom: 0, radius: 0, feather: 0, zoom: false };
 
 const isEmpty = (c: ClipCrop): boolean =>
-  c.left === 0 && c.top === 0 && c.right === 0 && c.bottom === 0 && c.radius === 0 && (c.feather ?? 0) === 0;
+  c.left === 0 &&
+  c.top === 0 &&
+  c.right === 0 &&
+  c.bottom === 0 &&
+  c.radius === 0 &&
+  (c.feather ?? 0) === 0 &&
+  c.zoom !== true;
 
 export function CropControls({ clipId, crop, onApply }: CropControlsProps) {
   const [draft, setDraft] = useState<ClipCrop>(crop ?? EMPTY);
@@ -53,6 +64,7 @@ export function CropControls({ clipId, crop, onApply }: CropControlsProps) {
           bottom: next.bottom,
           radius: next.radius,
           ...((next.feather ?? 0) > 0 ? { feather: next.feather } : {}),
+          ...(next.zoom === true ? { zoom: true } : {}),
         };
     void onApply(
       [{ op: 'set_clip_props', clip: clipId, crop: payload }],
@@ -118,6 +130,19 @@ export function CropControls({ clipId, crop, onApply }: CropControlsProps) {
           {edge('bottom', 'B')}
           {pixels('radius', 'Radius', 400)}
           {pixels('feather', 'Feather', 100)}
+          <label
+            className="crop-field"
+            title="Off (default): the crop reveals the layers below, like Premiere's Crop. On: the cropped region is scaled back up to fill the frame."
+          >
+            <span className="muted">Zoom</span>
+            <input
+              type="checkbox"
+              aria-label="Zoom cropped region to fill the frame"
+              checked={draft.zoom === true}
+              onChange={(e) => commit({ ...draft, zoom: e.target.checked })}
+            />
+            <span className="timecode">{draft.zoom === true ? 'fill' : 'reveal'}</span>
+          </label>
           <button
             className="ghost"
             aria-label="Remove crop"

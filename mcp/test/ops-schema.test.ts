@@ -169,3 +169,27 @@ describe('the ops surface stays complete', () => {
     }
   });
 });
+
+describe('set_clip_props crop', () => {
+  it('carries the zoom flag through, and omits it when not supplied', () => {
+    const zoomed = parse({
+      op: 'set_clip_props',
+      clip: 'c_1',
+      crop: { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1, radius: 24, feather: 6, zoom: true },
+    });
+    expect(zoomed).toMatchObject({
+      op: 'set_clip_props',
+      clip: 'c_1',
+      crop: { left: 0.1, radius: 24, feather: 6, zoom: true },
+    });
+
+    // Absent means the default: a crop that reveals what is behind it.
+    const revealing = parse({
+      op: 'set_clip_props',
+      clip: 'c_1',
+      crop: { left: 0.1, top: 0, right: 0.1, bottom: 0, radius: 0 },
+    });
+    expect((revealing as { crop: Record<string, unknown> }).crop).not.toHaveProperty('zoom');
+    expect((revealing as { crop: Record<string, unknown> }).crop).not.toHaveProperty('feather');
+  });
+});

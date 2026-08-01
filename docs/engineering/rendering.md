@@ -1,0 +1,127 @@
+# Rendering — the compositing contract
+
+What the frame server and the export pipeline agree on, and where they
+deliberately differ. The animation half of the story lives in
+`docs/engineering/animation.md`, the colour half in `docs/engineering/color.md`;
+this file is the layer geometry, the blend semantics and the failure
+behaviour. The implementation is `engine/src/render/ffmpeg.ts`.
+
+## Per-layer evaluation order
+
+Video tracks composite bottom-up onto a black canvas at the sequence size.
+Each layer runs:
+
+```
+retime (setpts / speed) → crop-before-fit (zoom only) → effects →
+  FIT scale → crop → rounded corners → feather → shape mask →
+  overlay (or blend) at the transform offset
+```
+
+**The fit happens before the crop.** A crop takes a bite out of the layer
+where it sits and reveals whatever is behind it — the layer below, or black.
+That is what Premiere's Crop does and what Doc 01 §4.8 asks for.
+
+Mechanically the crop is *cut → round → put back*: `crop` to the kept
+rectangle (which, after the fit, is already in output pixels — the same
+pixels the radius and feather are authored in), the rounded-corner alpha
+mask, then `pad` back into a transparent canvas the size of the fitted layer
+at the offset the rectangle was cut from, so the centred overlay puts it back
+exactly where it was. The original width is recovered as
+`iw / (1 - left - right)`; the crop truncates to whole pixels, so this can
+land one pixel short on odd sizes.
+
+The feather is a blur of the alpha plane only, and it needs transparent
+pixels to roll off into. A cut edge supplies them for free (that is the pad
+above); a radius-only crop has none, because the layer edge *is* the frame
+edge, so a symmetric margin is added first. Symmetric, so the centred overlay
+is unaffected.
+
+### `crop.zoom` — the opt-in that used to be mandatory
+
+`crop.zoom: true` restores the old behaviour: crop first, let the fit scale
+the remainder back up to fill the frame. This is Doc 01 §4.8's
+"zoom-to-fill". It is additive to `.sangam` v1 and defaults to false.
+
+Until this was split out, *every* crop zoomed — golden case
+`goldens/cases/02-crop.mjs` shows a clip cropped to 70%×80% filling the whole
+frame. The golden was re-recorded when the default changed.
+
+Two consequences worth knowing:
+
+- **Inside a transition window** the reveal cannot show the layer below:
+  `xfade` requires `yuv420p` and flattens alpha, so the cropped-away area
+  lands as black there.
+- **The Rust compositor** (`engine-rs/src/compose.rs`, `SANGAM_RUST_FRAMES=1`)
+  crops before the fit, i.e. it implements the zoom path. The TypeScript
+  renderer therefore hands it only zoom crops and falls back to ffmpeg for a
+  revealing one, until engine-rs milestone 3 teaches it the reveal order.
+
+## Blend modes: which operand is "top"
+
+A clip's `blend` composites it with everything below using ffmpeg's `blend`
+filter. **ffmpeg's first input is the top layer and its second is the
+bottom** — `vf_blend` writes every formula as `f(A, B)` with `A` = top. So
+the graph is `[layer][composite]blend=…`, not the reverse.
+
+The reverse reads upside down for every asymmetric mode (overlay, colour
+burn, colour dodge, subtract, hard light, soft light; difference and multiply
+are symmetric and hide it), because the layer you just put on top is being
+treated as the background. Photoshop/AE — whose vocabulary `BLEND_MODES`
+borrows — and `engine-rs/src/compose.rs` both define the layer as the top.
+
+Two things the graph has to do on top of the operand order:
+
+- **`format=yuv420p` immediately after `blend`.** `blend` blends the *alpha*
+  plane too. If anything downstream wants an alpha format, format negotiation
+  hands `blend` yuva inputs, the mode maps 255 against 255 to something that
+  is not 255, and the layer composites at partial strength. Measured: a grain
+  extract of two opaque layers came out at exactly 50%.
+- **The export cannot gate the blend with `enable`.** A disabled filter
+  passes its *first* input through unchanged — which is now the layer, so it
+  would cover the whole timeline. The export splits the composite, blends one
+  copy, and gates an `overlay` of the result instead (the same pattern
+  adjustment layers use).
+
+Blending happens in YUV, not RGB, because that is the format the composite is
+already in. It is a known divergence from `compose.rs`, which blends straight
+RGBA; the parity test measures mean absolute channel error for that reason.
+
+## Bad input fails loudly
+
+Times are rational by contract (Doc 02 §4). A plain number where a
+`{num, den}` belongs made `toSeconds` return NaN, which formatted as the
+literal string `"NaN"` inside `setpts=PTS+NaN/TB` — a silently **black**
+frame from an ffmpeg process that then **never exited**, i.e. a frozen viewer
+with no error at all.
+
+`renderFrame`, `renderScope`, `renderContactSheet` and `exportSequence` now
+validate their time inputs up front and throw a `RenderError` carrying a
+code:
+
+| code | meaning |
+|---|---|
+| `render.bad_time` | a time field was not a `{num, den}` rational (the message names the field and what it received) |
+| `render.bad_params` | a geometry parameter was not finite — every comparison against NaN is false, so a NaN crop value would otherwise do nothing at all |
+| `render.bad_filter` | a built filter expression contained `NaN`/`Infinity`; the graph is checked before ffmpeg is spawned |
+| `render.timeout` | ffmpeg exceeded its budget and was killed |
+| `render.failed` | ffmpeg exited non-zero |
+
+## Timeouts
+
+Every ffmpeg spawn is bounded, because "hangs forever" is the worst possible
+failure for a viewer. The limits differ by job, since an export is
+legitimately long:
+
+| job | default | override |
+|---|---|---|
+| frames, scopes, contact-sheet tiles | 120 s | `SANGAM_FFMPEG_TIMEOUT_MS` |
+| exports | 6 h | `SANGAM_FFMPEG_EXPORT_TIMEOUT_MS` |
+
+Both take milliseconds and are read per spawn, so a slow machine can raise
+them without a rebuild. A timed-out process is killed with `SIGKILL` (the
+failure mode being guarded against is a *stuck* ffmpeg, not a slow one) and
+the error carries the tail of the command line.
+
+`SANGAM_FFMPEG` overrides the binary that is executed. It exists so the
+timeout can be tested against a process that really does hang, rather than
+against a mock.

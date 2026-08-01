@@ -119,6 +119,7 @@ export const SANGAM_SCHEMA_V1 = {
               bottom: { type: 'number', minimum: 0, maximum: 1 },
               radius: { type: 'number', minimum: 0 },
               feather: { type: 'number', minimum: 0 },
+              zoom: { type: 'boolean' },
             },
             required: ['left', 'top', 'right', 'bottom', 'radius'],
             additionalProperties: false,

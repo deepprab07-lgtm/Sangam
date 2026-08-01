@@ -611,6 +611,36 @@ BYO API keys always allowed at zero markup.
   paths, per-character rotation and kerning (need the GPU compositor),
   expressions (2.0), 3D + planar tracking (2.0), graph-editor curve handles
   in the UI.
+- **2026-08-01 (renderer correctness wave): three real bugs FIXED.**
+  Full contract now in `docs/engineering/rendering.md`.
+  - **Crop no longer zooms.** The fit scale runs on the UNCROPPED source, so
+    a crop takes a bite out of the layer in place and reveals what is behind
+    it (Premiere's Crop). Chain is cut → round → pad back into a transparent
+    canvas the size of the fitted layer; radius/feather stay in output pixels.
+    `CropParams.zoom` (additive: types, JSON Schema, zod, CropControls) is the
+    opt-in that restores scale-to-fill. Golden `crop@1_5` re-recorded — the
+    bars clip is now an inset rounded rectangle over the gradient, not a
+    full-frame fill. Inside a transition window the reveal is black (xfade
+    flattens alpha); the Rust compositor crops before the fit, so it now
+    serves only zoom crops and revealing crops fall back to ffmpeg.
+  - **Blend operands were inverted.** ffmpeg's `blend` takes the TOP layer as
+    its FIRST input; the graph wired `[composite][layer]`, so every asymmetric
+    mode (overlay, burn, dodge, subtract, hard/soft light) read upside down.
+    Fixed in the frame server AND export. Two follow-on findings: `blend`
+    blends the ALPHA plane too, and format negotiation was handing it yuva
+    inputs — a grain extract of two opaque layers composited at exactly 50%
+    (`format=yuv420p` after the blend pins it); and the export can no longer
+    gate with blend's own `enable` (a disabled filter passes its FIRST input,
+    now the layer), so it splits the composite and gates an overlay instead.
+  - **A non-rational time is now a coded error, and ffmpeg cannot hang.**
+    `RenderError` with `render.bad_time` / `bad_params` / `bad_filter` /
+    `timeout` / `failed`; all four entry points validate their times, the
+    built graph is scanned for NaN/Infinity before spawning, and every spawn
+    is bounded (120 s frames, 6 h exports; `SANGAM_FFMPEG_TIMEOUT_MS` /
+    `SANGAM_FFMPEG_EXPORT_TIMEOUT_MS`, plus `SANGAM_FFMPEG` to override the
+    binary so the timeout is tested against a process that really hangs).
+  - 550 TS tests (48 formats + 276 engine + 31 mcp + 195 desktop) + 4 golden
+    cases + 117 Python.
 - Phase 2 remaining (needs hardware/dedicated sessions — the ONLY items left):
   Rust milestones 2-3 (wgpu compositing parity, then the swap behind the
   command API); real GPU model backends validated on the user's RTX machine

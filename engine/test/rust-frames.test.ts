@@ -89,7 +89,11 @@ function makeDoc(): SangamDocument {
   doc.clips['c_top'] = {
     id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
     fx: [], speed: rt(1, 1), volume: 1,
-    crop: { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1, radius: 60, feather: 6 },
+    // zoom: true because the Rust compositor crops BEFORE the fit. That is
+    // now the opt-in path on the ffmpeg side too, so this stays a real
+    // comparison; a default (revealing) crop makes renderFrame fall back to
+    // ffmpeg, which would turn this parity test into a tautology.
+    crop: { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1, radius: 60, feather: 6, zoom: true },
   };
   return doc;
 }

@@ -60,6 +60,16 @@ beforeAll(async () => {
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p',
     join(mediaDir, 'grey.mp4'),
   ]);
+  // Two more flat greys, chosen so a blend of them can be computed by hand:
+  // see the "blend operand order" test.
+  for (const [level, name] of [[0xc0, 'grey192.mp4'], [0x60, 'grey96.mp4']] as const) {
+    const hex = level.toString(16).padStart(2, '0').repeat(3);
+    await ffmpeg([
+      '-f', 'lavfi', '-i', `color=c=0x${hex}:duration=10:size=640x360:rate=30`,
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
+      join(mediaDir, name),
+    ]);
+  }
   // Two flat, saturated halves — red on the left, green on the right. The
   // §4.5 secondaries need a picture where one hue can be isolated and the
   // other must stay untouched.
@@ -86,7 +96,15 @@ interface ClipSpec {
   in?: RationalTime;
   speed?: RationalTime;
   volume?: number;
-  crop?: { left: number; top: number; right: number; bottom: number; radius: number; feather?: number };
+  crop?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    radius: number;
+    feather?: number;
+    zoom?: boolean;
+  };
 }
 
 function makeDoc(opts: {
@@ -148,6 +166,62 @@ function hinglishCaptions(): CaptionTrack {
     ],
   };
 }
+
+/**
+ * The blended stack used by the operand-order tests: a flat 0x606060 base
+ * with a flat 0xC0C0C0 layer above it, both 640x360 into a 320x180
+ * sequence, so every pixel of the result is the same hand-computable value.
+ */
+const grainStack = (): SangamDocument => {
+  const doc = makeDoc({
+    width: 320,
+    height: 180,
+    clips: [{ id: 'c_1', media: 'm_g96', start: rt(0, 1), dur: rt(4, 1) }],
+  });
+  doc.media['m_g96'] = {
+    id: 'm_g96', path: join(mediaDir, 'grey96.mp4'), kind: 'video', dur: rt(10, 1),
+    width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+  };
+  doc.media['m_g192'] = {
+    id: 'm_g192', path: join(mediaDir, 'grey192.mp4'), kind: 'video', dur: rt(10, 1),
+    width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+  };
+  doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+  doc.clips['c_top'] = {
+    id: 'c_top', track: 't_v2', media: 'm_g192', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+    fx: [], speed: rt(1, 1), volume: 1, blend: 'grain_extract' as never,
+  };
+  return doc;
+};
+
+/**
+ * The hand computation both operand-order tests assert, in one place.
+ *
+ * ffmpeg's `blend` takes the TOP layer as its FIRST input; vf_blend writes
+ * every formula as f(A, B) with A = top and B = bottom. `grainextract` is
+ *
+ *     out = clip(A - B + 128)
+ *
+ * (verified against ffmpeg 6.1: blend(192, 96) = 224 = 192 - 96 + 128, and
+ * blend(96, 192) = 32).
+ *
+ * The composite is yuv420p, so the blend runs per plane on limited-range
+ * BT.601 luma, Y = 16 + 219 * V / 255:
+ *
+ *     layer  RGB 192  ->  Y = 16 + 219*192/255 = 180.9  ->  181
+ *     base   RGB  96  ->  Y = 16 + 219* 96/255 =  98.4  ->   98
+ *
+ * Layer on top (correct):   181 - 98 + 128 = 211  ->  RGB (211-16)*255/219 = 227.0
+ * Operands swapped (bug):    98 - 181 + 128 =  45  ->  RGB  (45-16)*255/219 =  33.8
+ *
+ * Chroma is why this uses grain extract and not colour burn: both inputs
+ * are neutral (U = V = 128), and grain extract maps 128,128 -> 128, so the
+ * result stays grey and the luma arithmetic above is the whole story.
+ * BURN(128,128) = 255 - (127<<8)/128 = 1, which clips hard in RGB and
+ * cannot be checked by hand at all.
+ */
+const GRAIN_TOP_ON_TOP = 227;
+const GRAIN_OPERANDS_SWAPPED = 34;
 
 function pngSize(png: Buffer): { width: number; height: number } {
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
@@ -593,6 +667,11 @@ describe('FfmpegRenderer.renderFrame', () => {
   }, 60_000);
 
   it('feathers crop edges (soft alpha roll-off at the boundary)', async () => {
+    // NOTE: this test used to assert that the feathered boundary sat at the
+    // OUTPUT edge, i.e. that the cropped region had been scaled back up to
+    // fill the frame. That was asserting the zoom bug. A crop now cuts the
+    // layer in place, so the boundary sits where the crop is: 10% of 640 =
+    // x 64 on a 640-wide render, with the feather rolling off around it.
     const doc = makeDoc({
       width: 640,
       height: 360,
@@ -608,15 +687,17 @@ describe('FfmpegRenderer.renderFrame', () => {
     });
     const frame = await renderer.renderFrame(doc, { at: rt(1, 1), width: 640 });
     const raw = await pngToRaw(frame.png);
-    // The cropped region scales back up to fill the frame, so the feathered
-    // boundary sits at the output edge: partial alpha over the black base.
-    const [edgeR] = px(raw, 640, 2, 180);
-    expect(edgeR).toBeGreaterThan(20);
-    expect(edgeR).toBeLessThan(220);
+    // Far outside the crop: the base canvas, not a scaled-up clip.
+    expect(px(raw, 640, 2, 180)[0]).toBeLessThanOrEqual(20);
+    // Across the boundary the alpha rolls off instead of stepping.
+    const band = [58, 62, 64, 66, 70].map((x) => px(raw, 640, x, 180)[0]);
+    expect(band.some((v) => v > 20 && v < 220), `no partial alpha in ${band.join(',')}`).toBe(true);
+    // Monotonic-ish: deeper inside is more opaque than further outside.
+    expect(band[band.length - 1]!).toBeGreaterThan(band[0]!);
     // Well inside: full red.
     expect(px(raw, 640, 320, 180)[0]).toBeGreaterThan(200);
 
-    // Control: same crop without feather is hard red right at the edge.
+    // Control: same crop without feather steps hard from base to red.
     const hard = makeDoc({
       width: 640,
       height: 360,
@@ -630,9 +711,50 @@ describe('FfmpegRenderer.renderFrame', () => {
         },
       ],
     });
-    const hardFrame = await renderer.renderFrame(hard, { at: rt(1, 1), width: 640 });
-    expect(px(await pngToRaw(hardFrame.png), 640, 2, 180)[0]).toBeGreaterThan(200);
+    const hardRaw = await pngToRaw((await renderer.renderFrame(hard, { at: rt(1, 1), width: 640 })).png);
+    expect(px(hardRaw, 640, 58, 180)[0]).toBeLessThanOrEqual(20);
+    expect(px(hardRaw, 640, 70, 180)[0]).toBeGreaterThan(200);
   }, 60_000);
+
+  it('crop reveals what is behind it; crop.zoom restores the fill', async () => {
+    // Premiere's Crop cuts a hole in the layer. The old renderer fitted the
+    // clip AFTER cropping, so the remainder was scaled back up and the crop
+    // acted as an always-on zoom — golden case 02-crop caught it.
+    const build = (zoom: boolean): SangamDocument => {
+      const doc = makeDoc({
+        width: 320,
+        height: 180,
+        clips: [{ id: 'c_1', media: 'm_grey', start: rt(0, 1), dur: rt(4, 1) }],
+      });
+      doc.media['m_grey'] = {
+        id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
+        width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+      };
+      doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+      doc.clips['c_top'] = {
+        id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(4, 1), start: rt(0, 1),
+        fx: [], speed: rt(1, 1), volume: 1,
+        crop: { left: 0.25, top: 0.25, right: 0.25, bottom: 0.25, radius: 0, ...(zoom ? { zoom: true } : {}) },
+      };
+      return doc;
+    };
+
+    const reveal = await pngToRaw((await renderer.renderFrame(build(false), { at: rt(1, 1), width: 320 })).png);
+    // Inside the kept rectangle (x 80..240, y 45..135): the red layer.
+    const [cr, cg] = px(reveal, 320, 160, 90);
+    expect(cr).toBeGreaterThan(180);
+    expect(cg).toBeLessThan(70);
+    // Outside it: the grey clip on the track below shows through.
+    const [or_, og] = px(reveal, 320, 20, 90);
+    expect(Math.abs(or_ - og), `expected grey at the cropped edge, got ${or_},${og}`).toBeLessThan(30);
+    expect(or_).toBeGreaterThan(80);
+
+    // zoom: true is the opt-in old behaviour — the crop fills the frame again.
+    const zoomed = await pngToRaw((await renderer.renderFrame(build(true), { at: rt(1, 1), width: 320 })).png);
+    const [zr, zg] = px(zoomed, 320, 20, 90);
+    expect(zr).toBeGreaterThan(180);
+    expect(zg).toBeLessThan(70);
+  }, 90_000);
 
   it('applies adjustment-layer fx to lower tracks only within its range', async () => {
     const doc = makeDoc({
@@ -891,6 +1013,18 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(px(multiply, 320, 160, 90)[0]).toBeLessThan(px(normal, 320, 160, 90)[0] - 30);
   }, 90_000);
 
+  it('blends the LAYER as the top operand, not the composite (frame server)', async () => {
+    const raw = await pngToRaw((await renderer.renderFrame(grainStack(), { at: rt(1, 1), width: 320 })).png);
+    const [r, g, b] = px(raw, 320, 160, 90);
+    expect(r).toBeGreaterThan(GRAIN_TOP_ON_TOP - 6);
+    expect(r).toBeLessThan(GRAIN_TOP_ON_TOP + 6);
+    // Explicitly NOT the inverted result — the assertion the old wiring failed.
+    expect(Math.abs(r - GRAIN_OPERANDS_SWAPPED)).toBeGreaterThan(20);
+    // Neutral chroma in, neutral chroma out.
+    expect(Math.abs(r - g)).toBeLessThan(8);
+    expect(Math.abs(g - b)).toBeLessThan(8);
+  }, 90_000);
+
   it('masks a layer to an ellipse, and inverts it', async () => {
     const build = (inverted: boolean): SangamDocument => {
       const doc = makeDoc({
@@ -1110,6 +1244,57 @@ describe('FfmpegRenderer.exportSequence', () => {
       const raw = await pngToRaw(await extractFrame(outputPath, 1));
       expect(Math.max(...px(raw, 320, 2, 2))).toBeLessThanOrEqual(24);
       expect(px(raw, 320, 160, 90)[0]).toBeGreaterThan(190);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports a crop that reveals the track below it', async () => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_grey', start: rt(0, 1), dur: rt(2, 1) }],
+    });
+    doc.media['m_grey'] = {
+      id: 'm_grey', path: greyMp4, kind: 'video', dur: rt(10, 1),
+      width: 640, height: 360, fps: rt(30, 1), hasAudio: false,
+    };
+    doc.tracks.push({ id: 't_v2', kind: 'video', name: 'V2', clips: ['c_top'], muted: false, locked: false });
+    doc.clips['c_top'] = {
+      id: 'c_top', track: 't_v2', media: 'm_red', in: rt(0, 1), dur: rt(2, 1), start: rt(0, 1),
+      fx: [], speed: rt(1, 1), volume: 1,
+      crop: { left: 0.25, top: 0.25, right: 0.25, bottom: 0.25, radius: 0 },
+    };
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-cropreveal-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      await renderer.exportSequence(doc, { outputPath });
+      const raw = await pngToRaw(await extractFrame(outputPath, 1));
+      // Kept rectangle: red. Cropped-out edge: the grey clip below, not a
+      // scaled-up red one.
+      expect(px(raw, 320, 160, 90)[0]).toBeGreaterThan(180);
+      const [er, eg] = px(raw, 320, 20, 90);
+      expect(Math.abs(er - eg), `expected grey at the cropped edge, got ${er},${eg}`).toBeLessThan(30);
+      expect(er).toBeGreaterThan(80);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('blends the LAYER as the top operand through the encode', async () => {
+    // Same hand computation as the frame-server test (see GRAIN_TOP_ON_TOP).
+    // The export path cannot gate this with blend's own `enable` — a
+    // disabled filter passes its FIRST input, which is now the layer — so it
+    // splits the composite and gates an overlay of the blended result.
+    const doc = grainStack();
+    const outDir = await mkdtemp(join(tmpdir(), 'sangam-export-blend-'));
+    try {
+      const outputPath = join(outDir, 'out.mp4');
+      await renderer.exportSequence(doc, { outputPath });
+      const raw = await pngToRaw(await extractFrame(outputPath, 1));
+      const [r] = px(raw, 320, 160, 90);
+      expect(Math.abs(r - GRAIN_TOP_ON_TOP), `got ${r}, expected ~${GRAIN_TOP_ON_TOP}`).toBeLessThan(8);
+      expect(Math.abs(r - GRAIN_OPERANDS_SWAPPED)).toBeGreaterThan(20);
     } finally {
       await rm(outDir, { recursive: true, force: true });
     }
@@ -1994,4 +2179,96 @@ describe('FfmpegRenderer.exportSequence — motion graphics', () => {
       await rm(dir, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+/**
+ * Bad input and wedged processes. Both failure modes used to be SILENT: a
+ * plain number where a rational time belongs formatted as the literal string
+ * "NaN" inside `setpts=PTS+NaN/TB`, which composed a black frame from an
+ * ffmpeg process that then never exited — in the app, a frozen viewer with
+ * no error at all.
+ */
+describe('FfmpegRenderer input validation and timeouts', () => {
+  const simpleDoc = (): SangamDocument =>
+    makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+
+  it('rejects a numeric time with a coded error instead of rendering black', async () => {
+    const doc = simpleDoc();
+    await expect(renderer.renderFrame(doc, { at: 1.5 as never })).rejects.toMatchObject({
+      code: 'render.bad_time',
+    });
+    // The message has to name the field and what it got, or it is not a fix.
+    await expect(renderer.renderFrame(doc, { at: 1.5 as never })).rejects.toThrow(
+      /renderFrame: req\.at.*1\.5 \(number\)/s,
+    );
+    await expect(
+      renderer.renderScope(doc, { at: 2 as never, kind: 'waveform' }),
+    ).rejects.toMatchObject({ code: 'render.bad_time' });
+    await expect(
+      renderer.renderContactSheet(doc, { times: [rt(1, 1), 2.5 as never] }),
+    ).rejects.toThrow(/req\.times\[1\]/);
+    await expect(renderer.renderContactSheet(doc, { times: [{ num: 1, den: 0 } as never] })).rejects.toMatchObject(
+      { code: 'render.bad_time' },
+    );
+
+    const badExport = simpleDoc();
+    badExport.clips['c_1']!.start = 0 as never;
+    await expect(renderer.exportSequence(badExport, { outputPath: '/tmp/never-written.mp4' })).rejects.toMatchObject(
+      { code: 'render.bad_time' },
+    );
+  }, 60_000);
+
+  it('refuses to run ffmpeg when a built filter carries NaN', async () => {
+    const doc = simpleDoc();
+    // A NaN that survives the entry-point check but poisons the graph: an
+    // effect param reaches the overlay's position expression directly.
+    doc.effects['fx_t'] = { id: 'fx_t', type: 'transform', params: { x: Number.NaN, y: 0 } };
+    doc.clips['c_1']!.fx = ['fx_t'];
+    await expect(renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).rejects.toMatchObject({
+      code: 'render.bad_filter',
+    });
+
+    // A NaN crop value would otherwise slip through every `> 0` comparison
+    // and quietly render nothing at all.
+    const cropDoc = simpleDoc();
+    cropDoc.clips['c_1']!.crop = { left: 0, top: 0, right: 0, bottom: 0, radius: Number.NaN };
+    await expect(renderer.renderFrame(cropDoc, { at: rt(1, 1), width: 320 })).rejects.toMatchObject({
+      code: 'render.bad_params',
+    });
+  }, 60_000);
+
+  it.runIf(process.platform !== 'win32')(
+    'kills an ffmpeg that never exits instead of waiting forever',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'sangam-hang-'));
+      try {
+        // A stand-in ffmpeg that hangs. Far more honest than mocking the
+        // renderer: the real execFile call is what has to time out.
+        const fake = join(dir, 'ffmpeg');
+        await writeFile(fake, '#!/bin/sh\nsleep 600\n', { mode: 0o755 });
+        process.env['SANGAM_FFMPEG'] = fake;
+        process.env['SANGAM_FFMPEG_TIMEOUT_MS'] = '600';
+        const started = Date.now();
+        await expect(renderer.renderFrame(simpleDoc(), { at: rt(1, 1), width: 320 })).rejects.toMatchObject({
+          code: 'render.timeout',
+        });
+        // It returned because it was killed, not because `sleep 600` ended.
+        expect(Date.now() - started).toBeLessThan(20_000);
+        // And the error names the command it killed.
+        process.env['SANGAM_FFMPEG_TIMEOUT_MS'] = '400';
+        await expect(renderer.renderFrame(simpleDoc(), { at: rt(1, 1), width: 320 })).rejects.toThrow(
+          /Command tail:.*frame\.png/s,
+        );
+      } finally {
+        delete process.env['SANGAM_FFMPEG'];
+        delete process.env['SANGAM_FFMPEG_TIMEOUT_MS'];
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });
