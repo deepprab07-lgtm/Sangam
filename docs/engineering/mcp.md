@@ -38,8 +38,66 @@ Both modes also register the **four workflow prompts** (`/shorts_pass`,
 `/caption_pass`, `/rough_cut`, `/verify_edit` — see below).
 
 Both the HTTP dev host and the Electron shell serve the command API on
-loopback 5175 (Electron: same handler map as its IPC bridge; `SANGAM_NO_HTTP=1`
-disables).
+loopback 5175 (Electron: same handler map as its IPC bridge).
+
+## The switch: turning the loopback server on and off from the app
+
+`apps/desktop/src/host/mcp-bridge.ts` (lifecycle) and `claude-desktop.ts`
+(client config) — full threat register in those headers, the
+`mcp/src/url-import.ts` precedent. Settings → Claude Desktop (MCP).
+
+**The request was "turn on the MCP server from the app", and the naive
+reading of it is wrong.** Claude Desktop does not connect to a server the app
+hosts; it SPAWNS the stdio server, which then proxies here. So the feature is
+two things — control of *this* listener, and getting Claude Desktop pointed at
+it. Shipping only the toggle would have left the user hand-writing JSON, so
+`install_mcp_client_config` shipped with it.
+
+Commands: `get_mcp_status`, `set_mcp_enabled`, `get_mcp_client_config`,
+`install_mcp_client_config`. `listening` and `portResponding` are separate
+fields — one is our handle, the other a real TCP connect — which is also how
+"off here, but something else holds 5175" is reported instead of a baffling
+`EADDRINUSE`.
+
+**The browser lifeline.** In browser dev mode this server IS how the UI
+reaches the engine, so switching it off would disconnect the app from itself.
+The bridge is constructed by whoever owns the process and declares its
+`uiTransport`: Electron `'ipc'`, the dev-server CLI `'http'`. An `'http'`
+bridge refuses in the HOST (`mcp.toggle_unavailable`), not in the UI, and the
+UI renders `canToggle`/`reason` straight from the status rather than sniffing
+for Electron — so a UI bug cannot cause the disconnection.
+
+**What "off" guarantees.** Closing a listening socket refuses *new*
+connections and leaves established keep-alive sockets serving the entire
+command API — and `fetch` pools exactly such a socket. That bug was real: "off"
+succeeded and the next request was served in full. The bridge now sets a
+draining flag and destroys sockets at `res.on('finish')`, so the reply that
+ordered the shutdown is the last thing that server does, then probes with a
+real TCP connect and reports whether the probe agreed (`verified`).
+
+**An agent cannot open its own door**, three independent ways:
+`set_mcp_enabled` is a tool in neither MCP mode nor the in-app Claude panel;
+it is not in `HOST_SCRIPT_COMMANDS`, so `run_script` cannot compose it; and the
+*enable* direction is unreachable over HTTP by construction, because when the
+port is shut there is nothing to call. Turning it **off** over HTTP is allowed
+and is not an escalation — it only removes the caller's own reach.
+`127.0.0.1` is a module constant rather than an option, so no later settings
+control can widen it: this API is unauthenticated and includes `apply_edits`,
+`start_export` and `import_media_from_url`.
+
+`SANGAM_NO_HTTP=1` is a **hard lock**, not a default — both directions refuse
+and the reason names the variable. An environment variable precisely because
+no command in the API writes the environment.
+
+**The config writer** merges rather than overwrites, backs up to a timestamped
+sibling first, writes via temp-and-rename, and **refuses a file it cannot
+parse** — the case where a naive writer "fixes" a trailing comma by destroying
+the user's other servers. The caller supplies no content, only `confirmPath`,
+which must equal the path the host resolved: that turns "show the exact path,
+require a click" into a host-enforced guarantee rather than a UI convention.
+A missing config directory is `mcp.client_not_found` with "open Claude Desktop
+once" — never a `mkdir`, and never the claim that it is installed, because
+directory existence is the only thing we can actually see.
 
 ## Shipping it: the `.mcpb`
 
@@ -172,6 +230,9 @@ command API; it carries a deliberately small subset, not the whole surface).
 | | `check_health` | ● | ● | | |
 
 **Tool count: 40 standalone, 35 live** (39 and 34 before `import_captions`).
+The four `*_mcp_*` host commands added **none** — `set_mcp_enabled` is
+deliberately not a tool, and the other three are UI-only for the
+`get_waveform` reason: an agent has no use for a switch it must not touch.
 Doc 02's budget is "~28, and hosts degrade past ~40–60". 40 is at the bottom of
 that band, and the surface should not grow again without compounding something.
 
