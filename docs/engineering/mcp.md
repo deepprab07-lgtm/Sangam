@@ -138,6 +138,7 @@ command API; it carries a deliberately small subset, not the whole surface).
 | | `get_scope` | ● | ● | | Waveform / vectorscope / histogram of the composed frame. |
 | Edit | `apply_edits` | ● | ● | ● | The one batched, transactional, validated edit tool — every op kind rides it. |
 | | `add_captions` | ● | ● | ● | `remapFromMedia` maps source times through the cuts. |
+| | `import_captions` | ● | ● | | .srt/.vtt/.ass; TIMELINE times, so no remap. Per-word times are ESTIMATED — relay the warnings. |
 | | `set_caption_style` | ● | ● | ● | |
 | | `match_color` | ● | ● | ● | Analysis only; the caller applies the params as a normal effect. |
 | AI jobs | `transcribe` | ● | ● | ● | |
@@ -155,17 +156,31 @@ command API; it carries a deliberately small subset, not the whole surface).
 | Escape hatch | `run_script` | ● | ● | | **Off by default per project.** See below. |
 | | `check_health` | ● | ● | | |
 
-**Tool count: 39 standalone, 34 live** (38 and 33 before `import_media_from_url`).
-Doc 02's budget is "~28, and hosts degrade past ~40–60". 39 is under the danger
-line but no longer comfortable, and the surface should not grow again without
-compounding something. The obvious candidate, when it next matters, is the
-**eight AI-job tools**: they are eight names for one command
-(`run_ai_job {kind, mediaId, params}`) and collapsing them into a single
-`run_ai_job` + the existing `estimate_ai_job` would return 6 slots at the cost
-of per-kind parameter documentation, which is the reason they are separate
-today. Second candidate: fold `get_clip` into `get_timeline` behind a
-`clipId` filter (−1). Neither is worth doing yet; both beat quietly shipping 45
-tools.
+**Tool count: 40 standalone, 35 live** (39 and 34 before `import_captions`).
+Doc 02's budget is "~28, and hosts degrade past ~40–60". 40 is at the bottom of
+that band, and the surface should not grow again without compounding something.
+
+`import_captions` was added rather than kept UI-only on one argument:
+**symmetry with `import_media`**. An agent that can put footage on the timeline
+but not the subtitle file sitting beside it has an arbitrary hole in it, and
+both tools have the same shape (a path on the machine running Sangam) and the
+same failure modes.
+
+The compounding this file has been promising was **considered and deferred at
+this addition, deliberately**, so the reasoning is on record rather than
+implied. The candidate is the **eight AI-job tools**: they are eight names for
+one command (`run_ai_job {kind, mediaId, params}`), and collapsing them into
+`run_ai_job` + the existing `estimate_ai_job` returns 6 slots. What it costs is
+per-kind parameter documentation — the eight schemas are the only place a model
+learns that `enhance_media` takes `mode: 'smooth60'` and `find_viral_clips`
+takes a target count. Trading eight well-described tools for one generic one
+degrades selection *now* against a budget concern that is still hypothetical,
+so the honest move was to take the slot and write down why. Second candidate,
+cheaper and still unclaimed: fold `get_clip` into `get_timeline` behind a
+`clipId` filter (−1).
+
+At 45 this stops being a judgement call. Anything past 42 should compound
+first.
 
 **Nesting (multi-sequence) landed with ZERO new tools** — the clearest case yet
 for the pattern above. A project now holds many timelines, and:

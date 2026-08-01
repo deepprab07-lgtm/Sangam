@@ -81,6 +81,19 @@ export {
 } from './ducking.js';
 export type { DuckCurve, DuckCurveRequest, DuckOptions, Region, SpeechRange, TimedWord } from './ducking.js';
 export { otioDurationSeconds, toOtio, writeOtio } from './interchange/otio.js';
+export {
+  cuesToWords,
+  detectSubtitleFormat,
+  parseSubtitles,
+  SubtitleError,
+} from './interchange/subtitles.js';
+export type {
+  ImportedWord,
+  ParsedSubtitles,
+  ParseOptions as SubtitleParseOptions,
+  SubtitleCue,
+  SubtitleFormat,
+} from './interchange/subtitles.js';
 export type {
   OtioDrop,
   OtioExportOptions,

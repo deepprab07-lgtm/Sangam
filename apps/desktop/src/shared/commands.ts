@@ -387,6 +387,36 @@ export interface CommandMap {
     };
     result: { ok: boolean; captionTrackId?: string; wordCount?: number; droppedByRemap?: number };
   };
+  /**
+   * Doc 01 §6's "SRT/ASS interchange", inbound: read a subtitle file the user
+   * already has (SRT, WebVTT or ASS/SSA) and lay it down as a caption track.
+   *
+   * One command rather than parse-then-add, mirroring `import_media`: "import
+   * these subtitles" is one action, and it lands on the same
+   * `add_caption_track` op every other path uses.
+   *
+   * `warnings` is part of the deliverable, not decoration. A subtitle file
+   * stores one time per LINE, so per-word times are ESTIMATED — karaoke fill
+   * and word pop will be approximate, and the caller has to be told.
+   */
+  import_captions: {
+    args: {
+      /** Path to the .srt / .vtt / .ass file on the machine running the host. */
+      path: string;
+      style?: string;
+      lang?: string;
+      verticalPosition?: number;
+    };
+    result: {
+      ok: boolean;
+      captionTrackId?: string;
+      /** What the CONTENT turned out to be, which may not match the extension. */
+      format?: 'srt' | 'vtt' | 'ass';
+      cueCount?: number;
+      wordCount?: number;
+      warnings?: string[];
+    };
+  };
   set_caption_style: {
     args: { captionTrackId: string; style: string };
     result: { ok: boolean };

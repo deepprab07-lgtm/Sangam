@@ -8,6 +8,8 @@
  * MCPB user_config).
  */
 
+import { readFile } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -19,8 +21,11 @@ import {
   TemplateError,
   ffmpegBin,
   ffprobeBin,
+  cuesToWords,
   matchClipColor,
   otioDurationSeconds,
+  parseSubtitles,
+  SubtitleError,
   remapWordsToTimeline,
   sequenceDuration,
   summarizeTimeline,
@@ -657,6 +662,97 @@ export function createServer(): McpServer {
           captionTrackId: outcome.results[0]?.created[0] ?? null,
           wordCount: items.length,
           droppedByRemap: dropped,
+          autoSnapshotId: snapshotId,
+        });
+      },
+    ),
+  );
+
+  /**
+   * Subtitle import (Doc 01 §6). A tool rather than a UI-only command by
+   * SYMMETRY with import_media: an agent that can put footage on the timeline
+   * but not the subtitle file sitting beside it has an arbitrary hole in it.
+   * The warnings are relayed verbatim for the same reason export_otio relays
+   * its drop list — what the import could not carry is part of the result.
+   */
+  server.registerTool(
+    'import_captions',
+    {
+      description:
+        'Import an existing subtitle file (.srt, .vtt, .ass/.ssa) as a caption track. The format is ' +
+        'detected from the CONTENT, not the extension. Times are read as TIMELINE times (a subtitle ' +
+        'file was authored against a finished cut), so unlike transcribe output there is nothing to ' +
+        'remap. IMPORTANT: subtitle files store one time per LINE, so per-word times are ESTIMATED — ' +
+        'minimal and bold_chunk render exactly, karaoke_fill/word_pop/typewriter are approximate. ' +
+        'RELAY the returned warnings to the user. To get real per-word timing, transcribe the audio.',
+      inputSchema: {
+        path: z.string().describe('Path to the subtitle file on the machine running Sangam.'),
+        style: captionStyleInput.optional().describe('Caption style (default karaoke_fill).'),
+        lang: z.string().optional().describe('BCP-47 language, e.g. "hi-Latn", "en" (default hi-Latn).'),
+        verticalPosition: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe('Vertical anchor, 0 top .. 1 bottom (default 0.82).'),
+      },
+    },
+    guarded(
+      async (args: {
+        path: string;
+        style?: z.infer<typeof captionStyleInput> | undefined;
+        lang?: string | undefined;
+        verticalPosition?: number | undefined;
+      }) => {
+        const s = requireSession();
+        let raw: string;
+        try {
+          raw = await readFile(args.path, 'utf8');
+        } catch (err) {
+          return errorResult({
+            ok: false,
+            issues: [
+              {
+                code: 'captions.unreadable',
+                path: args.path,
+                message: `could not read ${args.path}: ${(err as Error).message}`,
+              },
+            ],
+          });
+        }
+        let parsed;
+        try {
+          parsed = parseSubtitles(raw, { fileName: basename(args.path) });
+        } catch (err) {
+          if (err instanceof SubtitleError) {
+            return errorResult({
+              ok: false,
+              issues: [{ code: err.code, path: args.path, message: err.message }],
+            });
+          }
+          throw err;
+        }
+        const { words, warnings: wordWarnings } = cuesToWords(parsed.cues);
+        const input: EditOpInput = {
+          op: 'add_caption_track',
+          style: args.style ?? 'karaoke_fill',
+          lang: args.lang ?? 'hi-Latn',
+          items: words.map((w) => ({ text: w.text, start: w.start, dur: w.dur, line: w.line })),
+          ...(args.verticalPosition !== undefined ? { verticalPosition: args.verticalPosition } : {}),
+        };
+        const { snapshotId, outcome } = await s.applyEdits([toEditOp(input)], {
+          description: `import captions from ${basename(args.path)} (${parsed.cues.length} cues)`,
+        });
+        if (!outcome.ok) {
+          return errorResult({ ok: false, issues: outcome.issues, autoSnapshotId: snapshotId });
+        }
+        return jsonResult({
+          ok: true,
+          captionTrackId: outcome.results[0]?.created[0] ?? null,
+          format: parsed.format,
+          cueCount: parsed.cues.length,
+          wordCount: words.length,
+          warnings: [...parsed.warnings, ...wordWarnings],
           autoSnapshotId: snapshotId,
         });
       },

@@ -31,9 +31,12 @@ import {
   DocumentError,
   TemplateError,
   createTemplate,
+  cuesToWords,
   ffmpegBin,
   matchClipColor,
+  parseSubtitles,
   remapWordsToTimeline,
+  SubtitleError,
   summarizeTimeline,
   type ColorStats,
   type ContactSheetRequest,
@@ -700,6 +703,73 @@ export function createHandlers(state: HostState): CommandHandlers {
         ok: true,
         wordCount: items.length,
         droppedByRemap: dropped,
+        ...(captionTrackId !== undefined ? { captionTrackId } : {}),
+      };
+    }),
+
+    /**
+     * Subtitle import (Doc 01 §6). The FILE is read here, in the host, for the
+     * same reason `import_media_from_url` downloads here: the browser cannot
+     * read the user's disk, and the parse belongs next to the thing that owns
+     * the document.
+     *
+     * The warnings are returned rather than logged. Per-word times in a
+     * subtitle file are estimated, inline styling is dropped, and overlapping
+     * cues are shortened — a caller that shows a success tick and hides those
+     * has misled the user about what is now on their timeline.
+     */
+    import_captions: guarded(async (args: Args<'import_captions'>) => {
+      const s = requireSession(state);
+      if (typeof args.path !== 'string' || args.path.trim() === '') {
+        return commandError('bad_args', 'import_captions needs a "path" to a subtitle file');
+      }
+      const styleCheck = captionStyleInput.safeParse(args.style ?? 'karaoke_fill');
+      if (!styleCheck.success) {
+        return commandError('bad_op', `unknown caption style "${String(args.style)}"`, styleCheck.error.issues);
+      }
+      let raw: string;
+      try {
+        raw = await readFile(args.path, 'utf8');
+      } catch (err) {
+        return commandError('captions.unreadable', `could not read ${args.path}: ${(err as Error).message}`);
+      }
+      let parsed;
+      try {
+        parsed = parseSubtitles(raw, { fileName: basename(args.path) });
+      } catch (err) {
+        if (err instanceof SubtitleError) return commandError(err.code, err.message);
+        throw err;
+      }
+      const { words, warnings: wordWarnings } = cuesToWords(parsed.cues);
+      const items: SourceWord[] = words.map((w) => ({
+        text: w.text,
+        start: w.start,
+        dur: w.dur,
+        line: w.line,
+      }));
+      // No remapFromMedia: a subtitle file is already in TIMELINE time (it was
+      // authored against a finished cut), unlike a transcript, which is in
+      // source-media time. Remapping it would move every word.
+      const op: EditOp = {
+        op: 'add_caption_track',
+        style: styleCheck.data,
+        lang: args.lang ?? 'hi-Latn',
+        items,
+        ...(args.verticalPosition !== undefined ? { verticalPosition: args.verticalPosition } : {}),
+      };
+      const { snapshotId, outcome } = await s.applyEdits([op], {
+        description: `import captions from ${basename(args.path)} (${parsed.cues.length} cues)`,
+      });
+      if (!outcome.ok) {
+        return commandError('captions.failed', `add_caption_track failed (snapshot ${snapshotId})`, outcome.issues);
+      }
+      const captionTrackId = outcome.results[0]?.created[0];
+      return {
+        ok: true,
+        format: parsed.format,
+        cueCount: parsed.cues.length,
+        wordCount: items.length,
+        warnings: [...parsed.warnings, ...wordWarnings],
         ...(captionTrackId !== undefined ? { captionTrackId } : {}),
       };
     }),

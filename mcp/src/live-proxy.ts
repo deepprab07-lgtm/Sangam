@@ -255,6 +255,28 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
   );
 
   server.registerTool(
+    'import_captions',
+    {
+      description:
+        'Import an existing subtitle file (.srt, .vtt, .ass/.ssa) as a caption track. Format is ' +
+        'detected from the CONTENT, not the extension, and times are read as TIMELINE times (a ' +
+        'subtitle file was authored against a finished cut), so there is nothing to remap. ' +
+        'IMPORTANT: subtitle files store one time per LINE, so per-word times are ESTIMATED — ' +
+        'minimal and bold_chunk render exactly, karaoke_fill/word_pop/typewriter are approximate. ' +
+        'RELAY the returned warnings. Transcribe the audio to get real per-word timing.',
+      inputSchema: {
+        path: z.string().describe('Subtitle file path on the machine running the Sangam app.'),
+        style: z
+          .enum(['karaoke_fill', 'word_pop', 'bold_chunk', 'minimal', 'bounce', 'neon_glow', 'typewriter', 'lyric'])
+          .optional(),
+        lang: z.string().optional().describe('Default hi-Latn.'),
+        verticalPosition: z.number().min(0).max(1).optional(),
+      },
+    },
+    (args) => call('import_captions', args),
+  );
+
+  server.registerTool(
     'set_caption_style',
     {
       description: 'Restyle an existing caption track.',
