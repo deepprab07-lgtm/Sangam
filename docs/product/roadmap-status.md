@@ -72,9 +72,36 @@ bundle with an LGPL gate that reads the binary's own configuration line, and
 model storage has a per-user root, a real inventory and a delete — with sizes
 stated honestly, including "unknown" where nobody has measured.
 
-Not done: installers, signing, licence enforcement, cloud metering, the
-bundled sample project, the models section of the setup screen, and the
-marketing surface.
+**The installer now exists on Linux**, and the Electron shell has actually
+been launched (`docs/engineering/packaging.md` §3b, §3c; the procedure is
+`docs/engineering/release.md`). `pnpm -C apps/desktop package` produced
+`Sangam-0.0.1-linux-x64.tar.gz`, and the packed app passes the same boot check
+as the dev tree: preload bridge, IPC, UI mounted, window painted. That check
+caught a packaged app that started perfectly and rendered a **blank window** —
+vite emits absolute asset URLs and Electron loads the built UI over `file://`.
+The `.mcpb` Claude Desktop installs is built and verified the same way, by
+starting the packed server and asking it for its tools.
+
+Not done, and each blocks on a purchase, a runner, or a product decision
+rather than on code:
+
+- **Signing** — a Windows code-signing certificate and an Apple Developer
+  account. Nothing is signed, so anything past an alpha handed to people you
+  know is a support burden.
+- **Windows and macOS artifacts** — each needs its own runner. Those blocks in
+  `electron-builder.yml` are written from the documented option set and have
+  never been executed.
+- **A real LGPL ffmpeg bundle** — the resolution path, licence gate and PATH
+  prepend were all proven with a stand-in; producing and verifying the build
+  per platform is a release task.
+- **Licence enforcement and cloud metering** — the pricing spec exists
+  (`docs/product/pricing.md`); what to enforce and where the entitlement comes
+  from is a product decision, and Doc 05 §7's "indie vs venture" is still open.
+- **The bundled sample project** — needs real footage. Synthetic bars will not
+  deliver the intended "aha".
+- **The models section of the setup screen** — `list_models` / `delete_model`
+  are finished and typed; this is a panel.
+- **The marketing surface.**
 
 ## The Rust engine, which does not map to a phase
 
