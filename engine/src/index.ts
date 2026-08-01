@@ -57,6 +57,31 @@ export type {
 } from './render/textanim.js';
 export { planBeatMarkers } from './markers.js';
 export type { BeatDetectionResult, BeatMarkerOptions } from './markers.js';
+export { applyTemplate, createTemplate, TemplateError } from './template.js';
+export type {
+  CreateTemplateOptions,
+  CreateTemplateResult,
+  InstantiateTemplateRequest,
+  TemplateApplyResult,
+} from './template.js';
+export {
+  DUCK_DEFAULTS,
+  MAX_GAIN_DB,
+  MIN_GAIN_DB,
+  dbToLinear,
+  duckCurve,
+  mergeSpeechRanges,
+  speechFromSilences,
+  speechFromWords,
+} from './ducking.js';
+export type { DuckCurve, DuckCurveRequest, DuckOptions, Region, SpeechRange, TimedWord } from './ducking.js';
+export { otioDurationSeconds, toOtio, writeOtio } from './interchange/otio.js';
+export type {
+  OtioDrop,
+  OtioExportOptions,
+  OtioExportResult,
+  OtioTimeline,
+} from './interchange/otio.js';
 export { KINETIC_STYLES } from './kinetic.js';
 export type { KineticAnimatorDef, KineticCurvePoint, KineticStyleDef } from './kinetic.js';
 export {

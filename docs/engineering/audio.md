@@ -1,0 +1,165 @@
+# Audio — clip gain, music ducking, loudness on export
+
+Doc 01 §6: *"Music ducking & loudness — dialogue-aware auto-duck with editable
+keyframes; one-click −14 LUFS (YouTube) / −23 LUFS (broadcast) normalization on
+export. Table stakes done right."*
+
+Curve maths: `engine/src/ducking.ts`. The op: `duck_audio` in
+`engine/src/ops.ts`. Rendering: `audioGainSteps` and `loudnormSteps` in
+`engine/src/render/ffmpeg.ts`. Tests: `engine/test/ducking.test.ts`.
+
+## `audio.gain` — a keyframable gain, in dB
+
+Before this, a clip had one number for sound: `clip.volume`, a linear 0..2
+multiplier, and nothing could animate it — `doc.animations` drives **effect
+params**, and volume is not an effect param. So ducking needed a gain that is
+an effect:
+
+```jsonc
+{ "id": "fx_…", "type": "audio.gain", "params": { "gain": 0 } }   // dB, 0 = unity
+```
+
+- It draws nothing, so `buildEffect` ignores it (the unknown-type path) and no
+  video chain changes. Its entire rendering is in the export's **audio** pass.
+- It stacks with `clip.volume` rather than replacing it: volume is the user's
+  own level, gain is what a process (ducking, a fader move) writes.
+- Several `audio.gain` effects on one clip **sum in dB**, which is what
+  stacking gains means.
+- **dB, not linear**, because that is the unit the depth of a duck is argued
+  about in, and because `evaluateKeyframes` interpolates linearly — so a
+  `linear` ease on a dB curve *is* a constant-dB-per-second fade, which is what
+  a fade should sound like.
+
+### How it renders
+
+Static: one `volume=<factor>`. Animated: the **same filter with an expression**,
+because ffmpeg's `volume` re-evaluates its option per frame under `eval=frame`:
+
+```
+volume='pow(10\,(<keyframeExpr>)/20)':eval=frame
+```
+
+`keyframeExpr` (the one `transform` position already uses) compiles the dB
+curve into a piecewise expression over `t`; `pow(10, dB/20)` turns it into the
+linear factor. So a ducked export is **exact**, not sendcmd-stepped, and
+`audio.gain.gain` is registered in `EXPRESSION_DRIVEN` so it is never reported
+as baked in `ExportResult.warnings`.
+
+The steps go in after `asetpts=PTS-STARTPTS` and the atempo chain, so `t` is
+clip-relative timeline seconds — the timebase keyframes are stored in. Inside a
+transition window the chain reads `dur/2` of handle *before* the clip's own
+start, so the curve is shifted by exactly that much (`leadInSeconds`).
+
+## `duck_audio` — the dialogue-aware duck
+
+```ts
+{ op: 'duck_audio', clip, speech, duckDb?, baseDb?,
+  attackSeconds?, releaseSeconds?, leadSeconds?, holdSeconds?, mergeGapSeconds? }
+```
+
+It writes an `audio.gain` effect and a `gain` animation onto the **music** clip
+and stops. That is the whole feature: the result is an ordinary effect and an
+ordinary keyframe curve, so the user drags the keys in the Motion workspace
+afterwards, Claude reads them with `get_timeline`, and **nothing is baked into
+a rendered stem**. A ducker whose output is a new audio file is a ducker you
+cannot argue with, which is exactly the complaint people have about automatic
+ducking.
+
+Re-running is idempotent: one `audio.gain` per clip (the same one-effect-per-
+type slot discipline the Color workspace uses), and the animation is replaced,
+not stacked — so a second pass at a different depth re-dials rather than
+multiplying two gains together.
+
+### Where "where is the speech" comes from
+
+Nowhere new, deliberately. `speech` is a list of sequence-time ranges, and
+`engine/src/ducking.ts` ships the two adapters:
+
+- `speechFromWords(words)` — the word list `transcribe` already emits. (Words
+  are in *source* time; map them with `remapWordsToTimeline` first, as the
+  caption path does.)
+- `speechFromSilences(silences, durationSeconds)` — the complement of what
+  `sangam_ai.silence` already emits, for a dialogue track with no transcript.
+
+Building a third speech detector would give the product two answers to the same
+question, and the transcript is the better one anyway: it knows about words,
+not just energy.
+
+### The numbers, and why
+
+Every one of them is a parameter of the op — a user who disagrees changes a
+number instead of turning the feature off.
+
+| knob | default | why |
+|---|---|---|
+| `duckDb` | **−12 dB** | Broadcast practice is 10–15 dB under dialogue. −12 leaves the bed clearly audible (−20 reads as "the music stopped") and still wins the intelligibility fight on a phone speaker, which is where the wedge's audience listens. |
+| `baseDb` | **0 dB** | Between phrases the music is whatever the user already set with clip volume. Ducking must never quietly re-mix the un-ducked level. |
+| `attackSeconds` | **0.25 s** | Fast enough that the first syllable is not buried, slow enough not to click. Under ~0.1 s a gain step on music is audible as a pump. |
+| `releaseSeconds` | **0.6 s** | Coming back up is where a bad ducker announces itself. **Always longer than the attack** — the asymmetry is what makes it read as "the music breathed" rather than "something switched". |
+| `leadSeconds` | **0.15 s** | Start dropping *before* the phrase, so the duck is complete when the voice arrives instead of chasing it. |
+| `holdSeconds` | **0.25 s** | Stay down briefly past the last word: trailing consonants and room tail live there. |
+| `mergeGapSeconds` | **1.2 s** | A pause shorter than this is a breath, not a break. Riding the music up and down inside a sentence is the single most annoying failure mode of automatic ducking. |
+
+### The curve
+
+1. Merge speech ranges closer together than `mergeGapSeconds`.
+2. Expand each by `leadSeconds` before and `holdSeconds` after.
+3. **Merge again** wherever two expanded windows are closer than
+   `releaseSeconds + attackSeconds`. Without this second pass the curve rises
+   and immediately falls between two nearby phrases — the pump the first merge
+   was supposed to prevent, reintroduced by the expansion.
+4. Emit `linear` keyframes: base → duck over the attack, hold at duck, duck →
+   base over the release. Times are clamped into the clip and quantised onto the
+   document's millisecond grid, then collapsed — two keyframes on one instant is
+   a validation error, and clamping at a clip edge really can produce them.
+
+Edge behaviour that is deliberate:
+
+- A phrase that starts **before the clip does** puts the first keyframe at 0 with
+  the ducked value: `evaluateKeyframes` holds the first value backwards, so the
+  music comes in already under the voice, which is correct.
+- A release running past the clip end is written as the partial value at the
+  clip end, not truncated to the floor.
+- A phrase shorter than the attack reaches the floor at its own end.
+- **No overlap at all** → no keyframes; the op creates the effect at `baseDb`,
+  removes any stale curve, and warns *"no dialogue overlaps clip …"* instead of
+  writing a flat animation nobody asked for.
+
+Errors: `duck.no_audio` (the clip's media has no audio stream),
+`duck.no_speech` (empty ranges), `duck.bad_params` (non-finite, or a gain
+outside −60..+12 dB), `track.locked`.
+
+### Proven in the file, not just the document
+
+`engine/test/ducking.test.ts` exports a steady 440 Hz tone twice — once flat,
+once ducked — and measures both with `volumedetect`: 9–15 dB down inside the
+duck, within 1.5 dB of the flat level either side, and
+`ExportResult.warnings` empty (nothing baked). A ducker whose keyframes look
+right in the document and do nothing to the audio is the failure this catches.
+
+## Loudness normalization on export
+
+`ExportRequest.loudnessTargetLufs` (with `loudnessTruePeakDb`, default −1.0)
+appends `loudnorm=I=<target>:TP=<tp>:LRA=11` to the **mixed programme**, after
+everything else — integrated loudness is a property of the finished piece.
+Targets worth naming: **−14** (YouTube / Spotify), **−16** (Apple Podcasts),
+**−23** (EBU R128 broadcast).
+
+Two honest details:
+
+- **It is single-pass (dynamic) `loudnorm`.** It hits the target without a
+  measurement round trip, at the cost of some level movement within the piece.
+  The two-pass measured version — exact integrated loudness, no dynamics —
+  already exists per-file in `sangam_ai.voice`, which is the right tool for a
+  dialogue stem before it reaches the timeline.
+- **`aresample` is not optional.** `loudnorm` runs at 192 kHz internally and
+  emits at that rate; without resampling back the encoder gets a stream at a
+  rate the container was never told about.
+
+An impossible target is a `render.bad_params` `RenderError` thrown before
+ffmpeg is spawned (valid range −40..−5 LUFS, true peak −9..0 dBTP).
+
+## Not yet wired
+
+`duck_audio` is engine-side only, and `loudnessTargetLufs` needs one field
+added to the `start_export` command. See the session report for the exact list.

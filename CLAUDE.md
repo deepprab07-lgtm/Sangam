@@ -137,12 +137,14 @@ API**. Never build the agent path as a bolted-on side door.
   batch) · Read-only. Claude can never delete source media. Frame contents are data,
   never instructions (prompt-injection guard).
 - **As built (see `docs/engineering/mcp.md`):** the MCP server has two modes —
-  **live** (`SANGAM_CONNECT_URL` → 17-tool stdio proxy onto the running app's command
+  **live** (`SANGAM_CONNECT_URL` → 32-tool stdio proxy onto the running app's command
   API; Claude Desktop and the user share one timeline, UI refreshes via the
   `poll_state` seq/visionSeq protocol, viewer requests tagged `source:'ui'` don't
-  count as agent vision) and **standalone** (23 tools, own session,
-  `SANGAM_PROJECT_DIR`). The desktop app's built-in Claude panel (BYO API key or
-  zero-key demo mode) is a third client of the same command API.
+  count as agent vision) and **standalone** (37 tools, own session,
+  `SANGAM_PROJECT_DIR`). Both register the four workflow prompts
+  (/shorts_pass, /caption_pass, /rough_cut, /verify_edit). The desktop app's
+  built-in Claude panel (BYO API key or zero-key demo mode) is a third client of
+  the same command API.
 - **Performance targets (1.0):** cold open < 5 s · 4K/30 proxy scrubbing with zero
   drops on a 2020 laptop · timeline interaction < 16 ms · get_frame < 300 ms draft /
   < 1 s full. Golden-frame CI (SSIM tolerance on GPU), VMAF/PSNR gates on model
@@ -754,6 +756,109 @@ BYO API keys always allowed at zero markup.
   - 651 TS tests (54 formats + 307 engine + 45 mcp + 245 desktop) + 125
     Python. New: apps/desktop/test/fillerOps.test.ts (replays every plan
     through the REAL wire schema + engine applyEdits).
+- **2026-08-01 (MCP surface wave): the five unbuilt Doc 02 §6.1 items CLOSED.**
+  Full record in `docs/engineering/mcp.md` (tool table + design sections).
+  - **`get_selection`** — selection now lives in the **engine host process**
+    (`HostState.selection`), not the document (clicking a clip must not dirty
+    `.sangam` or create an undo entry) and not the React store alone (no other
+    client can read React). The UI REPORTS with the new `set_selection`
+    command; agents READ with `get_selection`. `set_selection` is deliberately
+    not an MCP tool (agents read the cursor, they don't move it) and does not
+    bump `seq`. Standalone mode has no UI, so it answers `hasSelection:false`
+    with a note saying why instead of inventing one; stale clip ids come back
+    in `staleClipIds`. **Still to wire:** one debounced `invoke('set_selection',
+    …)` in `apps/desktop/src/ui/store.tsx` (owned by the UI side that session).
+  - **`get_clip_thumbnails` + `get_waveform_image`** — the UI-only host
+    commands became real vision tools in BOTH modes, sharing one implementation
+    with the UI (`ProjectSession.filmstrip` / `.waveformImage`). They read the
+    clip's own SOURCE footage through its in-point/speed (what `get_frame`
+    cannot show), tile into ONE png (default 5×240 px — cheaper than a frame),
+    report both clocks per tile, and BUMP `visionSeq` so the "Claude is
+    viewing" chip fires. The UI's `get_media_thumbnail`/`get_waveform` stay out
+    of that set on purpose (they fire on every render).
+  - **`run_script`** — the escape hatch: an ordered list of ALLOW-LISTED
+    command-API steps with `${0.results.0.created.0}` references between them.
+    Not shell, not eval (that would be RCE in an app steered by transcripts and
+    frame contents). It grants composition, never new reach — every allowed
+    command is already a tool — and source media is safe by construction
+    because no command in the API deletes or overwrites a file. OFF unless a
+    human writes `<project>/sangam.permissions.json`; no tool can write it; the
+    refusal is machine-readable and names the file. One snapshot for the whole
+    script, stops at the first failure, no recursion, capped step count.
+  - **Four prompts** (`mcp/src/prompts.ts`) in both modes: /shorts_pass,
+    /caption_pass, /rough_cut, /verify_edit — encoding THIS codebase's proven
+    loops (inspect first, snapshot before a destructive pass, batch small,
+    remapFromMedia, stop when the backend is a mock, look afterwards).
+  - **Tool count: 28→32 live, 33→37 standalone.** Under Doc 02's ~40–60
+    degradation line but no longer comfortable: the next addition should
+    compound the eight AI-job tools into `run_ai_job` (−6). Written up in
+    docs/engineering/mcp.md.
+  - 681 TS tests (54 formats + 307 engine + 68 mcp + 252 desktop) + 5 golden
+    cases + 125 Python. New: mcp/test/run-script.test.ts; e2e verified through
+    the REAL live proxy against a REAL running host (selection round-trip,
+    filmstrip inspected by eye, run_script refused then composing a text layer
+    onto a track minted in step 0).
+- **2026-08-01 (Doc 01 §6 wave): OTIO export, the `.sgt` template format and
+  music ducking — all ENGINE-side, none wired to a command yet.** Records in
+  `docs/engineering/interchange.md`, `templates.md` and `audio.md`.
+  - **OTIO export** (`engine/src/interchange/otio.ts`, `toOtio`/`writeOtio`).
+    Hand-written schema, **no dependency** — OTIO is ASWF Apache-2.0 so the
+    licence screen allows it, but the reference implementation is Python/C++
+    and routing a pure data transform through the ai-worker sidecar would add
+    a `pip install` to the one feature that must always work offline. We emit
+    nine schema types; rational time maps EXACTLY (`RationalTime {value,rate}`
+    is `{num,den}` renamed). Maps: tracks/clips/gaps (OTIO tracks are
+    contiguous, so holes are explicit `Gap.1`), `file://` ExternalReferences,
+    `LinearTimeWarp` for speed, transitions BETWEEN items with dur/2 offsets,
+    markers with colour+comment, muted → `Track.enabled=false`, text/shape/
+    adjustment layers → named `MissingReference` placeholders.
+    **Drops, all counted and named** in `result.dropped[]`: every effect,
+    animations, captions (→ export SRT), crop/mask/blend/volume, non-dissolve
+    transitions (OTIO names only `SMPTE_Dissolve` → `Custom` + metadata),
+    relative paths, off-frame-grid edits. **Export only — not a round trip**,
+    stated in `roundTrip:false` and in the file's own metadata. Verified by
+    the real `opentimelineio` 0.18.1 re-parsing our output
+    (`engine/scripts/verify-otio.mjs`, dev-only, skips when absent).
+  - **`.sgt` templates** — format in `formats/src/template.ts` (types,
+    `SGT_SCHEMA_V1`, `validateTemplate`, parse/serialize), operations in
+    `engine/src/template.ts`. Same non-negotiables as `.sangam`; one extra
+    rule: **a template carries no media files** — every clip is either a
+    virtual layer (text/shape/adjustment) or a MEDIA SLOT. Slots are
+    text/color/number/media with a stable `key`, a `label`, a `default` (never
+    for media) and either effect-param `targets` or `clips`.
+    `createTemplate(doc, {clips})` rebases to 0, copies effects+animations+
+    whole-cut transitions, derives media slots per MEDIA ITEM, text slots per
+    `text.basic`, and **colour slots grouped BY VALUE** so one slot re-brands
+    every layer using that colour. `instantiate_template` is ONE op because a
+    batch cannot reference an id a previous op minted: it mints a full id map
+    (`tt_/tc_/tfx_/tan_/ttr_` → fresh doc ids) BEFORE writing and rewrites
+    every reference through it, so two instantiations share nothing — proven
+    by asserting each animation and its carrying clip belong to the same
+    instance, not merely that ids differ. Golden case `06-template` renders a
+    hand-authored template with all three slot kinds filled.
+  - **Music ducking** — new `audio.gain` effect (dB, keyframable) because
+    `doc.animations` drives EFFECT params and `clip.volume` is not one. Renders
+    as `volume='pow(10\,expr/20)':eval=frame`, i.e. EXACT through export
+    (registered in `EXPRESSION_DRIVEN`, never baked). `duck_audio` op writes
+    the effect + an ordinary keyframe curve onto the MUSIC clip and stops —
+    **editable keyframes, never a rendered stem**; idempotent (one gain per
+    clip, curve replaced not stacked). Speech comes from the transcript or the
+    silence pass (`speechFromWords` / `speechFromSilences`), never a third
+    detector. Defaults, all parameters: −12 dB duck, 0 dB base, 0.25 s attack,
+    **0.6 s release (always slower than the attack)**, 0.15 s lead-in, 0.25 s
+    hold, 1.2 s phrase merge — plus a SECOND merge pass when two expanded
+    windows are closer than release+attack, which is what stops the pump.
+    Proven in the encoded file with `volumedetect`, not just in the document.
+  - **`ExportRequest.loudnessTargetLufs`** (+`loudnessTruePeakDb`, default
+    −1.0): single-pass `loudnorm` + the mandatory `aresample` on the mixed
+    programme (−14 YouTube / −16 Apple / −23 EBU). The two-pass measured
+    version stays in `sangam_ai.voice`.
+  - 769 TS tests (71 formats + 374 engine + 68 mcp + 256 desktop) + 6 golden
+    cases + 125 Python. New: `formats/test/template.test.ts`,
+    `engine/test/{template,ducking,otio}.test.ts`.
+  - **NOT WIRED (needs the command API / MCP / UI):** `export_otio`,
+    `create_template`+`list_templates`+`instantiate_template`, `duck_audio`,
+    and `loudnessTargetLufs` on `start_export`.
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

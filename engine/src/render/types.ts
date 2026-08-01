@@ -76,6 +76,20 @@ export interface ExportRequest {
   audioSampleRate?: number;
   /** 1 = mono downmix, 2 = stereo (default). */
   audioChannels?: 1 | 2;
+  /**
+   * One-click loudness normalization (Doc 01 §6): the integrated target in
+   * LUFS for the finished mix — −14 for YouTube/Spotify, −16 for Apple
+   * Podcasts, −23 for EBU R128 broadcast. Omit for no normalization.
+   *
+   * This is a SINGLE-pass `loudnorm` (dynamic mode) on the mixed programme:
+   * it hits the target without a measurement round trip, at the cost of some
+   * level movement within the piece. The two-pass measured version — exact
+   * integrated loudness, no dynamics — already exists per-file in
+   * `sangam_ai.voice`, which is the right tool for a dialogue stem.
+   */
+  loudnessTargetLufs?: number;
+  /** True-peak ceiling in dBTP for that normalization (default −1.0). */
+  loudnessTruePeakDb?: number;
   /** Also write an SRT sidecar next to the output for each caption track. */
   writeSrt?: boolean;
   /** Burn captions into the picture (default true). */

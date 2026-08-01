@@ -26,3 +26,14 @@ export const newTransitionId = (): `tr_${string}` => `tr_${shortId()}`;
 export const newAnimationId = (): `anim_${string}` => `anim_${shortId()}`;
 export const newMarkerId = (): `mk_${string}` => `mk_${shortId()}`;
 export const newProjectId = (): string => `proj_${shortId(10)}`;
+
+// `.sgt` template ids live in their own namespace so a template-local id can
+// never be confused with a document id — instantiation remaps every one of
+// them, and a mix-up would silently point two instances at one effect.
+export const newTemplateId = (): `sgt_${string}` => `sgt_${shortId(10)}`;
+export const newTemplateTrackId = (): `tt_${string}` => `tt_${shortId()}`;
+export const newTemplateClipId = (): `tc_${string}` => `tc_${shortId()}`;
+export const newTemplateEffectId = (): `tfx_${string}` => `tfx_${shortId()}`;
+export const newTemplateAnimationId = (): `tan_${string}` => `tan_${shortId()}`;
+export const newTemplateTransitionId = (): `ttr_${string}` => `ttr_${shortId()}`;
+export const newSlotId = (): `sl_${string}` => `sl_${shortId()}`;

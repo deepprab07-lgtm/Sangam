@@ -50,8 +50,11 @@ import {
   RANGE_SHAPES,
   RANGE_UNITS,
   SHAPE_KINDS,
+  type SangamTemplate,
 } from '@sangam/formats';
 import { KINETIC_STYLES } from './kinetic.js';
+import { duckCurve, DUCK_DEFAULTS, MAX_GAIN_DB, MIN_GAIN_DB, type DuckOptions } from './ducking.js';
+import { applyTemplate, TemplateError } from './template.js';
 
 export type EditOp =
   | { op: 'add_track'; opId?: string; kind: 'video' | 'audio'; name?: string }
@@ -385,6 +388,56 @@ export type EditOp =
       in?: RationalTime;
       /** Overrides the mark-derived duration. */
       dur?: RationalTime;
+    }
+  | {
+      /**
+       * Dialogue-aware music ducking (Doc 01 §6). Writes a gain curve onto the
+       * MUSIC clip as an ordinary `audio.gain` effect plus an ordinary
+       * keyframe animation — the user can drag every key afterwards, and
+       * nothing is baked into a new audio file.
+       *
+       * `speech` is where the dialogue is, in SEQUENCE time: pass the words a
+       * transcript already gave you, or the complement of a silence pass
+       * (`speechFromWords` / `speechFromSilences` in engine/src/ducking.ts).
+       * Re-running replaces the curve rather than stacking a second one.
+       *
+       * Every number the duck depends on is a parameter, with the defaults and
+       * the reasoning in engine/src/ducking.ts.
+       */
+      op: 'duck_audio';
+      opId?: string;
+      /** The music clip whose gain is keyframed. */
+      clip: string;
+      speech: Array<{ start: RationalTime; dur: RationalTime }>;
+      /** How far the music drops under speech, in dB (default −12). */
+      duckDb?: number;
+      /** Level between phrases, in dB (default 0). */
+      baseDb?: number;
+      attackSeconds?: number;
+      releaseSeconds?: number;
+      leadSeconds?: number;
+      holdSeconds?: number;
+      mergeGapSeconds?: number;
+    }
+  | {
+      /**
+       * Instantiate a `.sgt` template into the document at `at`, filling its
+       * slots from `values` (Doc 01 §6's .mogrt equivalent).
+       *
+       * ONE op, deliberately: every template-local id is remapped to a freshly
+       * minted document id inside the op, and an op batch cannot reference an
+       * id a previous op minted — so a template's animations could not name
+       * their own instance's effects if this were a batch. See
+       * engine/src/template.ts.
+       */
+      op: 'instantiate_template';
+      opId?: string;
+      template: SangamTemplate;
+      at: RationalTime;
+      /** Slot key → value (text/colour string, number, or a media id). */
+      values?: Record<string, string | number>;
+      /** Template lane id → existing track id; unmapped lanes get new tracks. */
+      tracks?: Record<string, string>;
     }
   | {
       /**
@@ -1711,6 +1764,125 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       // An empty marks object is noise in the file; drop it.
       if (marks.in === undefined && marks.out === undefined) delete doc.marks;
       else doc.marks = marks;
+      return result;
+    }
+
+    case 'duck_audio': {
+      const clip = getClip(doc, op.clip);
+      assertClipUnlocked(doc, clip);
+      const media = doc.media[clip.media];
+      if (!media) fail('ref.missing_media', `/clips/${clip.id}`, `clip media missing`);
+      if (!media.hasAudio) {
+        fail(
+          'duck.no_audio',
+          `/clips/${clip.id}`,
+          `clip ${clip.id} plays ${media.kind} media with no audio stream — there is nothing to duck`,
+        );
+      }
+      if (op.speech.length === 0) {
+        fail(
+          'duck.no_speech',
+          `/clips/${clip.id}`,
+          `duck_audio needs the dialogue ranges; pass the transcript's words or a silence pass's complement`,
+        );
+      }
+      for (const [key, value] of [
+        ['duckDb', op.duckDb],
+        ['baseDb', op.baseDb],
+        ['attackSeconds', op.attackSeconds],
+        ['releaseSeconds', op.releaseSeconds],
+        ['leadSeconds', op.leadSeconds],
+        ['holdSeconds', op.holdSeconds],
+        ['mergeGapSeconds', op.mergeGapSeconds],
+      ] as const) {
+        if (value !== undefined && !Number.isFinite(value)) {
+          fail('duck.bad_params', `/clips/${clip.id}`, `${key} must be a finite number`);
+        }
+      }
+      const baseDb = op.baseDb ?? DUCK_DEFAULTS.baseDb;
+      const duckDb = op.duckDb ?? DUCK_DEFAULTS.duckDb;
+      for (const [key, db] of [['baseDb', baseDb], ['duckDb', duckDb]] as const) {
+        if (db < MIN_GAIN_DB || db > MAX_GAIN_DB) {
+          fail('duck.bad_params', `/clips/${clip.id}`, `${key} must be within ${MIN_GAIN_DB}..${MAX_GAIN_DB} dB`);
+        }
+      }
+      if (duckDb > baseDb) {
+        result.warnings.push(`duckDb (${duckDb}) is ABOVE baseDb (${baseDb}) — this raises the music under speech`);
+      }
+
+      const options: DuckOptions = {};
+      if (op.duckDb !== undefined) options.duckDb = op.duckDb;
+      if (op.baseDb !== undefined) options.baseDb = op.baseDb;
+      if (op.attackSeconds !== undefined) options.attackSeconds = op.attackSeconds;
+      if (op.releaseSeconds !== undefined) options.releaseSeconds = op.releaseSeconds;
+      if (op.leadSeconds !== undefined) options.leadSeconds = op.leadSeconds;
+      if (op.holdSeconds !== undefined) options.holdSeconds = op.holdSeconds;
+      if (op.mergeGapSeconds !== undefined) options.mergeGapSeconds = op.mergeGapSeconds;
+
+      const curve = duckCurve({
+        speech: op.speech,
+        clipStart: clip.start,
+        clipDur: clip.dur,
+        options,
+      });
+
+      // One audio.gain per clip, like the Color workspace's one-effect-per-type
+      // slot table: re-running the duck re-dials the same effect instead of
+      // stacking gains that multiply.
+      let gainFx = clip.fx.map((id) => doc.effects[id]).find((e) => e?.type === 'audio.gain');
+      if (gainFx === undefined) {
+        const id = newEffectId();
+        doc.effects[id] = { id, type: 'audio.gain', params: { gain: baseDb } };
+        clip.fx.push(id);
+        result.created.push(id);
+        gainFx = doc.effects[id]!;
+      } else {
+        gainFx.params = { ...gainFx.params, gain: baseDb };
+      }
+
+      doc.animations ??= {};
+      const existingId = Object.values(doc.animations).find(
+        (a) => a.effect === gainFx.id && a.param === 'gain',
+      )?.id;
+
+      if (curve.keyframes.length === 0) {
+        if (existingId !== undefined) delete doc.animations[existingId];
+        result.warnings.push(
+          `no dialogue overlaps clip ${clip.id}; its gain is flat at ${baseDb} dB`,
+        );
+        return result;
+      }
+      const animId = existingId ?? newAnimationId();
+      doc.animations[animId] = {
+        id: animId,
+        effect: gainFx.id,
+        param: 'gain',
+        keyframes: curve.keyframes,
+      };
+      if (existingId === undefined) result.created.push(animId);
+      result.warnings.push(
+        `ducked ${curve.duckCount} phrase group(s) to ${duckDb} dB ` +
+          `(attack ${(op.attackSeconds ?? DUCK_DEFAULTS.attackSeconds).toFixed(2)}s, ` +
+          `release ${(op.releaseSeconds ?? DUCK_DEFAULTS.releaseSeconds).toFixed(2)}s) — ` +
+          `${curve.keyframes.length} editable keyframes`,
+      );
+      return result;
+    }
+
+    case 'instantiate_template': {
+      try {
+        const applied = applyTemplate(doc, {
+          template: op.template,
+          at: op.at,
+          ...(op.values !== undefined ? { values: op.values } : {}),
+          ...(op.tracks !== undefined ? { tracks: op.tracks } : {}),
+        });
+        result.created.push(...applied.created);
+        result.warnings.push(...applied.warnings);
+      } catch (err) {
+        if (err instanceof TemplateError) throw new OpError(err.issues);
+        throw err;
+      }
       return result;
     }
 

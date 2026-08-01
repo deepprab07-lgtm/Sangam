@@ -846,6 +846,75 @@ function atempoChain(speed: RationalTime): string[] {
   return chain;
 }
 
+/**
+ * `audio.gain` — a dB gain on a clip's sound, keyframable (Doc 01 §6's music
+ * ducking). It draws nothing, so `buildEffect` ignores it; this is the whole
+ * of its rendering, and it lives in the export's audio pass.
+ *
+ * Static: one `volume=` multiplier. Animated: the SAME `volume` filter with an
+ * expression, because `volume` re-evaluates its option per frame with
+ * `eval=frame`. That makes a ducked export exact rather than sendcmd-stepped —
+ * `keyframeExpr` compiles the dB curve, and `pow(10\,dB/20)` turns it into the
+ * linear factor the filter wants.
+ *
+ * The steps are inserted AFTER `asetpts=PTS-STARTPTS` and the atempo chain, so
+ * `t` inside the expression is clip-relative timeline seconds — which is what
+ * animation keyframe times are (see docs/engineering/animation.md).
+ *
+ * Several `audio.gain` effects on one clip SUM in dB, which is what stacking
+ * gains means.
+ *
+ * `leadInSeconds` is how much extra material the chain reads BEFORE the clip's
+ * own start — non-zero only inside a transition window, where both sides
+ * extend half the transition into their handles. The curve is shifted by it so
+ * a duck stays on the dialogue rather than sliding by half a dissolve.
+ */
+function audioGainSteps(doc: SangamDocument, clip: Clip, leadInSeconds = 0): string[] {
+  const steps: string[] = [];
+  for (const fxId of clip.fx) {
+    const effect = doc.effects[fxId];
+    if (!effect || effect.type !== 'audio.gain') continue;
+    const anim = animationsForEffect(doc.animations, effect.id).find((a) => a.param === 'gain');
+    if (anim !== undefined && anim.keyframes.length > 0) {
+      steps.push(
+        `volume='pow(10\\,(${keyframeExpr(anim.keyframes, leadInSeconds)})/20)':eval=frame`,
+      );
+      continue;
+    }
+    const db = typeof effect.params['gain'] === 'number' ? (effect.params['gain'] as number) : 0;
+    if (db === 0) continue;
+    steps.push(`volume=${(10 ** (db / 20)).toFixed(6)}`);
+  }
+  return steps;
+}
+
+/**
+ * One-click loudness normalization on export (Doc 01 §6). Applied to the MIXED
+ * programme, after everything else, because integrated loudness is a property
+ * of the finished piece.
+ *
+ * `loudnorm` runs at 192 kHz internally and emits at that rate, so the
+ * `aresample` back to the sequence rate is not optional — without it the
+ * encoder is handed a stream at a rate the container was never told about.
+ */
+export function loudnormSteps(req: ExportRequest, sampleRate: number): string[] {
+  const target = req.loudnessTargetLufs;
+  if (target === undefined) return [];
+  if (!Number.isFinite(target) || target > -5 || target < -40) {
+    throw new RenderError(
+      'render.bad_params',
+      `loudnessTargetLufs must be between -40 and -5 LUFS, got ${String(target)}`,
+    );
+  }
+  const tp = req.loudnessTruePeakDb ?? -1;
+  if (!Number.isFinite(tp) || tp > 0 || tp < -9) {
+    throw new RenderError('render.bad_params', `loudnessTruePeakDb must be between -9 and 0, got ${String(tp)}`);
+  }
+  // LRA 11 is the EBU R128 reference loudness range and the value every
+  // streaming spec quotes; it is deliberately not exposed until someone asks.
+  return [`loudnorm=I=${target}:TP=${tp}:LRA=11`, `aresample=${sampleRate}`];
+}
+
 function clipsByStart(doc: SangamDocument, track: Track): Clip[] {
   return track.clips
     .map((cid) => doc.clips[cid])
@@ -1877,6 +1946,7 @@ export class FfmpegRenderer implements Renderer {
           const steps: string[] = ['asetpts=PTS-STARTPTS'];
           steps.push(...atempoChain(clip.speed));
           if (clip.volume !== 1) steps.push(`volume=${clip.volume.toFixed(6)}`);
+          steps.push(...audioGainSteps(doc, clip));
           steps.push(`aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`);
           steps.push(`adelay=${Math.round(toSeconds(clip.start) * 1000)}:all=1`);
           filters.push(`[${k}:a]${steps.join(',')}[a${i}]`);
@@ -1908,19 +1978,23 @@ export class FfmpegRenderer implements Renderer {
           );
         }
         if (clip.volume !== 1) steps.push(`volume=${clip.volume.toFixed(6)}`);
+        // This chain reads halfBefore EARLIER than the clip's own start, so the
+        // clip-relative gain curve is shifted by exactly that much.
+        steps.push(...audioGainSteps(doc, clip, toSeconds(halfBefore)));
         steps.push(`aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`);
         steps.push(`adelay=${Math.max(0, Math.round(toSeconds(extStart) * 1000))}:all=1`);
         filters.push(`[${k}:a]${steps.join(',')}[a${i}]`);
       });
+      const aTail = ['apad', `atrim=0:${durS}`, 'asetpts=PTS-STARTPTS', ...loudnormSteps(req, sampleRate)];
       if (audioEntries.length > 0) {
         const labels = ['[1:a]', ...audioEntries.map((_, i) => `[a${i}]`)].join('');
         filters.push(
           `${labels}amix=inputs=${audioEntries.length + 1}:normalize=0:duration=longest,` +
-            `apad,atrim=0:${durS},asetpts=PTS-STARTPTS[aout]`,
+            `${aTail.join(',')}[aout]`,
         );
       } else {
         // Silent base only; still pad/trim so audio exactly matches the video duration.
-        filters.push(`[1:a]apad,atrim=0:${durS},asetpts=PTS-STARTPTS[aout]`);
+        filters.push(`[1:a]${aTail.join(',')}[aout]`);
       }
 
       assertFiniteFilters(filters, 'exportSequence');

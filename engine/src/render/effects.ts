@@ -876,6 +876,10 @@ const EXTERNALLY_DRIVEN: Record<string, readonly string[]> = {
  */
 const EXPRESSION_DRIVEN: Record<string, readonly string[]> = {
   'shape.basic': ['x', 'y', 'rotation'],
+  // audio.gain draws nothing; its curve is compiled into the `volume` filter's
+  // own expression in the export's AUDIO pass (see audioGainSteps in
+  // ffmpeg.ts), so it is exact and must never be reported as baked.
+  'audio.gain': ['gain'],
   // Mirrors TEXT_EXPR_PARAMS below (declared after this table, so spelled out
   // rather than referenced — a const initialised at module load cannot reach
   // forward into its own temporal dead zone).

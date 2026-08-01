@@ -1,0 +1,198 @@
+# `.sgt` — the template format
+
+Doc 01 §6: *"Template format (.sgt) — our .mogrt-equivalent: lock a design,
+expose text/colors/media slots; the seed of a community marketplace."*
+
+Format: `formats/src/template.ts` (types, `SGT_SCHEMA_V1`, `validateTemplate`,
+`parseTemplate`/`serializeTemplate`). Operations: `engine/src/template.ts`
+(`createTemplate`) and the `instantiate_template` edit op. Tests:
+`formats/test/template.test.ts`, `engine/test/template.test.ts`, and the
+rendered proof in `goldens/cases/06-template.mjs`.
+
+## What a template is
+
+A **fragment of a document** — some clips, their effects, their animations, the
+transitions between them — with declared **slots**: named holes an instantiator
+fills. It is not a project, not a preset and not a bundle.
+
+It obeys the `.sangam` non-negotiables (Doc 02 §4) without exception: stable
+immutable ids, rational time only, flat entity maps keyed by id, versioned,
+JSON-Schema validated with machine-readable `ValidationIssue`s. One rule is
+specific to templates:
+
+> **A template carries no media files.** Every clip in it is either a
+> source-less virtual layer (`text`, `shape`, `adjustment` — the design itself)
+> or a **media slot** the instantiator fills from their own bin.
+
+That is what makes a `.sgt` a ~10 kB design worth sharing rather than a project
+archive, and it is enforced: `template.media_slot_default` rejects a media slot
+that ships a path, and `createTemplate`'s tests assert the source file names do
+not appear anywhere in the output.
+
+## Shape
+
+```jsonc
+{
+  "version": 1,
+  "kind": "sangam.template",          // tells a loader a .sgt from a .sangam
+  "id": "sgt_7Kd2pQxaWm",
+  "name": "Podcast lower third",
+  "design": { "width": 1920, "height": 1080, "fps": {"num":30,"den":1} },
+  "dur": { "num": 10, "den": 1 },     // end of the last clip
+  "tracks":  [ { "id": "tt_…", "kind": "video", "name": "V1", "clips": ["tc_…"] } ],
+  "clips":   { "tc_…": { "track": "tt_…", "source": …, "start": …, "fx": ["tfx_…"], … } },
+  "effects": { "tfx_…": { "type": "shape.basic", "params": { … } } },
+  "animations": { "tan_…": { "effect": "tfx_…", "param": "opacity", "keyframes": […] } },
+  "transitions": { "ttr_…": { "track": "tt_…", "fromClip": "tc_…", "kind": "crossfade", "dur": … } },
+  "slots": [ … ]
+}
+```
+
+`source` is a discriminated union, validated by the schema as a `oneOf`:
+
+```jsonc
+{ "virtual": "text" }        // the template owns this layer outright
+{ "slot": "sl_footage" }     // the instantiator supplies the media
+```
+
+**Times.** Clip `start` is *template-relative*: `createTemplate` rebases so the
+earliest clip in the design sits at 0, and instantiation adds the requested
+offset. Keyframe times stay *clip-relative*, exactly as in a document, so a
+template's motion is correct wherever it lands and survives a later ripple.
+
+**Ids live in a separate namespace** — `tt_` track, `tc_` clip, `tfx_` effect,
+`tan_` animation, `ttr_` transition, `sl_` slot, `sgt_` template. Deliberately
+different prefixes from the document's `t_`/`c_`/`fx_`/`anim_`/`tr_`, so a
+template id leaking into a document is a *schema violation* rather than a
+subtle cross-instance link nobody notices. A test asserts none of the six
+prefixes appears in a document after instantiation.
+
+## Slots
+
+```ts
+{ id, key, label, kind: 'text'|'color'|'number'|'media', default?, targets?, clips?, mediaKinds? }
+```
+
+- **`key`** is the stable machine name a caller supplies a value for
+  (`^[a-z0-9][a-z0-9_]*$`). Not the id (an internal handle) and not the label
+  (display copy that may be translated) — the key is what a saved preset, an
+  MCP call or a marketplace listing refers to.
+- **`targets`** (text / colour / number) are `{effect, param}` pairs. One slot
+  can write to many params, which is the point of the colour slots below.
+- **`clips`** (media) are the template clips this slot supplies the source for.
+- **`default`** is the design's own copy or accent colour — what a template
+  ships so it can be dropped in and looked at before anything is typed. Media
+  slots may not have one.
+
+`validateTemplate` checks that every target names a param the effect actually
+carries (`template.missing_param`), that no slot writes nowhere
+(`template.empty_slot`), that keys are unique (`template.duplicate_slot_key`),
+and that a clip filled by a slot is filled by a *media* slot which lists it
+back (`template.slot_kind_mismatch`, `template.slot_clip_unlisted`).
+
+## Operation 1 — `createTemplate(doc, { clips, name, … })`
+
+Pure. Takes a **selection of document clips** and returns
+`{ template, warnings }`, throwing `TemplateError` (carrying issues) on
+anything it refuses.
+
+- Times rebase to 0; lanes are the tracks the selection touches, in document
+  order, renamed V1…/A1….
+- Effects and the animations driving them are deep-copied and remapped to
+  `tfx_`/`tan_` ids.
+- A transition travels only if **both** sides of its cut are in the selection —
+  half a dissolve is a dangling reference, not a design. Dropping one is a
+  warning, not an error.
+- **Media slots** are grouped by *media item*, not by clip: a two-shot template
+  asks for two files, not four. The key is a slug of the file's basename.
+- **Text slots** (`textSlots`, default on): one per `text.basic` layer,
+  defaulting to the design's own copy, keyed by a slug of that copy.
+- **Colour slots** (`colorSlots`, default on): grouped **by value** across
+  `text.basic.color/borderColor`, `text.animator.fillColor`,
+  `shape.basic.fillColor/strokeColor` and `key.ultra.keyColor`. A design using
+  one accent on a card and a title yields **one** slot with two targets, so
+  re-branding is one value rather than one per layer. This is the behaviour a
+  marketplace template needs and it falls out of the data.
+
+The result is validated before it is returned, so `createTemplate` can never
+hand back a `.sgt` that `instantiate_template` would reject.
+
+## Operation 2 — the `instantiate_template` op
+
+```ts
+{ op: 'instantiate_template', template, at, values?, tracks? }
+```
+
+`values` is `slot key → string | number | MediaId`. `tracks` maps template lane
+ids onto **existing** document tracks; unmapped lanes get a new track each,
+which is the safe default (a lower third dropped onto a busy V1 would otherwise
+be an overlap error).
+
+### Why it is ONE op and not a batch
+
+An op batch cannot reference an id a previous op in the same batch minted —
+the same constraint `planCutRemoval` works around in the desktop app. A
+template's animations must name **its own instance's** effects, so
+`add_effect` + `set_animation` as separate ops could not express it. One op
+also means one undo entry and one validation pass for what the user experienced
+as one action, exactly like `add_kinetic_captions`.
+
+### The id remapping
+
+This is the interesting part: *a template instantiated twice must not collide
+with itself.*
+
+1. Resolve every slot value first (supplied, else default), and fail before
+   writing anything if one is missing or the wrong kind.
+2. Mint the maps — one fresh document id per template track, clip, effect,
+   animation and transition — **before** anything is written.
+3. Write entities, rewriting *every* reference through those maps: a track's
+   clip list, a clip's `track` and `fx`, an animation's `effect`, a
+   transition's `track` and `fromClip`. Nothing is ever copied verbatim.
+
+The decisive test is not "the ids differ". It is: instantiate twice, then for
+every animation in the result, find the clip carrying its effect and assert
+that animation and clip belong to the **same instantiation**. A stale map
+passes an id-uniqueness check and fails that one.
+
+### Errors it returns (all machine-readable)
+
+| code | when |
+|---|---|
+| `template.missing_slot_value` | a slot has neither a supplied value nor a default |
+| `template.unknown_slot` | `values` names a key the template does not have (the message lists the real keys) |
+| `template.bad_slot_value` | wrong JSON type for the slot kind |
+| `template.missing_media` / `template.bad_media_kind` | the media id is not in this project, or is the wrong kind |
+| `template.track_kind_mismatch` | a mapped track is the wrong kind, or a virtual layer was aimed at an audio track |
+| `template.overlap` | the design would land on top of an existing clip (the message names both ways out: move the playhead, or map the lane elsewhere) |
+| `track.locked` | a mapped target track is locked |
+| `template.media_too_short` | the supplied media cannot fill the clip at all |
+| `template.schema` + the rest | the template itself is invalid; the format validator's issues are returned verbatim |
+
+### Warnings it returns (honest, not fatal)
+
+- **Supplied media shorter than the design assumed** → the clip is clamped and
+  counted, rather than failing the whole instantiation over 200 ms.
+- **Sequence size differs from `design`** → *"pixel positions and font sizes are
+  absolute and are NOT rescaled"*. A 1080×1920 template dropped into a
+  1920×1080 sequence keeps its numbers; auto-rescaling text and geometry is a
+  bigger decision than an instantiation should make silently.
+
+## The golden
+
+`goldens/cases/06-template.mjs` instantiates a hand-authored template — the
+shape a downloaded marketplace file has — into a project that has never seen
+it, with all three slot kinds filled: media (the project's own footage), text
+(replacing the placeholder copy) and colour (re-branding the card). The
+recorded frame at 2.0 s catches what no structural test can: a crop that did
+not travel, a colour written into the wrong param, an animation still pointing
+at the design's own effect id. The card's opacity animation is exactly half way
+through its 2 s fade at that frame, so the animation being instantiated is
+visible in the picture.
+
+## Not yet wired
+
+`createTemplate` and `instantiate_template` are engine-side only. What is left:
+a host command pair (`create_template` → `.sgt` in `<project>/templates/`,
+`list_templates`), `instantiate_template` in the MCP wire schema, and a
+template browser in the UI. See the session report.
