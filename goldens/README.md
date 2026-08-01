@@ -51,10 +51,10 @@ The second gate is the one that catches a clip drawn in the wrong place.
 | `08-nested-sequence` | a nest renders as its own timeline, conformed not reshaped |
 | `09-blend-modes` | blend operand ORDER — the bug that shipped once |
 | `10-transition` | a transition is centred on the cut and really mixes two shots |
+| `11-color-grade` | a slider moves the picture in the direction it claims |
 
-Uncovered, and worth adding when someone touches them: speed ramps, colour
-grading beyond what `06-template` incidentally exercises, adjustment layers,
-shape layers, and the Ultra Key.
+Uncovered, and worth adding when someone touches them: speed ramps,
+adjustment layers, shape layers, and the Ultra Key.
 
 ## Adding a case
 
