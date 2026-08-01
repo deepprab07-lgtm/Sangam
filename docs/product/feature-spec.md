@@ -115,7 +115,7 @@ Four existing tools gain parameters instead of gaining siblings:
 
 The compositing foundation. Everything in Parts 2–6 assumes these exist.
 
-## 1.1 Anchor point `[none]`
+## 1.1 Anchor point ~~`[none]`~~ **BUILT** — see Appendix A.6
 
 **What it is.** The point on a layer that position, scale and rotation are
 measured from — the pin the layer hangs on.
@@ -141,13 +141,25 @@ moving the layer, which is the AE behaviour people rely on.
   "params": { "anchorX": 0, "anchorY": 0.5 } }
 ```
 
-**Engineering note.** Scale and rotation currently emit `scale=` and
-`rotate=...:c=none` in the clip's own filter chain, then the result is
-`overlay`-ed. An anchor is a translation applied before and after the
-transform: `x' = x + (a - 0.5)·w·(1 - s)` for scale, and the rotation form for
-rotate. The overlay x/y expression already rides compositing, so this is
-arithmetic in the overlay expression, not a new filter. Cheap, and it unblocks
-a great deal.
+**Engineering note — and what was actually built.** The translation
+arithmetic sketched here (`x' = x + (a - 0.5)·w·(1 - s)`) was NOT the
+implementation. It needs the layer's post-fit pixel size, which depends on the
+source aspect, the crop and the mask — three things that move independently, so
+it would have been wrong on some footage and right on the rest.
+
+The shipped version is geometric instead: pad the layer asymmetrically so the
+anchor sits at the centre of the padded canvas, and ffmpeg's centre-based
+`scale` and `rotate` become anchor-based for free. With the anchor at fraction
+`a`, pad to `2·max(a, 1-a)` of the axis and place the input at
+`max(a, 1-a) - a`; the anchor then lands at exactly half the new size, and the
+overlay that centres the canvas is placing the anchor. Everything is a fraction
+of `iw`/`ih`, so nothing needs to know the layer's size, and a centred anchor
+gives a factor of 1 — the filter is skipped entirely, so **the default costs
+nothing**. See `anchorPad()` in `engine/src/render/effects.ts`.
+
+Building it also exposed that `transform.scale` had never worked at all
+(`docs/engineering/rendering.md`), which had to be fixed first — anchoring a
+no-op scale is meaningless.
 
 ## 1.2 Non-uniform scale and skew `[none]`
 
@@ -1462,9 +1474,11 @@ at a time · Media workspace with thumbnails.
 Keyframes on **every effect param** with clip-relative times, so animation
 survives moves, ripples, slips and trims · six easings including
 author-supplied bezier handles, solved correctly · `transform` — x, y, scale,
-rotation, opacity, and as of the fix in `docs/engineering/rendering.md` the
-scale and rotation are **actually applied** (they ran before the fit, which
-undid them) ·
+rotation, opacity, **anchorX/anchorY**, and as of the fix in
+`docs/engineering/rendering.md` the scale and rotation are **actually applied**
+(they ran before the fit, which undid them). The anchor follows After Effects:
+position moves the ANCHOR, so a layer anchored on its left edge with x at 0
+puts that edge at the frame centre ·
 `text.basic` · `text.animator` (AE-style range selectors) · `shape.basic`
 (rect, ellipse, polygon, star, per-corner radii) · **39 blend modes** ·
 rect/ellipse masks with feather and invert · adjustment layers · speed ramps

@@ -38,7 +38,7 @@ matching After Effects.
 
 | Effect | Params | Notes |
 |---|---|---|
-| `transform` | x, y (output px from centre), scale (%), rotation (deg), opacity (%) | scale/rotation/opacity render in the clip's filter chain; **x/y ride the compositing overlay** so animated position can be an expression of time |
+| `transform` | anchorX, anchorY (fractions of the layer, default 0.5 = centre), x, y (output px from the anchor), scale (%), rotation (deg), opacity (%) | scale/rotation/opacity render in the clip's filter chain; **x/y ride the compositing overlay** so animated position can be an expression of time |
 | `text.basic` | text, fontSize, color, x, y, opacity, borderWidth, borderColor, fontFile | drawn with `drawtext` onto a transparent canvas; position/size/alpha are emitted as expressions |
 | `text.animator` | selectorStart/End/Offset/Units/Shape/EaseHigh/EaseLow · x, y, scale, rotation, opacity, tracking, fillColor | After Effects' per-character engine — the selector's amount per character scales the property deltas. See `docs/engineering/motion.md` |
 | `shape.basic` | shape, width, height, x, y, rotation, opacity, fill/stroke colour + width, per-corner radii, points, innerRadius | a generated RGBA raster composited by an overlay; **x/y/rotation are expressions, opacity is sendcmd**, the rest lives in the raster |

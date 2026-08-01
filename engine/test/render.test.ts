@@ -924,6 +924,78 @@ describe('FfmpegRenderer.renderFrame', () => {
     expect(run).toBeLessThan(266);
   }, 60_000);
 
+  /**
+   * ANCHOR POINT. The rule these pin is After Effects': position moves the
+   * ANCHOR, and scale and rotation are measured from it. So a layer anchored on
+   * its left edge with x at 0 puts that EDGE at the frame centre — the layer
+   * appears to jump when you move the anchor, which is correct and is why the
+   * viewer offers a modifier-drag that compensates.
+   *
+   * Measured as a SPAN, not sampled at points: the whole reason the previous
+   * transform test was worthless is that two sample points cannot tell you
+   * where a layer starts and ends.
+   */
+  const redSpan = (raw: Buffer, row: number): [number, number] | null => {
+    let first = -1;
+    let last = -1;
+    for (let x = 0; x < 320; x++) {
+      const [r, g] = px(raw, 320, x, row);
+      if (r! > 120 && g! < 100) {
+        if (first < 0) first = x;
+        last = x;
+      }
+    }
+    return first < 0 ? null : [first, last];
+  };
+
+  const anchoredSpan = async (
+    params: Record<string, number>,
+    row = 90,
+  ): Promise<[number, number] | null> => {
+    const doc = makeDoc({
+      width: 320,
+      height: 180,
+      clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur: rt(4, 1) }],
+    });
+    doc.effects['fx_tr'] = {
+      id: 'fx_tr', type: 'transform',
+      params: { x: 0, y: 0, rotation: 0, opacity: 100, ...params },
+    };
+    doc.clips['c_1']!.fx = ['fx_tr'];
+    return redSpan(
+      await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png),
+      row,
+    );
+  };
+
+  it('scales about the anchor, not always the centre', async () => {
+    // Centred anchor: a 50% layer sits in the middle of a 320px frame.
+    expect(await anchoredSpan({ scale: 50 })).toEqual([80, 239]);
+    // Anchor on the LEFT edge: that edge goes to the frame centre and the
+    // layer extends right from it.
+    expect(await anchoredSpan({ scale: 50, anchorX: 0 })).toEqual([160, 319]);
+    // Anchor on the RIGHT edge: mirror image.
+    expect(await anchoredSpan({ scale: 50, anchorX: 1 })).toEqual([0, 159]);
+  }, 180_000);
+
+  it('a bottom anchor grows the layer upward from a fixed edge', async () => {
+    // The classic bar-chart move. Anchored at the bottom, a 50% layer occupies
+    // the UPPER half: its bottom edge is pinned at the frame centre.
+    const upper = await anchoredSpan({ scale: 50, anchorY: 1 }, 45);
+    expect(upper).toEqual([80, 239]);
+    // ...and nothing is left below that edge.
+    expect(await anchoredSpan({ scale: 50, anchorY: 1 }, 135)).toBe(null);
+  }, 120_000);
+
+  it('a centred anchor is byte-for-byte the old behaviour', async () => {
+    // The default must cost nothing and change nothing: every project written
+    // before the anchor existed means "centre", and the renderer skips the
+    // filter entirely there.
+    const withOut = await anchoredSpan({ scale: 50 });
+    const withDefault = await anchoredSpan({ scale: 50, anchorX: 0.5, anchorY: 0.5 });
+    expect(withDefault).toEqual(withOut);
+  }, 120_000);
+
   it('transform offsets and fades a layer', async () => {
     const doc = makeDoc({
       width: 320,

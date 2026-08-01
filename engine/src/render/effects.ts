@@ -1016,11 +1016,64 @@ export function animatedEffectPlan(
  * rotation (degrees, clockwise), opacity (percent, 100 = opaque),
  * x / y (output pixels from centre — read by the overlay, not here).
  */
+/**
+ * The ANCHOR POINT, expressed as a pad rather than as arithmetic.
+ *
+ * ffmpeg's `scale` and `rotate` both work about the centre of their input, and
+ * the compositing overlay centres the finished layer. After Effects instead
+ * measures scale, rotation and position from an anchor anywhere on the layer —
+ * which is what lets a lower-third swing open from its left edge or a logo spin
+ * about a corner.
+ *
+ * The obvious implementation computes the compensating translation:
+ * `Δ = -R·(s·d)` for an anchor offset `d` from the centre. It needs the
+ * layer's post-fit pixel size, which depends on the source aspect, the crop and
+ * the mask — three things that can move independently, so the arithmetic would
+ * be wrong in ways that only show up on some footage.
+ *
+ * This does it geometrically instead. Pad the layer ASYMMETRICALLY so the
+ * anchor sits at the centre of the padded canvas: with the anchor at fraction
+ * `a`, pad to `2·max(a, 1-a)` of the width and place the input at
+ * `(max(a, 1-a) - a)`. The anchor then lands at exactly half the new width. Now
+ * ffmpeg's centre-based scale and rotate ARE anchor-based, and the overlay that
+ * centres the canvas is placing the anchor — which is precisely AE's rule that
+ * position moves the anchor point.
+ *
+ * Three things fall out of it, all of them wanted:
+ *  - Everything is a fraction of `iw`/`ih`, so nothing here needs to know the
+ *    layer's size. The crop and the mask can change it freely.
+ *  - A centred anchor gives `max(0.5, 0.5) = 0.5`, so the factor is 1 and the
+ *    pad is skipped entirely. **The default costs nothing**, which matters
+ *    because every project written before this existed has no anchor at all.
+ *  - The padding is transparent, so the grown canvas composites as if it were
+ *    not there. `format=yuva444p` first, or `black@0` fills with opaque black.
+ *
+ * The cost is canvas area: an anchor on an edge doubles that axis. That is the
+ * honest price of doing it without size arithmetic, and it is bounded at 2×.
+ */
+function anchorPad(effect: Effect): string[] {
+  const ax = clamp(numOr(effect.params, 'anchorX', 0.5), 0, 1);
+  const ay = clamp(numOr(effect.params, 'anchorY', 0.5), 0, 1);
+  const mx = Math.max(ax, 1 - ax);
+  const my = Math.max(ay, 1 - ay);
+  // Centred on both axes: nothing to do, and no filter to pay for.
+  if (mx === 0.5 && my === 0.5) return [];
+  return [
+    'format=yuva444p',
+    `pad=w=trunc(iw*${(2 * mx).toFixed(6)}/2)*2:h=trunc(ih*${(2 * my).toFixed(6)}/2)*2:` +
+      `x=trunc(iw*${(mx - ax).toFixed(6)}):y=trunc(ih*${(my - ay).toFixed(6)}):color=black@0`,
+  ];
+}
+
 function transformFilters(effect: Effect): string[] {
   const steps: string[] = [];
   const scale = clamp(numOr(effect.params, 'scale', 100), 1, 1000);
   const rotation = numOr(effect.params, 'rotation', 0);
   const opacity = clamp(numOr(effect.params, 'opacity', 100), 0, 100);
+
+  // Before the scale and the rotate, because it is what makes both of them
+  // measure from the anchor instead of the centre.
+  steps.push(...anchorPad(effect));
 
   if (scale !== 100) {
     const f = scale / 100;

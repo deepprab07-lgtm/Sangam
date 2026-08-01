@@ -135,13 +135,17 @@ function choiceLabel(t: Translator, choice: string): string {
   return key === undefined ? choice.replace(/_/g, ' ') : t(key);
 }
 
-/** The five params engine/src/render/effects.ts' `transform` understands. */
+/** The params engine/src/render/effects.ts' `transform` understands. */
 const TRANSFORM_ROWS: Array<{
   param: keyof TransformParams;
   labelKey: StringKey;
   unit: string;
   step: number;
 }> = [
+  // Anchor first, because it changes what every row below it MEANS: position
+  // moves the anchor, and scale and rotation are measured from it.
+  { param: 'anchorX', labelKey: 'motion.prop.anchorX', unit: '', step: 0.05 },
+  { param: 'anchorY', labelKey: 'motion.prop.anchorY', unit: '', step: 0.05 },
   { param: 'x', labelKey: 'motion.prop.x', unit: 'px', step: 1 },
   { param: 'y', labelKey: 'motion.prop.y', unit: 'px', step: 1 },
   { param: 'scale', labelKey: 'motion.prop.scale', unit: '%', step: 1 },

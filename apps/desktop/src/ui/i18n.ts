@@ -557,6 +557,8 @@ const en = {
 
   'motion.prop.x': 'Position X',
   'motion.prop.y': 'Position Y',
+  'motion.prop.anchorX': 'Anchor X',
+  'motion.prop.anchorY': 'Anchor Y',
   'motion.prop.scale': 'Scale',
   'motion.prop.rotation': 'Rotation',
   'motion.prop.opacity': 'Opacity',
@@ -1583,6 +1585,8 @@ const hi: Catalogue = {
 
   'motion.prop.x': 'पोज़िशन X',
   'motion.prop.y': 'पोज़िशन Y',
+  'motion.prop.anchorX': 'ऐंकर X',
+  'motion.prop.anchorY': 'ऐंकर Y',
   'motion.prop.scale': 'स्केल',
   'motion.prop.rotation': 'रोटेशन',
   'motion.prop.opacity': 'ओपैसिटी',
@@ -2586,6 +2590,8 @@ const hiLatn: Catalogue = {
 
   'motion.prop.x': 'Position X',
   'motion.prop.y': 'Position Y',
+  'motion.prop.anchorX': 'Anchor X',
+  'motion.prop.anchorY': 'Anchor Y',
   'motion.prop.scale': 'Scale',
   'motion.prop.rotation': 'Rotation',
   'motion.prop.opacity': 'Opacity',

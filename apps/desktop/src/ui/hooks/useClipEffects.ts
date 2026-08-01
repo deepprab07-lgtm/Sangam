@@ -151,6 +151,18 @@ export type TransformParams = {
   scale: number;
   rotation: number;
   opacity: number;
+  /**
+   * The point scale, rotation and position are measured from, in FRACTIONS of
+   * the layer — 0,0 top-left, 1,1 bottom-right, 0.5,0.5 the centre.
+   *
+   * The default is the centre, which is what every project written before this
+   * existed means, and the renderer skips the anchor filter entirely there —
+   * so the default costs nothing. Position moves the ANCHOR, exactly as in
+   * After Effects: putting the anchor on the left edge and leaving x at 0 puts
+   * that edge at the frame centre.
+   */
+  anchorX: number;
+  anchorY: number;
 };
 
 export const DEFAULT_BASIC: BasicParams = {
@@ -247,6 +259,8 @@ export const DEFAULT_TRANSFORM: TransformParams = {
   scale: 100,
   rotation: 0,
   opacity: 100,
+  anchorX: 0.5,
+  anchorY: 0.5,
 };
 
 /**
