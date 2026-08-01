@@ -11,6 +11,7 @@ import {
   hasComplexScript,
   layoutText,
   loadFontMetrics,
+  uncoveredCodePoints,
 } from '../src/render/textlayout.js';
 import {
   compressSeries,
@@ -244,5 +245,43 @@ describe('linearSeriesExpr', () => {
 
   it('returns 0 for an empty series', () => {
     expect(linearSeriesExpr([])).toBe('0');
+  });
+});
+
+describe('font coverage', () => {
+  it('says which characters have no glyph instead of drawing tofu quietly', () => {
+    const metrics = loadFontMetrics(FONT);
+    expect(metrics).not.toBeNull();
+    // Devanagari on a Latin font: drawtext renders .notdef, which looks like
+    // empty boxes. For a Hinglish-first product that must never be silent.
+    const missing = uncoveredCodePoints('नमस्ते doston', metrics!);
+    expect(missing.length).toBeGreaterThan(0);
+    expect(missing.join('')).not.toContain('d');
+  });
+
+  it('reports nothing for text the font covers', () => {
+    const metrics = loadFontMetrics(FONT);
+    expect(uncoveredCodePoints('kya haal hai doston', metrics!)).toEqual([]);
+  });
+
+  it('ignores whitespace, which is not expected to have a glyph', () => {
+    const metrics = loadFontMetrics(FONT);
+    expect(uncoveredCodePoints('  \t\n ', metrics!)).toEqual([]);
+  });
+
+  it('warns through layoutText, and names a font that would work', () => {
+    const layout = layoutText('नमस्ते', 48, FONT);
+    const coverage = layout.warnings.find((w) => w.includes('no glyph'));
+    expect(coverage).toBeDefined();
+    expect(coverage).toContain('Noto Sans Devanagari');
+    // The complex-script fallback reason is still reported alongside it —
+    // they are different problems and fixing one does not fix the other.
+    expect(layout.warnings.some((w) => w.includes('whole-line'))).toBe(true);
+  });
+
+  it('adds no coverage warning on the per-character path for covered text', () => {
+    const layout = layoutText('haal', 48, FONT);
+    expect(layout.granularity).toBe('character');
+    expect(layout.warnings).toEqual([]);
   });
 });

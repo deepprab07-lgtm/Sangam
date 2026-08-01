@@ -69,7 +69,7 @@ import {
 } from './effects.js';
 import type { GeneratedLut } from './luts.js';
 import type { GeneratedAsset } from './shapes.js';
-import { layoutText, type TextLayout } from './textlayout.js';
+import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
   compressSeries,
   defaultAnimatorProps,
@@ -1309,6 +1309,22 @@ export class FfmpegRenderer implements Renderer {
                 // Animators are drawn WITH the text.basic they modify.
                 if (effect.type === 'text.animator') continue;
                 const anims = animationsForEffect(doc.animations, effect.id);
+
+                // Missing glyphs are checked here rather than inside the
+                // filter builders: a title with no animators never reaches
+                // layoutText, and drawtext renders .notdef — a row of empty
+                // boxes — without complaining.
+                if (effect.type === 'text.basic') {
+                  const text = effect.params['text'];
+                  const font = effect.params['fontFile'];
+                  if (typeof text === 'string' && text !== '') {
+                    const coverage = fontCoverageWarning(
+                      text,
+                      typeof font === 'string' && font !== '' ? font : DEFAULT_FONT_FILE,
+                    );
+                    if (coverage !== null) layerWarnings.push(coverage);
+                  }
+                }
 
                 // A text layer carrying animators is laid out per character
                 // and sampled through the clip (see textLayerExport).

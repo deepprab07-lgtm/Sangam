@@ -411,3 +411,25 @@ and selector enums out and a test asserts the option lists match.
   controls, and the animator / range-selector editor.
 - `goldens/cases/04-kinetic-text.mjs` — kinetic type over a shape layer, four
   frames straddling the selector sweep.
+
+## Missing glyphs are reported, not drawn
+
+drawtext renders `.notdef` — a row of empty boxes — for any character the
+font does not cover, and says nothing. For a product whose audience types
+Devanagari, that is the worst kind of failure: the export succeeds and the
+frame is wrong.
+
+Every text layer's string is now checked against the font's `cmap` on export.
+Uncovered characters produce an `ExportResult.warnings` entry naming them and
+pointing at a font that would work (Noto Sans Devanagari, OFL, free). The
+check runs per clip rather than inside the filter builders, because a title
+with no animators never reaches `layoutText`.
+
+This is separate from the complex-script fallback and both can fire at once:
+one says "I cannot animate these characters individually", the other says "I
+cannot draw them at all". Fixing the first does not fix the second.
+
+**The real fix is bundling the fonts.** The design system's caption starter
+pack and Noto Sans Devanagari are all OFL and cost nothing; until they ship
+with the app, Devanagari renders correctly only on machines that happen to
+have a suitable font installed. Tracked in `docs/engineering/packaging.md`.

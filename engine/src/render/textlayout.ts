@@ -50,6 +50,8 @@ export interface FontMetrics {
   descender: number;
   /** Advance width in font units for a code point. */
   advanceFor(codePoint: number): number;
+  /** False when the font's cmap has no glyph for this code point. */
+  hasGlyph(codePoint: number): boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -211,6 +213,9 @@ function readFontMetrics(path: string): FontMetrics | null {
       // glyph 0's — use exactly that rather than guessing.
       return advanceOfGlyph(glyph ?? 0);
     },
+    hasGlyph(codePoint: number): boolean {
+      return cmap.has(codePoint);
+    },
   };
 }
 
@@ -291,6 +296,51 @@ export interface TextLayout {
  * shaped `drawtext` and apply the animators to that one unit; the reason is
  * in `warnings`.
  */
+/**
+ * Code points the font has no glyph for, deduplicated and in order.
+ *
+ * This is the difference between "your text is missing" and "your text
+ * rendered as boxes and nobody said anything". drawtext happily draws
+ * .notdef — a row of tofu — for anything the font does not cover, which for
+ * a Hinglish-first product means a creator pasting Devanagari gets a
+ * silently wrong frame unless a Devanagari font is present.
+ */
+export function uncoveredCodePoints(text: string, metrics: FontMetrics): string[] {
+  const missing: string[] = [];
+  const seen = new Set<number>();
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined || seen.has(cp)) continue;
+    seen.add(cp);
+    // Whitespace and control characters are not expected to have glyphs.
+    if (ch.trim().length === 0) continue;
+    if (!metrics.hasGlyph(cp)) missing.push(ch);
+  }
+  return missing;
+}
+
+/**
+ * The same check for callers that have a font path rather than metrics —
+ * the export path runs it per text layer, because a title with no animators
+ * never goes through layoutText and would otherwise render tofu in silence.
+ */
+export function fontCoverageWarning(text: string, fontFile: string): string | null {
+  const metrics = loadFontMetrics(fontFile);
+  return metrics === null ? null : coverageWarning(text, metrics, fontFile);
+}
+
+function coverageWarning(text: string, metrics: FontMetrics, fontFile: string): string | null {
+  const missing = uncoveredCodePoints(text, metrics);
+  if (missing.length === 0) return null;
+  const shown = missing.slice(0, 8).join('');
+  const rest = missing.length > 8 ? ` (+${missing.length - 8} more)` : '';
+  return (
+    `the font has no glyph for ${shown}${rest} — those characters will render as empty boxes. ` +
+    `${fontFile} does not cover this script; install or select a font that does ` +
+    '(Noto Sans Devanagari for Hindi, both OFL and free).'
+  );
+}
+
 export function layoutText(text: string, fontSize: number, fontFile: string): TextLayout {
   const metrics = loadFontMetrics(fontFile);
   const ascentPx = metrics ? (metrics.ascender / metrics.unitsPerEm) * fontSize : fontSize * 0.8;
@@ -298,13 +348,18 @@ export function layoutText(text: string, fontSize: number, fontFile: string): Te
     ? ((metrics.ascender - metrics.descender) / metrics.unitsPerEm) * fontSize
     : fontSize * 1.2;
 
+  // Missing glyphs are orthogonal to the layout decision: a shaped
+  // whole-line fallback renders tofu just as readily as the per-character
+  // path, so the check runs on every route that got usable metrics.
+  const coverage = metrics === null ? null : coverageWarning(text, metrics, fontFile);
+
   const whole = (reason: string): TextLayout => ({
     units: [{ text, x: 0, advance: 0, blank: text.trim().length === 0 }],
     granularity: 'line',
     totalWidth: 0,
     ascentPx,
     lineHeightPx,
-    warnings: [reason],
+    warnings: coverage === null ? [reason] : [reason, coverage],
   });
 
   if (text.length === 0) {
@@ -338,5 +393,12 @@ export function layoutText(text: string, fontSize: number, fontFile: string): Te
     units.push({ text: ch, x, advance, blank: ch.trim().length === 0 });
     x += advance;
   }
-  return { units, granularity: 'character', totalWidth: x, ascentPx, lineHeightPx, warnings: [] };
+  return {
+    units,
+    granularity: 'character',
+    totalWidth: x,
+    ascentPx,
+    lineHeightPx,
+    warnings: coverage === null ? [] : [coverage],
+  };
 }
