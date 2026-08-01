@@ -193,6 +193,17 @@ const en = {
   'captions.styledFrame.alt': 'Current caption style rendered on the timeline',
   'captions.noFrame': 'No frame to preview yet.',
   'captions.editFailed': 'Caption edit failed — see history.',
+  'captions.import': 'Import subtitles',
+  'captions.import.hint': 'Bring in an .srt, .vtt or .ass file you already have',
+  'captions.import.button': 'Choose a subtitle file…',
+  'captions.import.reading': 'Reading {name}…',
+  'captions.import.done': '{count} cues imported from {name} ({format})',
+  'captions.import.failed': 'Could not import {name}: {message}',
+  'captions.import.estimateWarning':
+    'Word times are ESTIMATED. Subtitle files store one time per line, not per word, so Minimal and ' +
+    'Bold Chunk render exactly while Karaoke Fill, Word Pop and Typewriter will be approximate. ' +
+    'Transcribe the audio instead if per-word timing matters.',
+  'captions.import.notes': 'What the import changed',
 
   // Claude panel
   'claude.title': 'Claude',
@@ -1113,6 +1124,17 @@ const hi: Catalogue = {
   'captions.done': '{backend} बैकएंड से {count} शब्दों के कैप्शन बने',
   'captions.dropped': '{count} शब्द कटे हुए हिस्सों में पड़ गए',
   'captions.noSpeech': 'इस क्लिप में कोई आवाज़ नहीं मिली।',
+  'captions.import': 'सबटाइटल इम्पोर्ट करें',
+  'captions.import.hint': 'आपके पास पहले से मौजूद .srt, .vtt या .ass फ़ाइल लाएँ',
+  'captions.import.button': 'सबटाइटल फ़ाइल चुनें…',
+  'captions.import.reading': '{name} पढ़ा जा रहा है…',
+  'captions.import.done': '{name} ({format}) से {count} क्यू इम्पोर्ट हुए',
+  'captions.import.failed': '{name} इम्पोर्ट नहीं हो सका: {message}',
+  'captions.import.estimateWarning':
+    'शब्दों का समय अनुमानित है। सबटाइटल फ़ाइल में हर लाइन का समय होता है, हर शब्द का नहीं — इसलिए ' +
+    'Minimal और Bold Chunk बिलकुल सही दिखेंगे, पर Karaoke Fill, Word Pop और Typewriter लगभग सही ' +
+    'होंगे। हर शब्द का सही समय चाहिए तो ऑडियो को transcribe करें।',
+  'captions.import.notes': 'इम्पोर्ट में क्या बदला',
 
   'captions.transcript': 'ट्रांसक्रिप्ट',
   'captions.wordCount': '{count} शब्द · स्पेलिंग ठीक करने के लिए डबल-क्लिक कीजिए',
@@ -2010,6 +2032,17 @@ const hiLatn: Catalogue = {
   'captions.done': '{backend} backend se {count} shabdon ke captions bane',
   'captions.dropped': '{count} shabd kate hue hisson mein pad gaye',
   'captions.noSpeech': 'Is clip mein koi awaaz nahi mili.',
+  'captions.import': 'Subtitles import karein',
+  'captions.import.hint': 'Aapke paas pehle se maujood .srt, .vtt ya .ass file laayein',
+  'captions.import.button': 'Subtitle file chunein…',
+  'captions.import.reading': '{name} padha ja raha hai…',
+  'captions.import.done': '{name} ({format}) se {count} cues import hue',
+  'captions.import.failed': '{name} import nahi ho saka: {message}',
+  'captions.import.estimateWarning':
+    'Word times ESTIMATED hain. Subtitle file mein har line ka time hota hai, har word ka nahi — ' +
+    'isliye Minimal aur Bold Chunk bilkul sahi dikhenge, par Karaoke Fill, Word Pop aur Typewriter ' +
+    'lagbhag sahi honge. Har word ka sahi timing chahiye to audio transcribe karein.',
+  'captions.import.notes': 'Import mein kya badla',
 
   'captions.transcript': 'Transcript',
   'captions.wordCount': '{count} shabd · spelling theek karne ke liye double-click kijiye',

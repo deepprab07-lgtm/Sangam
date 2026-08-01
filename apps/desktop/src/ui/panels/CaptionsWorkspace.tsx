@@ -18,6 +18,7 @@ import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import type { WireEditOp } from '../../shared/commands.ts';
 import { CaptionGenerator } from './CaptionGenerator.tsx';
+import { SubtitleImport } from './SubtitleImport.tsx';
 import { useT } from '../i18n.ts';
 import './claude.css';
 import './captions.css';
@@ -241,6 +242,13 @@ export function CaptionsWorkspace() {
             {t('captions.generate')}
           </div>
           <CaptionGenerator style={newStyle} onStyleChange={setNewStyle} styles={STYLES} />
+          {/*
+            The second front door, under the first. Generating is the wedge and
+            goes at the top; importing is what a creator arriving from another
+            tool needs, and it shares the style picker above it so the file
+            lands in the style they already chose.
+          */}
+          <SubtitleImport style={newStyle} />
         </div>
         <div />
       </div>
