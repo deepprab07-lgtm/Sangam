@@ -279,7 +279,13 @@ export function createHandlers(state: HostState): CommandHandlers {
         fps: Number.isInteger(fps) ? rt(fps, 1) : fromSeconds(fps),
         sampleRate: 48000,
       };
-      state.session = await ProjectSession.create(args.directory, args.name, settings);
+      // Passing a frame size NAMES the format, so the first imported clip must
+      // not replace it (Sequence.autoConform). Taking the default keeps the
+      // NLE behaviour of adopting the footage.
+      const named = args.width !== undefined || args.height !== undefined;
+      state.session = await ProjectSession.create(args.directory, args.name, settings, {
+        ...(named ? { autoConform: false } : {}),
+      });
       return { projectId: state.session.store.doc.id, directory: state.session.directory };
     }),
 

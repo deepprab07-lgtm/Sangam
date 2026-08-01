@@ -472,6 +472,26 @@ export interface Sequence {
   captionTracks: CaptionTrack[];
   /** The in/out marks three-point editing targets, per sequence. */
   marks?: SequenceMarks;
+  /**
+   * May the first clip dropped into this sequence RESHAPE it?
+   *
+   * Absent means yes, which is the historical behaviour and keeps every
+   * existing file identical: a project nobody gave a format to adopts the
+   * format of the footage that lands in it, the way an NLE does when you make
+   * a sequence from a clip.
+   *
+   * `false` means the format was CHOSEN and must be left alone. That is the
+   * distinction the flag exists for: `create_project { width: 1080, height:
+   * 1920 }` and `create_sequence` both name a format, and silently replacing
+   * it with the first clip's is the opposite of what was asked — most sharply
+   * for this product's wedge, where "make me a vertical project" then
+   * importing 16:9 footage produced a 16:9 project.
+   *
+   * A flag rather than "is this sequence s_main": that test answers a
+   * different question and cannot tell a chosen 1080x1920 from a defaulted
+   * one.
+   */
+  autoConform?: boolean;
 }
 
 export interface SangamDocument {
@@ -520,7 +540,16 @@ export interface SangamDocument {
 /** The id the first sequence of a project always gets (see migrate.ts). */
 export const MAIN_SEQUENCE_ID = 's_main' as SequenceId;
 
-export function emptyDocument(id: string, name: string, settings: ProjectSettings): SangamDocument {
+export function emptyDocument(
+  id: string,
+  name: string,
+  settings: ProjectSettings,
+  /**
+   * `autoConform: false` when the caller NAMED the format, so the first
+   * imported clip does not replace it. See Sequence.autoConform.
+   */
+  options: { autoConform?: boolean } = {},
+): SangamDocument {
   return {
     version: 2,
     id,
@@ -533,6 +562,7 @@ export function emptyDocument(id: string, name: string, settings: ProjectSetting
         settings,
         tracks: [],
         captionTracks: [],
+        ...(options.autoConform === false ? { autoConform: false } : {}),
       },
     },
     activeSequence: MAIN_SEQUENCE_ID,

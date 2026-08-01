@@ -130,6 +130,8 @@ export const SANGAM_SCHEMA_V2 = {
           tracks: { type: 'array', items: trackSchema },
           captionTracks: { type: 'array', items: captionTrackSchema },
           marks: marksSchema,
+          /** false = the format was chosen; the first clip must not reshape it. */
+          autoConform: { type: 'boolean' },
         },
         required: ['id', 'name', 'settings', 'tracks', 'captionTracks'],
         additionalProperties: false,

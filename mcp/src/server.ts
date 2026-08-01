@@ -218,7 +218,9 @@ export function createServer(): McpServer {
       description:
         'Create a new Sangam project: <directory>/{project.sangam, media/, cache/, exports/} with an ' +
         'empty timeline (defaults 1080x1920 @ 30 fps, 48 kHz) and make it the active project. Pass an ' +
-        'absolute directory path. Refuses to overwrite an existing project.sangam.',
+        'absolute directory path. Refuses to overwrite an existing project.sangam. If you pass ' +
+        'width/height the frame size is FIXED; if you omit them the first clip you place sets the ' +
+        'format, the way an NLE does.',
       inputSchema: {
         directory: z.string().describe('Project directory (absolute path preferred); created if missing.'),
         name: z.string().describe('Human-readable project name.'),
@@ -241,7 +243,13 @@ export function createServer(): McpServer {
           fps: args.fps !== undefined ? toRational(args.fps) : rt(30, 1),
           sampleRate: 48000,
         };
-        session = await ProjectSession.create(args.directory, args.name, settings);
+        // Passing a frame size NAMES the format, so the first imported clip
+        // must not replace it (Sequence.autoConform). Taking the default keeps
+        // the NLE behaviour of adopting the footage.
+        const named = args.width !== undefined || args.height !== undefined;
+        session = await ProjectSession.create(args.directory, args.name, settings, {
+          ...(named ? { autoConform: false } : {}),
+        });
         return jsonResult({
           ok: true,
           projectPath: session.projectPath,

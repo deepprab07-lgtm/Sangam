@@ -1453,6 +1453,10 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (op.height !== undefined) seq.settings.height = op.height;
       if (op.fps !== undefined) seq.settings.fps = op.fps;
       if (op.sampleRate !== undefined) seq.settings.sampleRate = op.sampleRate;
+      // Setting a frame size IS naming the format, so the first clip must not
+      // undo it — the same act as create_project's width/height, just later.
+      // Renaming or changing the sample rate is not, and leaves the flag alone.
+      if (op.width !== undefined || op.height !== undefined) seq.autoConform = false;
       return result;
     }
 
@@ -1574,21 +1578,33 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       // Auto-conform (Doc 01 §4.12): the FIRST clip in an EMPTY PROJECT sets
       // the sequence format — a horizontal source makes a horizontal sequence.
       //
-      // TWO conditions now that a project can hold several timelines, and the
-      // second one is the important one:
-      //  - the project has no clips at all (the v1 rule, unchanged), and
+      // THREE conditions, and only the first is the original v1 rule:
+      //  - the project has no clips at all, and
       //  - the target is the sequence the project STARTED with (MAIN_SEQUENCE_ID
-      //    — the fixed id `emptyDocument` and the v1 migration both use).
-      // Every other sequence exists because someone asked for it and NAMED its
-      // format ("give me a 9:16 version"). Conforming that to the first clip
-      // dropped into it would silently undo the request, which is the whole
-      // point of multi-sequence for this audience. Caught by driving the real
-      // command API, not by a unit test: a 360x640 Short came back 640x360.
-      // In a one-sequence project this is byte-identical to v1.
+      //    — the fixed id `emptyDocument` and the v1 migration both use), and
+      //  - that sequence did not have its format CHOSEN (autoConform !== false).
+      //
+      // The second condition arrived with multi-sequence: every other sequence
+      // exists because someone asked for it and NAMED its format ("give me a
+      // 9:16 version"), and conforming that to the first clip dropped into it
+      // silently undoes the request. Caught by driving the real command API:
+      // a 360x640 Short came back 640x360.
+      //
+      // The third arrived the same way, one layer up. `create_project` accepts
+      // width/height, so the MAIN sequence can be named too — and it was being
+      // overridden: mcp/scripts/demo-loop.mjs asks for 1080x1920, "a vertical
+      // Short", and the saved project.sangam said 1280x720, the size of the
+      // 720p source. For a product whose wedge is vertical Hinglish Shorts,
+      // that is the single most common first action being ignored.
+      //
+      // A project that named no format still adopts its first clip, which is
+      // what an NLE does and what every existing file keeps doing (the field
+      // is absent there, and absent means yes).
       const seq = sequenceOf(doc, track);
       if (
         Object.keys(doc.clips).length === 0 &&
         seq.id === MAIN_SEQUENCE_ID &&
+        seq.autoConform !== false &&
         media.width &&
         media.height
       ) {

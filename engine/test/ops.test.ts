@@ -4,13 +4,13 @@ import { applyEdits, type ApplyResult } from '../src/ops.js';
 import { ProjectStore } from '../src/store.js';
 import { sequenceDuration, summarizeTimeline } from '../src/timeline.js';
 
-function docWithMedia(): SangamDocument {
-  const doc = emptyDocument('proj_t', 'T', {
-    width: 1080,
-    height: 1920,
-    fps: rt(30, 1),
-    sampleRate: 48000,
-  });
+function docWithMedia(options: { autoConform?: boolean } = {}): SangamDocument {
+  const doc = emptyDocument(
+    'proj_t',
+    'T',
+    { width: 1080, height: 1920, fps: rt(30, 1), sampleRate: 48000 },
+    options,
+  );
   doc.media['m_a'] = { id: 'm_a', path: 'a.mp4', kind: 'video', dur: rt(120, 1), hasAudio: true };
   doc.media['m_b'] = { id: 'm_b', path: 'b.mp4', kind: 'video', dur: rt(60, 1), hasAudio: true };
   return doc;
@@ -218,6 +218,55 @@ describe('auto-conform', () => {
       { op: 'add_clip', track, media: 'm_a', start: rt(10, 1), dur: rt(10, 1) },
     ]);
     expect(activeSequence(r3.doc).settings.width).toBe(1920);
+  });
+
+  /**
+   * The wedge case, found by running mcp/scripts/demo-loop.mjs and reading the
+   * saved project: create_project asked for 1080x1920 — "a vertical Short" —
+   * and importing the 720p source silently made the project 1280x720.
+   */
+  it('leaves a format the caller NAMED alone', () => {
+    const base = docWithMedia({ autoConform: false });
+    base.media['m_wide'] = {
+      id: 'm_wide', path: 'wide.mp4', kind: 'video', dur: rt(60, 1),
+      width: 1920, height: 1080, fps: rt(25, 1), hasAudio: true,
+    };
+    const r1 = mustApply(base, [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_wide', start: rt(0, 1), dur: rt(10, 1) },
+    ]);
+    expect(activeSequence(r2.doc).settings.width).toBe(1080);
+    expect(activeSequence(r2.doc).settings.height).toBe(1920);
+    expect(activeSequence(r2.doc).settings.fps).toEqual({ num: 30, den: 1 });
+    expect(r2.results[0]!.warnings.some((w) => w.includes('conformed'))).toBe(false);
+  });
+
+  it('naming a frame size later also switches conform off', () => {
+    const base = docWithMedia();
+    base.media['m_wide'] = {
+      id: 'm_wide', path: 'wide.mp4', kind: 'video', dur: rt(60, 1),
+      width: 1920, height: 1080, fps: rt(25, 1), hasAudio: true,
+    };
+    const seqId = activeSequence(base).id;
+    const r1 = mustApply(base, [
+      { op: 'set_sequence_props', sequence: seqId, width: 720, height: 1280 },
+      { op: 'add_track', kind: 'video' },
+    ]);
+    expect(activeSequence(r1.doc).autoConform).toBe(false);
+    const track = r1.results[1]!.created[0]!;
+    const r2 = mustApply(r1.doc, [
+      { op: 'add_clip', track, media: 'm_wide', start: rt(0, 1), dur: rt(10, 1) },
+    ]);
+    expect(activeSequence(r2.doc).settings.width).toBe(720);
+    expect(activeSequence(r2.doc).settings.height).toBe(1280);
+  });
+
+  it('renaming a sequence does NOT switch conform off', () => {
+    const base = docWithMedia();
+    const seqId = activeSequence(base).id;
+    const r1 = mustApply(base, [{ op: 'set_sequence_props', sequence: seqId, name: 'Master' }]);
+    expect(activeSequence(r1.doc).autoConform).toBeUndefined();
   });
 });
 

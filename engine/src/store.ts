@@ -54,8 +54,13 @@ export class ProjectStore {
     this.current = doc;
   }
 
-  static create(name: string, settings: ProjectSettings): ProjectStore {
-    return new ProjectStore(emptyDocument(newProjectId(), name, settings));
+  static create(
+    name: string,
+    settings: ProjectSettings,
+    /** `autoConform: false` when the caller NAMED the format — see Sequence.autoConform. */
+    options: { autoConform?: boolean } = {},
+  ): ProjectStore {
+    return new ProjectStore(emptyDocument(newProjectId(), name, settings, options));
   }
 
   /**

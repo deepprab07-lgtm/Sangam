@@ -178,14 +178,25 @@ export class ProjectSession {
     await mkdir(this.exportsDir, { recursive: true });
   }
 
-  static async create(directory: string, name: string, settings: ProjectSettings): Promise<ProjectSession> {
+  static async create(
+    directory: string,
+    name: string,
+    settings: ProjectSettings,
+    /**
+     * `autoConform: false` when the caller NAMED the frame size rather than
+     * taking the default — see Sequence.autoConform. Without it, importing
+     * 16:9 footage into a project asked for as 1080x1920 silently made it
+     * 16:9.
+     */
+    options: { autoConform?: boolean } = {},
+  ): Promise<ProjectSession> {
     const dir = resolve(directory);
     if (await exists(join(dir, 'project.sangam'))) {
       throw new Error(
         `${join(dir, 'project.sangam')} already exists — use open_project, or pick another directory`,
       );
     }
-    const session = new ProjectSession(dir, ProjectStore.create(name, settings));
+    const session = new ProjectSession(dir, ProjectStore.create(name, settings, options));
     await session.ensureLayout();
     await session.save();
     return session;
