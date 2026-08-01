@@ -976,3 +976,110 @@ changelog written from commit subjects would lose.
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.
+
+- **2026-08-01 (the gap wave): `docs/product/feature-spec.md`, and the first
+  items off it.** Prabhdeep asked what an After Effects-class editor has that
+  Sangam does not. The answer became a 1,500-line spec — ~110 unbuilt AE
+  capabilities in Parts 1–11, the barely-started Premiere half in Part 12, each
+  with what it is, what it does, how to use it and the MCP ops that would drive
+  it. Two things came out of writing it that were not in the brief. First,
+  **Appendix A**: an external review had listed fifteen SHIPPING features as
+  gaps — ripple trim, marker CRUD, LUTs, proxies, `.sgt` templates — purely
+  because no document named them, so the appendix is now the verified inventory
+  of what exists and the rule is that landing a feature and naming it there is
+  one commit. Second, the only unretrofittable item on the whole list is
+  **colour management**, because it is a FORMAT decision.
+  - `assets/sample/mountain-road.mp4` became THE test video, at Prabhdeep's
+    request and then permanently in memory. It is adversarial by luck and kept
+    for it: **1916 wide** (not 1920 — `yuv420p` needs even axes and the
+    fit/pad/crop arithmetic rounds), **24 fps** (every other test ran 30 into
+    30, so the conform path only agreed with itself), and a dark night scene
+    where banding and a wrong matrix show. Resolved through `sampleMediaPath()`,
+    never hard-coded. It has NO AUDIO, so captions, transcription, ducking and
+    the WER benchmark still wait on real creator audio.
+  - **`transform.scale` did nothing, and rotation SHRANK the layer.** The
+    effect's filters ran inside the clip chain and `fitFilter`'s
+    `force_original_aspect_ratio=decrease` ran straight after, undoing them.
+    The unit test that claimed to cover it passed **vacuously** — "red here,
+    black there" held either way. Fixed by emitting the transform after the
+    fit; golden case `12-transform` records six placements so the next
+    regression is a picture, not a pass.
+  - **Anchor point** (AE's rule: position moves the ANCHOR), **non-uniform
+    scale** as multipliers on scale so all three stay live, and **solid
+    layers** (`add_solid_clip`; the colour on the EFFECT, so two solids share
+    one virtual media). The solid shipped invisible for an hour because
+    `drawbox` leaves alpha at 0 — measured, not guessed: the canvas reads
+    (34,68,255,**0**).
+  - **`describe_capabilities`**, composed once in `mcp/src/capabilities.ts` and
+    served by both MCP modes and the app, with `exportLane` per param read from
+    the renderer at call time so it cannot drift from what export does.
+  - **The `.sgfx` effect library**: a JSON manifest format plus fourteen
+    built-ins (blurs, sharpen, mosaic, edges, chroma shift, threshold, lens,
+    corner pin, flip, noise add/remove, invert, channel mixer), taking effect
+    types from 15 to 30. Interpolation is a SECURITY surface — ffmpeg has
+    `movie`, `lut3d` and `ass` — so values render by TYPE, `string`/`path`
+    params are banned from filter strings at load time, and unknown param refs
+    are rejected. All fourteen shipped **invisible to Claude** at first because
+    `capabilities.ts` read the hand-written array instead of `allEffectSpecs()`;
+    caught by asking the packed `.mcpb` for category `blur` and getting `[]`.
+  - **Colour fields reserved**: `WORKING_SPACES`/`INPUT_SPACES`/`ALPHA_MODES`/
+    `BIT_DEPTHS` in the format, `RENDERER_COLOR` saying what the ffmpeg lane
+    ACTUALLY does (8-bit, no transform, straight alpha, YUV blending), and
+    every export naming the declarations it ignored. The document format is
+    final from day one; the pipeline is not, and neither pretends otherwise.
+  - The anchor nearly shipped a filed bug that did not exist: an edge check
+    said the layer began 212px in. The CHECK was wrong — it scanned for the
+    first pixel above a brightness threshold, and the sample clip opens on a
+    shadowed cabin whose left columns are darker than that. **A brightness
+    threshold is not an extent measurement.**
+
+- **2026-08-01 (track mattes): one layer cutting another — feature-spec §1.5
+  CLOSED.** The most-used technique in motion graphics, and the item the spec
+  ranked fourth to build. `Clip.trackMatte { source, mode }` with four modes
+  (alpha/luma, each invertible), `set_clip_props { trackMatte }` to set and
+  `null` to remove.
+  - The matte source runs **the whole layer pipeline** — its own retime, crop,
+    effects, fit, mask and transform — before being reduced to a matte with
+    `alphaextract` or `format=gray`, `negate` for the inverted variants, then
+    `alphamerge`. That is the feature, not a detail: a matte you can blur,
+    grade, transform and keyframe is what makes "text filled with footage" and
+    the shape-driven reveal one mechanism instead of five. The source stops
+    compositing on its own.
+  - **Preview and export compose it identically**, and the test that pins that
+    pulls a frame back OUT of the encoded file rather than trusting the export
+    ran. Getting there cost a real bug: the export's hand-written
+    `pad=w=max(iw\,W)` used `\,` in a TypeScript template literal, which is
+    not an escape TS knows, so it collapsed to a bare comma and ffmpeg died
+    with `No option name near 'max(ih'`. The frame server never had it because
+    it goes through the shared `padToSequence()`.
+  - Refused with coded errors rather than half-rendered: `matte.self`,
+    `matte.unknown_source`, `matte.other_sequence`, `matte.chained`. Partial
+    coverage is legal, renders, and the export **warns by name** with both time
+    ranges.
+  - Both halves of the pairing are in `get_timeline` — `trackMatte` on the clip
+    that is cut, `mattes` on the one doing the cutting. Without that second key
+    a layer on top, unmuted and full of picture draws nothing, and neither a
+    person nor an agent can tell a matte from a bug. `describe_capabilities`
+    grew a `trackMatteModes` section; **no new tool** (the surface stays 41/36).
+  - A **Track Matte** control in the timeline toolbar beside Crop, offering
+    only layers that overlap the selection and are not themselves matted — a
+    menu that lists a choice the engine rejects is a menu that lies.
+  - Writing the wire-schema test found the second real bug: `toEditOp` silently
+    DROPPED `trackMatte`, so an agent's op would have been accepted and done
+    nothing. The op input takes a plain `string` source, not the branded
+    `ClipId` — an op is untrusted input, which is exactly where an unknown id
+    has to be caught.
+  - Golden case `14-track-matte`: a blurred luma matte and its exact inverse
+    (one frame cannot catch a build that ignores `_inverted`), type filled with
+    footage, and a star punched out of a layer. The blur is deliberate — two
+    sample points can say WHETHER the cut happened and never how its edge
+    looks.
+  - Reachable from everywhere it should be, and honest where it cannot cross:
+    `validateDocument` catches a dangling, self- or chained matte in a FILE
+    (`applyEdits` only sees edits), and `export_otio` adds a `trackMatte` drop
+    — OTIO stacks tracks but cannot say one CUTS another, so a re-import looks
+    *wrong* rather than merely plain, and the params ride along in
+    `metadata.sangam.trackMatte`.
+  - 1201 TS tests (89 formats + 522 engine + 129 mcp + 461 desktop, 1 skipped)
+    + 14 golden cases. New: `engine/test/track-matte.test.ts`,
+    `apps/desktop/test/matte-ui.test.tsx`, `mcp/test/capabilities.test.ts`.

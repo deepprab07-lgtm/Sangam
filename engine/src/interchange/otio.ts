@@ -298,6 +298,7 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
   let cropCount = 0;
   let maskCount = 0;
   let blendCount = 0;
+  let matteCount = 0;
   let volumeCount = 0;
   let virtualCount = 0;
   let relativePaths = 0;
@@ -386,6 +387,7 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
       if (clip.crop !== undefined) cropCount++;
       if (clip.mask !== undefined) maskCount++;
       if (clip.blend !== undefined && clip.blend !== 'normal') blendCount++;
+      if (clip.trackMatte !== undefined) matteCount++;
       if (clip.volume !== 1) volumeCount++;
 
       children.push({
@@ -400,6 +402,7 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
             ...(clip.blend !== undefined ? { blend: clip.blend } : {}),
             ...(clip.crop !== undefined ? { crop: clip.crop } : {}),
             ...(clip.mask !== undefined ? { mask: clip.mask } : {}),
+            ...(clip.trackMatte !== undefined ? { trackMatte: clip.trackMatte } : {}),
             ...(clip.fx.length > 0
               ? { effects: clip.fx.map((id) => doc.effects[id]?.type).filter((t) => t !== undefined) }
               : {}),
@@ -540,6 +543,13 @@ export function toOtio(doc: SangamDocument, options: OtioExportOptions = {}): Ot
   );
   drop('mask', maskCount, `${maskCount} clip mask(s) dropped: OTIO does not model masks.`);
   drop('blend', blendCount, `${blendCount} clip blend mode(s) dropped: OTIO composites by stacking only.`);
+  drop(
+    'trackMatte',
+    matteCount,
+    `${matteCount} track matte(s) dropped: OTIO stacks tracks but has no way to say one CUTS ` +
+      `another, so the matte source arrives as an ordinary opaque layer sitting on top of the ` +
+      `thing it used to cut — a re-import will look wrong rather than merely plain.`,
+  );
   drop(
     'volume',
     volumeCount,

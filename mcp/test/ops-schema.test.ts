@@ -194,6 +194,28 @@ describe('set_clip_props crop', () => {
   });
 });
 
+describe('set_clip_props trackMatte', () => {
+  it('accepts the four modes and null, and refuses anything else', () => {
+    for (const mode of ['alpha', 'alpha_inverted', 'luma', 'luma_inverted']) {
+      expect(
+        parse({ op: 'set_clip_props', clip: 'c_1', trackMatte: { source: 'c_2', mode } }),
+      ).toMatchObject({ trackMatte: { source: 'c_2', mode } });
+    }
+    // null is how a matte is REMOVED; it must survive the schema rather than
+    // being stripped as "no value supplied", which would make removal a no-op.
+    expect(parse({ op: 'set_clip_props', clip: 'c_1', trackMatte: null })).toMatchObject({
+      trackMatte: null,
+    });
+    expect(() =>
+      parse({ op: 'set_clip_props', clip: 'c_1', trackMatte: { source: 'c_2', mode: 'chroma' } }),
+    ).toThrow();
+    // strictObject: a typo'd field is refused rather than silently dropped.
+    expect(() =>
+      parse({ op: 'set_clip_props', clip: 'c_1', trackMatte: { clip: 'c_2', mode: 'alpha' } }),
+    ).toThrow();
+  });
+});
+
 describe('markers, marks and three-point editing', () => {
   it('converts marker times to exact rationals and keeps the optional fields optional', () => {
     const full = parse({

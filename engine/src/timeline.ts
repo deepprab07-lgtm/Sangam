@@ -17,6 +17,7 @@ import {
   ZERO,
   type Clip,
   type CropParams,
+  type TrackMatte,
   type RationalTime,
   type MarkerColor,
   type SangamDocument,
@@ -261,6 +262,19 @@ export interface TimelineSummary {
       hasCrop: boolean;
       /** Present when hasCrop — the full params, so UIs can edit in place. */
       crop?: CropParams;
+      /**
+       * This clip is CUT BY another layer (a track matte). Present only when
+       * it is, so a reader who does not know the feature is not told about it
+       * on every clip.
+       */
+      trackMatte?: TrackMatte;
+      /**
+       * The reverse: clips this one is the matte FOR. Its own picture is not
+       * composited — supplying the cut is its job. Without this key a layer
+       * that is on top, unmuted and full of picture yet draws nothing reads as
+       * a rendering bug, to a person and to an agent alike.
+       */
+      mattes?: string[];
       fxCount: number;
       /** Linked A/V group id; clips sharing it edit as one unit. */
       link?: string;
@@ -355,6 +369,16 @@ export function summarizeTimeline(
       nestedInBySeq.set(child, [...(nestedInBySeq.get(child) ?? []), other.id]);
     }
   }
+  // The reverse index of the matte pairing: source clip -> the clips it cuts.
+  // Built once for the whole sequence rather than searched per clip, so a
+  // long timeline does not turn the summary quadratic.
+  const matteUsers = new Map<string, string[]>();
+  for (const track of seq.tracks) {
+    for (const cid of track.clips) {
+      const src = doc.clips[cid]?.trackMatte?.source;
+      if (src !== undefined) matteUsers.set(src, [...(matteUsers.get(src) ?? []), cid]);
+    }
+  }
   return {
     projectId: doc.id,
     name: doc.name,
@@ -403,6 +427,15 @@ export function summarizeTimeline(
           speed: `${clip.speed.num}/${clip.speed.den}`,
           hasCrop: clip.crop !== undefined,
           ...(clip.crop !== undefined ? { crop: clip.crop } : {}),
+          // Both halves of a matte pairing, because each one on its own is a
+          // clip whose picture does not match its parameters. `trackMatte`
+          // explains a layer that is cut; `mattes` explains a layer that draws
+          // NOTHING despite being unmuted, on top, and full of picture — which
+          // without a word here reads as a rendering bug.
+          ...(clip.trackMatte !== undefined ? { trackMatte: clip.trackMatte } : {}),
+          ...(matteUsers.get(clip.id) !== undefined
+            ? { mattes: matteUsers.get(clip.id) as string[] }
+            : {}),
           fxCount: clip.fx.length,
           ...(clip.link !== undefined ? { link: clip.link } : {}),
           ...(clip.streams !== undefined ? { streams: clip.streams } : {}),

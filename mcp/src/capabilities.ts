@@ -17,6 +17,7 @@ import {
   BLEND_MODES,
   CAPTION_STYLES,
   SHAPE_KINDS,
+  TRACK_MATTE_MODES,
   TRANSITION_KINDS,
 } from '@sangam/formats';
 import { RENDERER_COLOR, allEffectSpecs, exportLane } from '@sangam/engine';
@@ -57,6 +58,12 @@ export interface EffectDescription {
 export interface CatalogueSections {
   effects?: EffectDescription[];
   transitions?: string[];
+  /**
+   * The four ways one layer can cut another. Listed beside blend modes
+   * because an agent choosing how to combine two layers is choosing between
+   * exactly these two vocabularies.
+   */
+  trackMatteModes?: string[];
   blendModes?: string[];
   captionStyles?: string[];
   shapes?: string[];
@@ -118,6 +125,7 @@ export function catalogueSections(args: DescribeArgs): CatalogueSections {
     }));
   }
   if (want('transitions')) out.transitions = [...TRANSITION_KINDS];
+  if (want('trackMatteModes')) out.trackMatteModes = [...TRACK_MATTE_MODES];
   if (want('blendModes')) out.blendModes = [...BLEND_MODES];
   if (want('captionStyles')) out.captionStyles = [...CAPTION_STYLES];
   if (want('shapes')) out.shapes = [...SHAPE_KINDS];

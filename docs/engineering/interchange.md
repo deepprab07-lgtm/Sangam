@@ -121,6 +121,7 @@ cost of a rate no NLE will recognise as a frame rate.
 | `crop` | No geometry model. | `metadata.sangam.crop` (the full params). |
 | `mask` | No mask model. | `metadata.sangam.mask`. |
 | `blend` | OTIO composites by stacking only. | `metadata.sangam.blend`. |
+| `trackMatte` | OTIO stacks tracks but cannot say one CUTS another, so the matte source arrives as an ordinary opaque layer sitting on top of the thing it used to cut — a re-import looks *wrong*, not merely plain. | `metadata.sangam.trackMatte` (source clip id and mode). |
 | `volume` | The core schema has no audio gain. | `metadata.sangam.volume`. |
 | `custom_transitions` | OTIO names exactly one transition — `SMPTE_Dissolve`. Wipes, slides and the CapCut-trendy set have no standard name. | `transition_type: "Custom"` with `metadata.sangam.kind`: position and duration survive, the look does not. |
 | `relative_paths` | Nothing, but a relative `target_url` will need relinking. | Pass `baseDir` and they become `file://` URLs. |

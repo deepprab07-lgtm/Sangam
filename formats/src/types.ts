@@ -314,6 +314,40 @@ export interface MaskParams {
   inverted?: boolean;
 }
 
+/**
+ * Using one layer to cut out another — After Effects' track matte.
+ *
+ * Masks (`MaskParams`) cut a layer with a SHAPE. A track matte cuts it with
+ * another LAYER, which is why it is the most-used compositing technique in
+ * motion graphics: the cut can itself be animated, textured, tracked or be
+ * video. Text filled with footage, a reveal wipe driven by a shape, a logo cut
+ * from a gradient, a caption wiping on behind a moving edge — all of them are
+ * this.
+ *
+ * `source` is a CLIP id, not a media id: the matte is a placed layer with its
+ * own effects, transform and animation, and using its rendered result is the
+ * whole point. The matte clip does not composite on its own — supplying a
+ * matte IS its job, which is the behaviour AE users expect and the reason the
+ * timeline marks it.
+ */
+export const TRACK_MATTE_MODES = [
+  /** The matte's transparency cuts the layer. */
+  'alpha',
+  /** …inverted: the layer shows where the matte is TRANSPARENT. */
+  'alpha_inverted',
+  /** The matte's brightness cuts the layer: white keeps, black hides. */
+  'luma',
+  /** …inverted: dark areas of the matte keep the layer. */
+  'luma_inverted',
+] as const;
+export type TrackMatteMode = (typeof TRACK_MATTE_MODES)[number];
+
+export interface TrackMatte {
+  /** The clip supplying the matte. Must be in the same sequence. */
+  source: ClipId;
+  mode: TrackMatteMode;
+}
+
 export interface Clip {
   id: ClipId;
   track: TrackId;
@@ -330,6 +364,11 @@ export interface Clip {
   blend?: BlendMode;
   /** Shape mask limiting where this clip is visible. */
   mask?: MaskParams;
+  /**
+   * Another clip in this sequence, used to cut this one (Doc 01 §4.10's
+   * masks/mattes). The source clip stops compositing on its own.
+   */
+  trackMatte?: TrackMatte;
   /** Playback speed multiplier as a rational (1/1 = normal). */
   speed: RationalTime;
   /** Linear gain 0..2 applied to this clip's audio. */

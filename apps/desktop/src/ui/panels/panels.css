@@ -815,3 +815,36 @@
   min-width: 30px;
   text-align: right;
 }
+
+/* Track matte: same toolbar affordance as crop, with selects instead of
+   sliders — a matte is two discrete choices (which layer, which channel),
+   never a continuous value. */
+.matte-controls {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.matte-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+}
+.matte-popover select {
+  font-size: 11px;
+  max-width: 190px;
+}
+.matte-note {
+  font-size: 10px;
+  max-width: 260px;
+  white-space: normal;
+}

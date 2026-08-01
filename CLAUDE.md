@@ -299,14 +299,18 @@ keyboard map and the Hindi/Hinglish UI.
 
 **"Built" means the plan, not the market.** Measured against After Effects and
 Premiere, `docs/product/feature-spec.md` finds ~110 unbuilt AE capabilities and
-a Premiere half that is barely started. The counts that matter: **14 effect
-types** where Doc 01 §4.10 promised ~60, so blur/glow/shadow/distort/grain do
-not exist at all; no colour management (blending happens in YUV, no bit depth,
-no working space) which is a FORMAT decision and the only unretrofittable one;
-nothing stabilises anything; export is x264/NVENC/VP9 with no ProRes and no
-alpha. **Appendix A of that file is the verified inventory of what ships** —
-read it before calling anything a gap, because the first external review listed
-fifteen shipping features as missing simply because no document named them.
+a Premiere half that is barely started. Chipped at since: **30 effect types**
+(15 hand-written + 15 `.sgfx` manifests) against Doc 01 §4.10's ~60, so blur,
+sharpen, mosaic, distort and grain exist and glow/drop-shadow/compound-blur —
+which need a graph-shaped `.sgfx` step — do not; anchor point, non-uniform
+scale, solid layers and **track mattes** are in; the colour fields are
+reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
+none of them. Still open and structural: **colour management is a FORMAT
+decision and the only unretrofittable one**; nothing stabilises anything;
+export is x264/NVENC/VP9 with no ProRes and no alpha. **Appendix A of that file
+is the verified inventory of what ships** — read it before calling anything a
+gap, because the first external review listed fifteen shipping features as
+missing simply because no document named them.
 
 What remains, and what each waits on:
 
@@ -349,6 +353,12 @@ Hard-won, and not obvious from the code:
   shape, or by differencing against a render with the layer absent.
 - **`SANGAM_DUMP_FILTERS=1` prints the filter graph.** Reading the graph that
   actually ran settles in a minute what deriving it a third time does not.
+- **A filter string that needs `\,` needs `\\,` in the TypeScript source.**
+  `\,` is not an escape TS knows, so it collapses to a bare comma, ffmpeg
+  splits the filter options there, and the graph dies with `No option name`.
+  Better still: go through the shared helper (`padToSequence()`) rather than
+  hand-writing the pad a fourth time — that is why the frame server never had
+  this bug and the export did.
 - **A test that samples two points cannot measure a size.** The transform test
   asserted "red here, black there" and passed for months while scale was dead,
   because both assertions held either way. Measure the thing that changed —

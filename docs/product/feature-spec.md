@@ -238,7 +238,7 @@ size) and **→ Gradient** (linear/radial, two or more stops, angle).
   "dur": {"num":10,"den":1}, "color": "#0E0F12" }
 ```
 
-## 1.5 Track mattes `[none]`
+## 1.5 Track mattes ~~`[none]`~~ **BUILT** (chains are not) — see Appendix A.6
 
 **What it is.** Using one layer's alpha or luminance to cut out the layer below
 it.
@@ -267,6 +267,26 @@ layer's own visibility switches off automatically and the timeline marks it.
 matte layer must render to full frame first, like a blended layer does today.
 The Rust compositor gets it nearly free — it is a per-pixel multiply on the
 straight-RGBA path.
+
+**As built.** `Clip.trackMatte { source, mode }` in the format; the four modes
+in `TRACK_MATTE_MODES`; `set_clip_props { trackMatte }` (`null` removes it);
+both the frame server and the export composing it the same way — the matte
+clip rendered through its OWN effects, transform, mask and crop to full frame,
+then `alphaextract` (alpha modes) or `format=gray` (luma modes), `negate` for
+the inverted variants, then `alphamerge` before the layer composites. The
+matte source stops compositing on its own, which is what makes the technique
+work at all. A **Track Matte** control sits in the timeline toolbar beside
+Crop, offering only layers that overlap the selection in time.
+
+Refused with coded errors rather than half-rendered: a clip as its own matte
+(`matte.self`), an unknown source (`matte.unknown_source`), a source in another
+sequence (`matte.other_sequence`), and a **chain** — A matted by B where B is
+itself matted (`matte.chained`), because the graph composes one matte pass.
+A matte that does not span the layer it cuts is legal, renders, and the export
+**warns by name** with both time ranges; it does not silently look right.
+
+The golden case is `goldens/cases/14-track-matte.mjs`: a blurred luma matte and
+its inverse, type filled with footage, and a star punched out of a layer.
 
 ## 1.6 Bezier masks — the pen tool `[partial]`
 
@@ -1201,7 +1221,7 @@ sidecar and burn-in. Everything a professional hand-off needs is missing.
 | Gap | What it does | Lands as |
 |---|---|---|
 | **Mastering codecs — ProRes 422/4444, DNxHR/DNxHD** | What every client, broadcaster and colourist asks for. mp4 is a delivery format, not a master | pipeline |
-| **Export with alpha** | A lower-third for someone else to composite. Track mattes are specified in §1.5 with no way to deliver one | pipeline |
+| **Export with alpha** | A lower-third for someone else to composite. Track mattes ship (§1.5) with no way to deliver one | pipeline |
 | Image sequence export (PNG / EXR / DPX / TIFF) | Hand-off to any VFX or 3D pipeline | pipeline |
 | Still frame export | Thumbnail, poster frame, review still. `get_frame` returns a PNG already — this is a file path away | tool param |
 | Animated GIF / WebP | Social and documentation | pipeline |
@@ -1287,7 +1307,7 @@ Appendix A.1 lists what already ships. These are the remainder.
 | Align and distribute | Six items evenly spaced, one click | op |
 | Viewer snapping (edges, centres, guides) | Timeline snapping already ships; the viewer has none | UI |
 | Shutter phase | §1.7 has angle and samples; phase decides whether blur trails or leads | op |
-| Any-layer-mattes-any-layer, reused | §1.5 defaults to the layer above; modern AE allows any pairing | op |
+| Reusing ONE matte for several layers at once | Built: the source is any clip in the sequence, not only the layer above, and several clips may name the same source. What is missing is the AE affordance for it as a single gesture | ui |
 
 ## 12.8 Rigging and the preset ecosystem
 
@@ -1418,7 +1438,7 @@ stated user, in order:
 | 1 | **Colour: working space + bit depth + linear blending** | A format decision that cannot be retrofitted. Reserve the fields now even if nothing reads them |
 | 2 | **Warp stabilisation** | The target user shoots handheld. Nothing here stabilises anything |
 | 3 | **The effect library + `.sgfx`** | Still the largest single gap (Part 3) |
-| 4 | **Track mattes** (§1.5) | Still unlocks more real compositing than any other single item |
+| ~~4~~ | ~~**Track mattes** (§1.5)~~ **DONE** | Unlocked more real compositing than any other single item, as expected. What is left is CHAINS and the AE gesture for reusing one matte across layers |
 | 5 | **Mastering codec + alpha export** | Without ProRes and alpha, output cannot enter a professional pipeline |
 | 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |
 | 7 | **Expression controls** | Unblocks templates, rigging and §9.7. Cheap — they are just effects |
@@ -1440,8 +1460,9 @@ re-specify — which is the argument for `describe_capabilities`, restated as a
 maintenance problem.
 
 Verified against `engine/src/ops.ts`, `apps/desktop/src/shared/commands.ts`,
-`engine/src/render/effects.ts` and `formats/src/types.ts`. **43 ops · 51 host
-commands · 40 MCP tools · 14 effect types.**
+`engine/src/render/effects.ts` and `formats/src/types.ts`. **45 ops · 54 host
+commands · 41 MCP tools (36 in live mode) · 30 effect types** — 15 hand-written
+and 15 `.sgfx` manifests, all of them in `describe_capabilities`.
 
 ## A.1 Editorial verbs — nearly complete
 
@@ -1521,7 +1542,11 @@ position moves the ANCHOR, so a layer anchored on its left edge with x at 0
 puts that edge at the frame centre ·
 `text.basic` · `text.animator` (AE-style range selectors) · `shape.basic`
 (rect, ellipse, polygon, star, per-corner radii) · **39 blend modes** ·
-rect/ellipse masks with feather and invert · adjustment layers · speed ramps
+rect/ellipse masks with feather and invert · **track mattes** (`trackMatte` on
+a clip: alpha/luma, each invertible, the source being a placed LAYER with its
+own effects and animation — preview and export compose it identically, chains
+are refused with `matte.chained`, and partial coverage warns by name) ·
+adjustment layers · speed ramps
 (`ramp_speed`) · ~19 transitions with beat-snap · 8 kinetic caption styles
 driven by real per-word text layers.
 

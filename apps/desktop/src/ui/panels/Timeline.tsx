@@ -65,6 +65,7 @@ import { ClipChip } from '../components/ClipChip.tsx';
 import { TrackHeader } from '../components/TrackHeader.tsx';
 import { TransitionControls, TRANSITION_KIND_LABELS } from '../components/TransitionControls.tsx';
 import { CropControls } from '../components/CropControls.tsx';
+import { MatteControls, type MatteMode } from '../components/MatteControls.tsx';
 import { SpeedControls } from '../components/SpeedControls.tsx';
 import './panels.css';
 
@@ -305,6 +306,34 @@ export function Timeline() {
 
   /** The link group of the primary selection, if it is in one. */
   const selectedLink = selectedClip?.link ?? null;
+
+  /**
+   * Layers the selection may be CUT BY (see MatteControls).
+   *
+   * Overlapping in time and on another video track, and not already matted
+   * themselves — the engine refuses a chain, and a menu that offers a choice
+   * the engine will reject is a menu that lies. Labelled with the track, since
+   * "the layer above" is how everyone names a matte.
+   */
+  const matteCandidates = useMemo(() => {
+    if (summary === null || selectedClip === null) return [];
+    const start = selectedClip.startSeconds;
+    const end = start + selectedClip.durationSeconds;
+    const out: Array<{ id: string; label: string }> = [];
+    for (const track of summary.tracks) {
+      if (track.kind !== 'video') continue;
+      for (const clip of track.clips) {
+        if (clip.id === selectedClip.id) continue;
+        if (clip.trackMatte !== undefined) continue;
+        const cEnd = clip.startSeconds + clip.durationSeconds;
+        if (cEnd <= start + 1e-6 || clip.startSeconds >= end - 1e-6) continue;
+        const media = mediaById.get(clip.media);
+        const name = media?.path.split(/[\\/]/).pop() ?? clip.media;
+        out.push({ id: clip.id, label: `${track.name} · ${name}` });
+      }
+    }
+    return out;
+  }, [summary, selectedClip, mediaById]);
 
   /* ---------- command plumbing ---------- */
 
@@ -1576,6 +1605,22 @@ export function Timeline() {
         </button>
         {selectedClip !== null && (
           <CropControls clipId={selectedClip.id} crop={selectedClip.crop} onApply={applyOps} />
+        )}
+        {selectedClip !== null && (
+          <MatteControls
+            clipId={selectedClip.id}
+            matte={
+              selectedClip.trackMatte === undefined
+                ? undefined
+                : {
+                    source: selectedClip.trackMatte.source,
+                    mode: selectedClip.trackMatte.mode as MatteMode,
+                  }
+            }
+            candidates={matteCandidates}
+            mattes={selectedClip.mattes ?? []}
+            onApply={applyOps}
+          />
         )}
         {selectedClip !== null && mediaById.get(selectedClip.media)?.kind !== 'adjustment' && (
           <SpeedControls

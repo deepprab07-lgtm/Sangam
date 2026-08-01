@@ -224,6 +224,16 @@ export const SANGAM_SCHEMA_V2 = {
             required: ['shape', 'x', 'y', 'width', 'height'],
             additionalProperties: false,
           },
+          /** Another clip in this sequence cuts this one. See types.ts. */
+          trackMatte: {
+            type: 'object',
+            properties: {
+              source: { type: 'string', pattern: '^c_[A-Za-z0-9]+$' },
+              mode: { enum: ['alpha', 'alpha_inverted', 'luma', 'luma_inverted'] },
+            },
+            required: ['source', 'mode'],
+            additionalProperties: false,
+          },
           speed: positiveRationalTime,
           volume: { type: 'number', minimum: 0, maximum: 2 },
           /** Which streams this clip reads; absent = both (see types.ts). */

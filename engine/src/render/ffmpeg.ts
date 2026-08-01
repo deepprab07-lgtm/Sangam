@@ -1649,6 +1649,20 @@ export class FfmpegRenderer implements Renderer {
         return inputIndex++;
       };
 
+      /**
+       * Clips that exist to cut another layer. Collected before compositing
+       * because the matte layer sits ABOVE its target on the timeline and is
+       * therefore reached first — deciding to skip it at that moment would
+       * need to look ahead.
+       */
+      const matteSources = new Set<string>();
+      for (const t of seq.tracks) {
+        for (const id of t.clips) {
+          const source = doc.clips[id]?.trackMatte?.source;
+          if (source !== undefined) matteSources.add(source);
+        }
+      }
+
       for (const track of videoTracksBottomUp(seq)) {
         if (!trackVisible(seq, track)) continue;
 
@@ -1695,6 +1709,11 @@ export class FfmpegRenderer implements Renderer {
 
         const clip = clipAt(doc, track, req.at);
         if (!clip) continue;
+        // A clip that is somebody's TRACK MATTE does not composite on its own:
+        // supplying the cut is its job. This is the AE behaviour, and it is
+        // also what makes the technique usable — a matte layer drawn on top of
+        // the picture would hide the thing it is cutting.
+        if (matteSources.has(clip.id)) continue;
         const media = doc.media[clip.media];
         if (!media || !clipHasPicture(clip, media)) continue;
         if (media.kind === 'adjustment') {
@@ -1731,6 +1750,47 @@ export class FfmpegRenderer implements Renderer {
           ...post,
         ].join(',');
         filters.push(`[${k}:v]${clipSteps(clip).join(',')},${tail}[s${k}]`);
+
+        /*
+         * TRACK MATTE. Another layer's alpha or luminance becomes this one's
+         * alpha — text filled with footage, a shape-driven reveal, a logo cut
+         * from a gradient.
+         *
+         * `alphamerge` takes the target and a GREYSCALE and writes the grey as
+         * the target's alpha, so the whole job is producing that grey from the
+         * matte clip's rendered result:
+         *
+         *   alpha modes  -> `alphaextract` pulls the matte's own transparency
+         *   luma modes   -> `format=gray` uses its brightness
+         *   *_inverted   -> `negate` the grey first
+         *
+         * Both inputs must be EXACTLY the same size or alphamerge refuses, and
+         * the fit does not pad (a 1916x1080 source lands at 1276x720 inside a
+         * 1280x720 sequence), so both sides are squared up with the same
+         * grow-then-crop the blend path uses.
+         */
+        let layerLabel = `s${k}`;
+        const matte = clip.trackMatte;
+        if (matte !== undefined) {
+          const matteClip = doc.clips[matte.source];
+          const matteMedia = matteClip ? doc.media[matteClip.media] : undefined;
+          if (matteClip && matteMedia && clipHasPicture(matteClip, matteMedia)) {
+            const mk = await addClipInput(matteClip, matteMedia, req.at);
+            const matteTail = [
+              fitFilter(seqW, seqH, flags),
+              ...cropAfterFit(matteClip.crop),
+              ...(matteClip.mask ? maskSteps(matteClip.mask) : []),
+              ...transformSteps(matteClip),
+              padToSequence(),
+              matte.mode.startsWith('alpha') ? 'format=yuva444p,alphaextract' : 'format=gray',
+              ...(matte.mode.endsWith('_inverted') ? ['negate'] : []),
+            ].join(',');
+            filters.push(`[${mk}:v]${clipSteps(matteClip).join(',')},${matteTail}[mt${k}]`);
+            filters.push(`[s${k}]${padToSequence()},format=yuva444p[mb${k}]`);
+            filters.push(`[mb${k}][mt${k}]alphamerge[mm${k}]`);
+            layerLabel = `mm${k}`;
+          }
+        }
         // transform x/y ride on the compositing overlay, not the clip chain.
         const off = transformOffset(doc, clip, toSeconds(req.at) - toSeconds(clip.start));
         const blendMode = clip.blend && clip.blend !== 'normal' ? FFMPEG_BLEND_BY_MODE[clip.blend] : undefined;
@@ -1741,7 +1801,7 @@ export class FfmpegRenderer implements Renderer {
           // crop: pad only when smaller, then trim to the exact sequence size
           // (plain `pad` to a smaller size is an ffmpeg error).
           filters.push(
-            `[s${k}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):` +
+            `[${layerLabel}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):` +
               `x=(ow-iw)/2+(${off.x}):y=(oh-ih)/2+(${off.y}):color=black,` +
               `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2[bl${k}]`,
           );
@@ -1756,7 +1816,9 @@ export class FfmpegRenderer implements Renderer {
           // into a 50% alpha and half-composites the layer (measured).
           filters.push(`[bl${k}][${cur}]blend=all_mode=${blendMode}:shortest=1,format=yuv420p[o${k}]`);
         } else {
-          filters.push(`[${cur}][s${k}]overlay=x=(W-w)/2+(${off.x}):y=(H-h)/2+(${off.y})[o${k}]`);
+          filters.push(
+            `[${cur}][${layerLabel}]overlay=x=(W-w)/2+(${off.x}):y=(H-h)/2+(${off.y})[o${k}]`,
+          );
         }
         cur = `o${k}`;
       }
@@ -2104,10 +2166,21 @@ export class FfmpegRenderer implements Renderer {
       // Unique label namespace per chained transition run.
       let runToken = 0;
 
+      // Clips whose job is to cut another layer. Same rule as the frame
+      // server: a matte source does not composite on its own, or it would
+      // cover the very thing it is cutting.
+      const exportMatteSources = new Set<string>();
+      for (const t of seq.tracks) {
+        for (const id of t.clips) {
+          const source = doc.clips[id]?.trackMatte?.source;
+          if (source !== undefined) exportMatteSources.add(source);
+        }
+      }
+
       for (const track of videoTracksBottomUp(seq)) {
         if (!trackVisible(seq, track)) continue;
-        const trackClips = clipsByStart(doc, track).filter((c) =>
-          clipHasPicture(c, doc.media[c.media]),
+        const trackClips = clipsByStart(doc, track).filter(
+          (c) => clipHasPicture(c, doc.media[c.media]) && !exportMatteSources.has(c.id),
         );
 
         for (const run of groupRuns(doc, track, trackClips)) {
@@ -2305,13 +2378,90 @@ export class FfmpegRenderer implements Renderer {
               steps.push(`setpts=PTS+${sec(clip.start)}/TB`);
               const i = plainClipIdx++;
               filters.push(`[${k}:v]${steps.join(',')}[v${i}]`);
+
+              /*
+               * TRACK MATTE, the export half. Identical construction to the
+               * frame server's — that is the point, because a matte that cut
+               * in preview and not in export (or the reverse) is exactly the
+               * two-paths failure the one-command-API rule exists to prevent.
+               *
+               * The one real difference is time: the matte source is decoded
+               * over the TARGET's timeline range rather than at one instant,
+               * and both sides carry the same `setpts` shift so the cut lines
+               * up frame for frame.
+               */
+              let layerLabel = `v${i}`;
+              const matte = clip.trackMatte;
+              if (matte !== undefined) {
+                const matteClip = doc.clips[matte.source];
+                const matteMedia = matteClip ? doc.media[matteClip.media] : undefined;
+                if (matteClip && matteMedia && clipHasPicture(matteClip, matteMedia)) {
+                  const mk = ensureInput(matteClip, matteMedia);
+                  const matteSteps: string[] = ['setpts=PTS-STARTPTS'];
+                  matteSteps.push(...cropBeforeFit(matteClip.crop));
+                  for (const fxId of matteClip.fx) {
+                    const fx = doc.effects[fxId];
+                    if (!fx || fx.type === 'text.animator' || fx.type === 'transform') continue;
+                    matteSteps.push(...luts.steps(fx, matteClip.id));
+                  }
+                  matteSteps.push(fitFilter(seqW, seqH, 'bicubic'));
+                  matteSteps.push(...cropAfterFit(matteClip.crop));
+                  if (matteClip.mask) matteSteps.push(...maskSteps(matteClip.mask));
+                  for (const fxId of matteClip.fx) {
+                    const fx = doc.effects[fxId];
+                    if (fx?.type === 'transform') matteSteps.push(...luts.steps(fx, matteClip.id));
+                  }
+                  matteSteps.push(
+                    // `\\,` in source is a literal `\,` in the string: ffmpeg's
+                    // graph parser splits filter options on `,`, so the comma
+                    // inside max() has to reach it escaped. Writing `\,` here
+                    // is not an escape TypeScript knows, so it collapses to a
+                    // bare comma and the graph fails with "No option name".
+                    `pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):x=(ow-iw)/2:y=(oh-ih)/2:color=black@0`,
+                    `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2`,
+                  );
+                  matteSteps.push(
+                    matte.mode.startsWith('alpha') ? 'format=yuva444p,alphaextract' : 'format=gray',
+                  );
+                  if (matte.mode.endsWith('_inverted')) matteSteps.push('negate');
+                  // The matte carries its OWN start, not the target's: both
+                  // are layers on the timeline and alphamerge combines them at
+                  // the same timeline instant. Identical starts is the normal
+                  // case; where the matte does not cover the target's whole
+                  // range the cut is partial, and that is REPORTED below
+                  // rather than left for somebody to notice in a render.
+                  matteSteps.push(`setpts=PTS+${sec(matteClip.start)}/TB`);
+                  filters.push(`[${mk}:v]${matteSteps.join(',')}[mt${i}]`);
+                  filters.push(
+                    `[v${i}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):x=(ow-iw)/2:y=(oh-ih)/2:color=black@0,` +
+                      `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2,format=yuva444p[mb${i}]`,
+                  );
+                  filters.push(`[mb${i}][mt${i}]alphamerge[mm${i}]`);
+                  layerLabel = `mm${i}`;
+
+                  const matteEnd = toSeconds(add(matteClip.start, matteClip.dur));
+                  const targetEnd = toSeconds(add(clip.start, clip.dur));
+                  if (
+                    toSeconds(matteClip.start) > toSeconds(clip.start) + 1e-6 ||
+                    matteEnd + 1e-6 < targetEnd
+                  ) {
+                    layerWarnings.push(
+                      `track matte: ${matteClip.id} covers ` +
+                        `${toSeconds(matteClip.start).toFixed(2)}s–${matteEnd.toFixed(2)}s but cuts ` +
+                        `${clip.id}, which runs ${toSeconds(clip.start).toFixed(2)}s–` +
+                        `${targetEnd.toFixed(2)}s — the layer is uncut outside that overlap`,
+                    );
+                  }
+                }
+              }
+
               const start = sec(clip.start);
               const end = sec(add(clip.start, clip.dur));
               const off = transformOffset(doc, clip, toSeconds(clip.dur) / 2, true);
               const blendMode = clip.blend && clip.blend !== 'normal' ? FFMPEG_BLEND_BY_MODE[clip.blend] : undefined;
               if (blendMode !== undefined) {
                 filters.push(
-                  `[v${i}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):x=(ow-iw)/2:y=(oh-ih)/2:color=black,` +
+                  `[${layerLabel}]pad=w=max(iw\\,${seqW}):h=max(ih\\,${seqH}):x=(ow-iw)/2:y=(oh-ih)/2:color=black,` +
                     `crop=${seqW}:${seqH}:(iw-ow)/2:(ih-oh)/2[bp${i}]`,
                 );
                 // Same operand order as the frame server: layer on top,
@@ -2334,7 +2484,7 @@ export class FfmpegRenderer implements Renderer {
                 );
               } else {
                 filters.push(
-                  `[${cur}][v${i}]overlay=x='(W-w)/2+(${off.x})':y='(H-h)/2+(${off.y})':eof_action=pass:` +
+                  `[${cur}][${layerLabel}]overlay=x='(W-w)/2+(${off.x})':y='(H-h)/2+(${off.y})':eof_action=pass:` +
                     `enable='gte(t,${start})*lt(t,${end})'[b${i}]`,
                 );
               }

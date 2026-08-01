@@ -224,6 +224,25 @@ export const editOpInput = z.discriminatedUnion('op', [
       .nullable()
       .optional()
       .describe('Shape mask in frame fractions; null removes it.'),
+    trackMatte: z
+      .strictObject({
+        source: z
+          .string()
+          .describe('The CLIP id supplying the matte — a placed layer, with its own effects and animation.'),
+        mode: z
+          .enum(['alpha', 'alpha_inverted', 'luma', 'luma_inverted'])
+          .describe(
+            'alpha = the matte’s transparency cuts this layer; luma = its brightness does ' +
+              '(white keeps, black hides). The _inverted variants swap which side survives.',
+          ),
+      })
+      .nullable()
+      .optional()
+      .describe(
+        'Cut this clip with ANOTHER LAYER (After Effects’ track matte): text filled with ' +
+          'footage, a shape-driven reveal, a logo cut from a gradient. The source clip stops ' +
+          'compositing on its own. null removes the matte.',
+      ),
   }),
   z.object({
     op: z.literal('add_effect'),
@@ -692,6 +711,12 @@ export function toEditOp(input: EditOpInput): EditOp {
                 ...(input.mask.feather !== undefined ? { feather: input.mask.feather } : {}),
                 ...(input.mask.inverted !== undefined ? { inverted: input.mask.inverted } : {}),
               };
+      }
+      if (input.trackMatte !== undefined) {
+        out.trackMatte =
+          input.trackMatte === null
+            ? null
+            : { source: input.trackMatte.source, mode: input.trackMatte.mode };
       }
       return out;
     }

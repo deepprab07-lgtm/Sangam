@@ -593,7 +593,7 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         'warns by name.',
       inputSchema: {
         section: z
-          .enum(['effects', 'transitions', 'blendModes', 'captionStyles', 'shapes', 'color', 'machine'])
+          .enum(['effects', 'transitions', 'trackMatteModes', 'blendModes', 'captionStyles', 'shapes', 'color', 'machine'])
           .optional()
           .describe('Omit for everything. Ask for one section to keep the reply small.'),
         category: z

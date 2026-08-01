@@ -240,6 +240,36 @@ export function validateDocument(doc: unknown): ValidationResult {
         message: `clip ${clip.id} reads the picture of media ${clip.media}, which is audio-only`,
       });
     }
+    // A track matte points at another CLIP, so it is a reference the same way
+    // `fx` is, and a dangling one renders a layer uncut with nothing on screen
+    // to say why. `applyEdits` refuses these at edit time; this catches a file
+    // that arrived some other way — hand-edited, migrated, or written by a
+    // build that had the field and lost the clip.
+    const matte = clip.trackMatte;
+    if (matte !== undefined) {
+      const source = d.clips[matte.source];
+      if (!source) {
+        issues.push({
+          code: 'matte.unknown_source',
+          path: `/clips/${clip.id}`,
+          message: `clip ${clip.id} takes a track matte from ${matte.source}, which does not exist`,
+        });
+      } else if (source.id === clip.id) {
+        issues.push({
+          code: 'matte.self',
+          path: `/clips/${clip.id}`,
+          message: `clip ${clip.id} is its own track matte`,
+        });
+      } else if (source.trackMatte !== undefined) {
+        issues.push({
+          code: 'matte.chained',
+          path: `/clips/${clip.id}`,
+          message:
+            `clip ${clip.id} is matted by ${source.id}, which is itself matted — ` +
+            `chained mattes are not supported`,
+        });
+      }
+    }
     if (media && media.kind !== 'image') {
       // Source range must fit inside the media (image clips stretch freely).
       const sourceEnd = add(clip.in, clip.dur);

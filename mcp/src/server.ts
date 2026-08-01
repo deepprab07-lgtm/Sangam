@@ -170,6 +170,10 @@ function clipDetail(clip: Clip): Record<string, unknown> {
     speed: `${clip.speed.num}/${clip.speed.den}`,
     volume: clip.volume,
     crop: clip.crop ?? null,
+    // Null rather than omitted: an agent reading a clip whose picture is cut
+    // by another layer must be TOLD, and an absent key reads as "not asked"
+    // rather than "not cut".
+    trackMatte: clip.trackMatte ?? null,
     fx: clip.fx,
   };
 }
@@ -1290,7 +1294,7 @@ export function createServer(): McpServer {
         'warns by name — so check it before promising a user an animation.',
       inputSchema: {
         section: z
-          .enum(['effects', 'transitions', 'blendModes', 'captionStyles', 'shapes', 'color', 'machine'])
+          .enum(['effects', 'transitions', 'trackMatteModes', 'blendModes', 'captionStyles', 'shapes', 'color', 'machine'])
           .optional()
           .describe('Omit for everything. Ask for one section to keep the reply small.'),
         category: z

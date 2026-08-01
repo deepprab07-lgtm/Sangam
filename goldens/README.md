@@ -54,6 +54,7 @@ The second gate is the one that catches a clip drawn in the wrong place.
 | `11-color-grade` | a slider moves the picture in the direction it claims |
 | `12-transform` | scale and rotation actually reach the layer — the second bug that shipped |
 | `13-real-footage` | the same renderer against REAL material: 1916 wide, 24 fps, a dark scene |
+| `14-track-matte` | one layer cutting another: the EDGE of the cut, which two sample points cannot see |
 
 Uncovered, and worth adding when someone touches them: speed ramps,
 adjustment layers, shape layers, and the Ultra Key.

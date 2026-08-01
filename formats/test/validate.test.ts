@@ -247,6 +247,30 @@ describe('markers and sequence marks (additive v1)', () => {
     expect(result.issues[0]?.code).toBe('marker.duplicate_time');
     expect(result.issues[0]?.message).toContain('on clip c_1');
   });
+  it('accepts a track matte and rejects a dangling, self- or chained one', () => {
+    const doc = baseDoc();
+    activeSequence(doc).tracks.push({
+      id: 't_v2', kind: 'video', name: 'V2', clips: ['c_2'], muted: false, locked: false,
+    });
+    doc.clips['c_2'] = { ...structuredClone(doc.clips['c_1']!), id: 'c_2', track: 't_v2' };
+    doc.clips['c_1']!.trackMatte = { source: 'c_2', mode: 'luma' };
+    expect(validateDocument(doc).issues).toEqual([]);
+
+    // A source that is gone: the layer renders UNCUT, with nothing on screen
+    // to say why. applyEdits refuses it; this catches a file that arrived
+    // some other way.
+    const dangling = structuredClone(doc);
+    dangling.clips['c_1']!.trackMatte = { source: 'c_99', mode: 'luma' };
+    expect(validateDocument(dangling).issues.map((i) => i.code)).toContain('matte.unknown_source');
+
+    const self = structuredClone(doc);
+    self.clips['c_1']!.trackMatte = { source: 'c_1', mode: 'alpha' };
+    expect(validateDocument(self).issues.map((i) => i.code)).toContain('matte.self');
+
+    const chained = structuredClone(doc);
+    chained.clips['c_2']!.trackMatte = { source: 'c_1', mode: 'alpha' };
+    expect(validateDocument(chained).issues.map((i) => i.code)).toContain('matte.chained');
+  });
   it('accepts a split A/V pair and rejects a clip claiming a stream its media lacks', () => {
     const doc = baseDoc();
     // The picture half on V1 and the sound half on A1 — one take, two lanes.

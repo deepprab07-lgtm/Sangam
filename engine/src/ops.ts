@@ -11,6 +11,8 @@
  */
 
 import {
+  TRACK_MATTE_MODES,
+  type TrackMatteMode,
   ALPHA_MODES,
   BIT_DEPTHS,
   INPUT_SPACES,
@@ -171,6 +173,17 @@ export type EditOp =
       blend?: BlendMode | null;
       /** Shape mask; null removes it. */
       mask?: MaskParams | null;
+      /**
+       * Cut this clip with ANOTHER CLIP (After Effects' track matte). null
+       * removes it. The source must be a clip in the same sequence, and it
+       * stops compositing on its own — supplying the matte is its job.
+       *
+       * `source` is a plain string, not the branded `ClipId`, like every other
+       * id an op carries: an op is untrusted INPUT — it is exactly where an
+       * unknown id has to be caught (`matte.unknown_source`), so it cannot
+       * arrive already asserting it is one.
+       */
+      trackMatte?: { source: string; mode: TrackMatteMode } | null;
     }
   | {
       op: 'add_effect';
@@ -1989,6 +2002,54 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
             fail('clip.bad_mask', `/clips/${clip.id}`, `mask width/height must be > 0`);
           }
           clip.mask = op.mask;
+        }
+      }
+      if (op.trackMatte !== undefined) {
+        if (op.trackMatte === null) delete clip.trackMatte;
+        else {
+          const source = doc.clips[op.trackMatte.source];
+          if (!source) {
+            fail(
+              'matte.unknown_source',
+              `/clips/${clip.id}`,
+              `no clip ${op.trackMatte.source} to take a matte from`,
+            );
+          }
+          if (source!.id === clip.id) {
+            // A layer cannot cut itself: the matte is read from the source's
+            // rendered result, so this is a cycle of length one.
+            fail('matte.self', `/clips/${clip.id}`, `a clip cannot be its own track matte`);
+          }
+          if (!(TRACK_MATTE_MODES as readonly string[]).includes(op.trackMatte.mode)) {
+            fail(
+              'matte.bad_mode',
+              `/clips/${clip.id}`,
+              `mode must be one of ${TRACK_MATTE_MODES.join(', ')}`,
+            );
+          }
+          // Same sequence, because the matte is composited in this timeline's
+          // frame. Refused rather than silently ignored: a matte that points
+          // somewhere unreachable is a layer that renders uncut, and the user
+          // would see a full-frame layer with no idea why.
+          const here = findTrack(doc, clip.track);
+          const there = findTrack(doc, source!.track);
+          if (here === undefined || there === undefined || sequenceOfTrack(doc, here.id) !== sequenceOfTrack(doc, there.id)) {
+            fail(
+              'matte.other_sequence',
+              `/clips/${clip.id}`,
+              `the matte source ${source!.id} is in a different sequence`,
+            );
+          }
+          // A chain (A matted by B, B matted by C) is refused for now rather
+          // than half-rendered: the frame server composites one matte pass.
+          if (source!.trackMatte !== undefined) {
+            fail(
+              'matte.chained',
+              `/clips/${clip.id}`,
+              `${source!.id} is itself matted; chained mattes are not supported`,
+            );
+          }
+          clip.trackMatte = { source: source!.id, mode: op.trackMatte.mode };
         }
       }
       if (op.blend !== undefined) {

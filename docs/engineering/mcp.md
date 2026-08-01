@@ -240,6 +240,15 @@ modes call it, so the vocabulary cannot differ by mode; only the machine half
 differs, and the standalone server lists what it cannot answer rather than
 returning empty fields that read as "nothing installed". `exportLane` per param
 is read from the renderer at call time, never stored beside it.
+
+The same argument runs for anything an agent has to name but cannot see. Track
+mattes added **no tool**: they are a `trackMatte` field on `set_clip_props`,
+their four modes are a `trackMatteModes` section of `describe_capabilities`,
+and both halves of the pairing show up in `get_timeline` — `trackMatte` on the
+clip that is cut, `mattes` on the clip doing the cutting. That second key is
+not decoration. Without it a layer that is on top, unmuted and full of picture
+draws nothing, and an agent looking at the frame has no way to tell a matte
+from a bug.
 The four `*_mcp_*` host commands added **none** — `set_mcp_enabled` is
 deliberately not a tool, and the other three are UI-only for the
 `get_waveform` reason: an agent has no use for a switch it must not touch.

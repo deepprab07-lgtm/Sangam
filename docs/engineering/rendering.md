@@ -56,6 +56,59 @@ Two consequences worth knowing:
   renderer therefore hands it only zoom crops and falls back to ffmpeg for a
   revealing one, until engine-rs milestone 3 teaches it the reveal order.
 
+## Track mattes — cutting a layer with another layer
+
+`Clip.trackMatte { source, mode }` cuts the layer with the rendered result of
+another clip in the same sequence. Four modes: `alpha`, `luma` and the
+`_inverted` variant of each.
+
+The matte source is put through **the same pipeline as any layer** — its own
+retime, crop, effects, fit, mask and transform — and only then reduced to a
+matte:
+
+```
+matte source → …full layer pipeline… → pad to sequence →
+  alphaextract (alpha modes) | format=gray (luma modes) →
+  negate (…_inverted) → [mt]
+target layer  → …full layer pipeline… → pad to sequence → yuva444p → [mb]
+[mb][mt] alphamerge → the layer that composites
+```
+
+That the matte runs the whole pipeline is the feature, not an implementation
+detail: a matte you can blur, grade, transform and keyframe is what makes
+"text filled with footage" and the shape-driven reveal one mechanism instead
+of five. `alphamerge` requires both inputs at exactly the same size, which is
+why both sides pad to the sequence box first.
+
+**The matte source stops compositing on its own.** It is above its target by
+construction, so drawing it would cover the thing it cuts. Both the frame
+server and the export skip it, and the timeline summary says so on the clip
+(`mattes: ['c_target']`) — without that, a layer that is on top, unmuted and
+full of picture yet draws nothing reads as a rendering bug.
+
+Refused rather than half-rendered, with coded errors: `matte.self`,
+`matte.unknown_source`, `matte.other_sequence`, and `matte.chained` (A matted
+by B where B is itself matted — the graph composes one matte pass).
+
+**Partial coverage is legal and warns.** A matte shorter than the layer it
+cuts leaves the rest uncut; the export names both ranges in `warnings` rather
+than letting someone find it in a delivered file.
+
+Two things a reader should not assume:
+
+- The export's matte carries its **own** `setpts` start, not the target's.
+  Both are layers on one timeline and `alphamerge` combines them at the same
+  timeline instant; making the matte inherit the target's start would silently
+  slide an offset matte into alignment and hide the very case the warning is
+  about.
+- The `pad=w=max(iw\,W)` escaping is load-bearing. In a TypeScript template
+  literal `\,` is not an escape it knows, so it collapses to a bare comma,
+  ffmpeg's parser splits the filter options there, and the graph dies with
+  `No option name near 'max(ih'`. It must be written `\\,` in source. The
+  frame server sidesteps this entirely by going through the shared
+  `padToSequence()` helper; the export path hand-writes it, and got it wrong
+  first.
+
 ## Muted tracks contribute nothing
 
 `track.muted` is checked in all five places the renderer walks tracks: the
