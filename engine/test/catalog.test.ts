@@ -11,7 +11,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { EFFECT_CATALOG, effectSpec, undescribedParams } from '../src/render/catalog.js';
+import { EFFECT_CATALOG, allEffectSpecs, effectSpec, undescribedParams } from '../src/render/catalog.js';
+import { allSgfx } from '../src/render/sgfx-registry.js';
+import { compileSgfx, validateManifest } from '../src/render/sgfx.js';
 import { buildEffect, exportLane } from '../src/render/effects.js';
 
 /**
@@ -41,19 +43,24 @@ describe('effect catalogue', () => {
   const NO_VIDEO_CASE = ['text.animator', 'audio.gain'];
 
   it('describes every effect the renderer builds', () => {
-    const described = new Set(EFFECT_CATALOG.map((e) => e.type));
+    const described = new Set(allEffectSpecs().map((e) => e.type));
     const missing = renderedTypes().filter((t) => !described.has(t));
     expect(missing).toEqual([]);
   });
 
   it('describes nothing the renderer cannot build', () => {
     const rendered = new Set([...renderedTypes(), ...NO_VIDEO_CASE]);
-    const extra = EFFECT_CATALOG.map((e) => e.type).filter((t) => !rendered.has(t));
+    // .sgfx effects have no `case` by design — that is the entire point of the
+    // format — so they are legitimately "rendered" via the registry.
+    const bySgfx = new Set(allSgfx().map((m) => m.id));
+    const extra = allEffectSpecs()
+      .map((e) => e.type)
+      .filter((t) => !rendered.has(t) && !bySgfx.has(t));
     expect(extra).toEqual([]);
   });
 
   it('gives every param an id, a type and a purpose', () => {
-    for (const spec of EFFECT_CATALOG) {
+    for (const spec of allEffectSpecs()) {
       expect(spec.params.length).toBeGreaterThan(0);
       for (const p of spec.params) {
         expect(p.id).toMatch(/^[a-zA-Z][a-zA-Z0-9]*$/);
@@ -65,9 +72,9 @@ describe('effect catalogue', () => {
   });
 
   it('has no duplicate types or duplicate params within a type', () => {
-    const types = EFFECT_CATALOG.map((e) => e.type);
+    const types = allEffectSpecs().map((e) => e.type);
     expect(new Set(types).size).toBe(types.length);
-    for (const spec of EFFECT_CATALOG) {
+    for (const spec of allEffectSpecs()) {
       const ids = spec.params.map((p) => p.id);
       expect(new Set(ids).size).toBe(ids.length);
     }
@@ -77,7 +84,7 @@ describe('effect catalogue', () => {
     // The honest answer to "will animating this survive an export?" is read
     // from exportLane() at call time rather than stored here, so the two
     // cannot disagree. This checks it answers at all.
-    for (const spec of EFFECT_CATALOG) {
+    for (const spec of allEffectSpecs()) {
       for (const p of spec.params) {
         expect(['sendcmd', 'expression', 'baked']).toContain(exportLane(spec.type, p.id));
       }
@@ -90,10 +97,14 @@ describe('effect catalogue', () => {
     expect(
       undescribedParams({ id: 'f', type: 'transform', params: { scale: 50, skewX: 10 } }),
     ).toEqual(['skewX']);
-    // An entirely unknown effect type: every param is undescribed.
-    expect(undescribedParams({ id: 'f', type: 'blur.gaussian', params: { radius: 8 } })).toEqual([
-      'radius',
+    // An entirely unknown effect type: every param is undescribed. This used
+    // to name `blur.gaussian`, and the effect library made it real — which is
+    // the nicest way a test can fail.
+    expect(undescribedParams({ id: 'f', type: 'simulation.shatter', params: { force: 8 } })).toEqual([
+      'force',
     ]);
+    // …and the now-real one is fully described.
+    expect(undescribedParams({ id: 'f', type: 'blur.gaussian', params: { radius: 8 } })).toEqual([]);
   });
 
   it('describes the anchor, the per-axis scale and the solid', () => {
@@ -104,5 +115,31 @@ describe('effect catalogue', () => {
     expect(ids).toContain('anchorX');
     expect(ids).toContain('scaleY');
     expect(effectSpec('solid.basic')?.params.map((p) => p.id)).toEqual(['color', 'opacity']);
+  });
+  it('every built-in .sgfx manifest validates and compiles', () => {
+    for (const m of allSgfx()) {
+      validateManifest(m);
+      // At its DEFAULTS, which is the state a freshly added effect is in — a
+      // manifest that only compiles once somebody moves a slider is broken.
+      const params = Object.fromEntries(
+        m.params.map((p) => [p.id, p.default ?? (p.type === 'number' ? 0 : '')]),
+      );
+      expect(() => compileSgfx(m, { id: 'f', type: m.id, params })).not.toThrow();
+    }
+  });
+
+  it('the .sgfx effects are in the catalogue without a second description', () => {
+    // The manifest IS the catalogue entry. If this ever needs a hand-written
+    // copy, the format has stopped paying for itself.
+    const types = allEffectSpecs().map((e) => e.type);
+    expect(types).toContain('blur.gaussian');
+    expect(types).toContain('distort.corner_pin');
+    expect(effectSpec('blur.gaussian')?.params.map((p) => p.id)).toEqual(['radius', 'steps']);
+  });
+
+  it('carries a manifest ffmpegNote into the purpose, where a reader will see it', () => {
+    // A caveat nobody reads is a caveat somebody discovers in an export.
+    expect(effectSpec('distort.corner_pin')?.purpose).toMatch(/baked at the clip midpoint/);
+    expect(effectSpec('blur.motion_smear')?.purpose).toMatch(/NOT a directional motion blur/);
   });
 });

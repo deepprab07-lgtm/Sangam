@@ -19,7 +19,7 @@ import {
   SHAPE_KINDS,
   TRANSITION_KINDS,
 } from '@sangam/formats';
-import { EFFECT_CATALOG, RENDERER_COLOR, exportLane } from '@sangam/engine';
+import { RENDERER_COLOR, allEffectSpecs, exportLane } from '@sangam/engine';
 import { WORKING_SPACES, INPUT_SPACES, ALPHA_MODES, BIT_DEPTHS } from '@sangam/formats';
 
 export interface DescribeArgs {
@@ -87,7 +87,12 @@ export function catalogueSections(args: DescribeArgs): CatalogueSections {
   const out: CatalogueSections = {};
 
   if (want('effects')) {
-    out.effects = EFFECT_CATALOG.filter(
+    // allEffectSpecs(), NOT the hand-written array: it folds in every
+    // registered `.sgfx` manifest. Reading the array directly shipped fourteen
+    // effects that rendered correctly and were invisible to Claude, which is
+    // the exact failure describe_capabilities exists to prevent — caught by
+    // asking the running server for category 'blur' and getting [].
+    out.effects = allEffectSpecs().filter(
       (e) => category === undefined || e.category === category,
     ).map((e) => ({
       type: e.type,

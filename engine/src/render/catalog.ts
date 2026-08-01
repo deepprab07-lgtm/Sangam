@@ -25,6 +25,7 @@
  */
 
 import type { Effect } from '@sangam/formats';
+import { allSgfx } from './sgfx-registry.js';
 
 /** One knob on an effect. */
 export interface ParamSpec {
@@ -50,7 +51,16 @@ export interface EffectSpec {
     | 'text'
     | 'shape'
     | 'generate'
-    | 'audio';
+    | 'audio'
+    // The .sgfx categories. Kept in the same union rather than widened to
+    // `string`, so a manifest with a typo'd category fails the build instead
+    // of quietly forming a category of one that nobody browses.
+    | 'blur'
+    | 'stylize'
+    | 'distort'
+    | 'noise'
+    | 'channel'
+    | 'time';
   purpose: string;
   params: readonly ParamSpec[];
   /** Set when the effect only makes sense on a particular virtual layer kind. */
@@ -283,14 +293,40 @@ export const EFFECT_CATALOG: readonly EffectSpec[] = [
   },
 ];
 
-/** Effect types this build renders, from the catalogue. */
+/**
+ * Every effect this build knows: the hand-written ones above plus every
+ * registered `.sgfx` manifest.
+ *
+ * The manifests describe themselves — id, category, purpose, params with
+ * ranges and defaults are all already in the file — so a new effect appears in
+ * `describe_capabilities` with no second description to keep in sync. That is
+ * what makes the format worth having: the catalogue entry IS the effect.
+ */
+export function allEffectSpecs(): EffectSpec[] {
+  return [
+    ...EFFECT_CATALOG,
+    ...allSgfx().map(
+      (m): EffectSpec => ({
+        type: m.id,
+        name: m.name,
+        category: m.category as EffectSpec['category'],
+        // A limitation the manifest declared travels with the purpose, because
+        // a caveat nobody reads is a caveat somebody discovers in an export.
+        purpose: m.ffmpegNote === undefined ? m.purpose : `${m.purpose} NOTE: ${m.ffmpegNote}`,
+        params: m.params,
+      }),
+    ),
+  ];
+}
+
+/** Effect types this build renders. */
 export function effectTypes(): string[] {
-  return EFFECT_CATALOG.map((e) => e.type);
+  return allEffectSpecs().map((e) => e.type);
 }
 
 /** One effect's spec, or undefined for a type this build does not know. */
 export function effectSpec(type: string): EffectSpec | undefined {
-  return EFFECT_CATALOG.find((e) => e.type === type);
+  return allEffectSpecs().find((e) => e.type === type);
 }
 
 /**

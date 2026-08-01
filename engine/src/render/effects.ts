@@ -75,6 +75,8 @@ import { encodePngRgba } from './png.js';
 import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './shapes.js';
 import type { TextLayout } from './textlayout.js';
 import type { UnitState } from './textanim.js';
+import { compileSgfx } from './sgfx.js';
+import { sgfxById } from './sgfx-registry.js';
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
@@ -783,8 +785,15 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
     // them to buildTextLayerSteps together with the text.basic they modify.
     case 'text.animator':
       return empty();
-    default:
+    default: {
+      // `.sgfx` effects: a manifest, not a case. This is the whole point of
+      // the format — the 45th effect costs what the 5th did, and neither needs
+      // a line here. Unknown types still fall through to empty(), which is the
+      // forward-compatibility rule a document from a newer build relies on.
+      const manifest = sgfxById(effect.type);
+      if (manifest !== undefined) return { steps: compileSgfx(manifest, effect), luts: [] };
       return empty();
+    }
   }
 }
 

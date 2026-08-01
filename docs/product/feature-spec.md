@@ -501,7 +501,21 @@ Small, unglamorous, used constantly:
 
 # Part 3 — The effect library
 
-## 3.1 The `.sgfx` format `[none]`
+## 3.1 The `.sgfx` format ~~`[none]`~~ **BUILT** — see Appendix A.6
+
+> Manifests are TypeScript data today rather than files on disk, and the
+> implementation is an **ffmpeg filter chain** with the `shader` field reserved
+> for the wgpu program. That ordering is deliberate: effects became data on the
+> lane that actually renders, and the shader half arrives without the format
+> changing. Loading `.sgfx` from a user's folder is the next step and is small.
+>
+> The design constraint worth knowing: a manifest becomes a filtergraph string,
+> so interpolation is **not** templating. Values are rendered by their declared
+> TYPE (numbers clamped and fixed-precision, colours matched against
+> `^0x[0-9a-f]{6}$`, choices checked against the literal list), free-text params
+> are refused at load time, and a conservative allow-list backstops the
+> formatters. Guards are structured (`{param, gt}`) rather than expressions,
+> because an expression language is another parser to get wrong.
 
 **What exists.** The *name*. `engine/src/render/transitions.ts` says: *"the
 `.sgfx` WGSL programs replace this table when the GPU path lands."* The ~19
@@ -531,6 +545,20 @@ user or an agent can write one.
 
 Sized to cover the top of every AE category, not to hit a number. Each is a
 `.sgfx`; each is keyframable for free; none needs a new tool or op.
+
+**Fourteen of these are now built** — `blur.gaussian`, `blur.box`,
+`blur.motion_smear`, `sharpen.unsharp`, `stylize.mosaic`, `stylize.find_edges`,
+`stylize.chroma_shift`, `stylize.threshold`, `distort.lens`,
+`distort.corner_pin`, `distort.flip`, `noise.add`, `noise.remove`,
+`channel.invert`, `channel.mixer`. None needed a new op, a new tool, or a line
+of renderer code.
+
+**What a linear chain cannot do**, and is therefore NOT built: glow, drop
+shadow, outer stroke, compound blur, displacement map. Every one needs the layer
+split, one copy processed and the two recombined — a graph, not a chain. They
+need a graph-shaped `.sgfx` step type or the wgpu compositor, and glow in
+particular is the most-requested effect in kinetic type, so it is worth doing
+properly rather than faking with a blur.
 
 ### Blur & Sharpen (6)
 `blur.gaussian` · `blur.box` · `blur.directional` (angle + length — the fake

@@ -31,7 +31,11 @@ export type {
 } from './render/types.js';
 export { ffmpegBin, ffprobeBin } from './render/bin.js';
 export { SAMPLE_MEDIA, sampleMediaPath } from './render/sample.js';
-export { EFFECT_CATALOG, effectSpec, effectTypes, undescribedParams } from './render/catalog.js';
+export { EFFECT_CATALOG, allEffectSpecs, effectSpec, effectTypes, undescribedParams } from './render/catalog.js';
+export { compileSgfx, validateManifest, SgfxError } from './render/sgfx.js';
+export type { SgfxManifest, SgfxStep } from './render/sgfx.js';
+export { allSgfx, registerSgfx, sgfxById } from './render/sgfx-registry.js';
+export { BUILTIN_SGFX } from './render/sgfx-builtin.js';
 export { RENDERER_COLOR, colorDeviations, colorWarnings } from './render/color-policy.js';
 export type { ColorDeviation } from './render/color-policy.js';
 export type { EffectSpec, ParamSpec } from './render/catalog.js';
