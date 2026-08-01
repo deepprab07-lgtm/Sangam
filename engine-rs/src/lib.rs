@@ -16,9 +16,43 @@
 //! this to exact equality; scaling uses the bilinear scaler in both paths).
 
 pub mod compose;
+pub mod effects;
 pub mod pool;
+pub mod resources;
 pub use compose::{ComposeSpec, Compositor, CpuCompositor};
 pub use pool::DecoderPool;
+
+/// Protocol version of the `sangam-frames` stdio service. Bumped when the
+/// request or response SHAPE changes; additive optional fields do not bump it.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// What this build can render, as JSON — the answer to the `capabilities`
+/// request.
+///
+/// # Why this exists
+///
+/// "Unknown object fields are ignored" is the right forward-compatibility rule
+/// for an envelope, and a trap for anything that changes the picture: a client
+/// that sends `effects` to a milestone-2 service would get a *composited but
+/// ungraded* frame back, with `ok:true` on it. There is no way for the service
+/// to notice — the field it must not ignore is the one it has never heard of.
+/// The only fix is for the client to ASK first, once per process, and route
+/// anything unlisted to the ffmpeg path. That is what this reports.
+pub fn capabilities() -> serde_json::Value {
+    serde_json::json!({
+        "protocol": PROTOCOL_VERSION,
+        "requests": ["frame", "compose", "capabilities"],
+        "layerKinds": [
+            compose::LayerKind::Video.name(),
+            compose::LayerKind::Still.name(),
+        ],
+        "stillFormats": ["png"],
+        "fit": [compose::Fit::Contain.name(), compose::Fit::None.name()],
+        "blendModes": compose::BlendMode::ALL.map(compose::BlendMode::name),
+        "effects": effects::SUPPORTED_EFFECTS,
+        "cropReveal": false,
+    })
+}
 
 use anyhow::{anyhow, Context, Result};
 use ffmpeg_next as ffmpeg;
@@ -198,7 +232,7 @@ impl MediaDecoder {
         )
         .context("scaler")?;
         let mut rgb = Video::empty();
-        scaler.run(&frame, &mut rgb).context("scale")?;
+        scaler.run(frame, &mut rgb).context("scale")?;
 
         // Remove stride padding.
         let stride = rgb.stride(0);

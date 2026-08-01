@@ -12,10 +12,10 @@
 //! - `id`     u64, echoed back verbatim; the client's correlation key.
 //! - `path`   media file path (canonicalized server-side for pool keying).
 //! - `at`     time in float seconds (converted to microsecond-precision
-//!            rational internally, matching `ffmpeg -ss %.6f` exactly).
+//!   rational internally, matching `ffmpeg -ss %.6f` exactly).
 //! - `width`  OPTIONAL output width; downscale via swscale bilinear (the
-//!            milestone-0 parity scaler), aspect preserved, capped at source
-//!            width. Omitted = source width.
+//!   milestone-0 parity scaler), aspect preserved, capped at source width.
+//!   Omitted = source width.
 //!
 //! # Compose requests (milestone 2)
 //!
@@ -36,6 +36,30 @@
 //! `width`x`height` (no aspect adjustment — the caller owns the frame size).
 //! Evaluation order and the blend table live in engine-rs/README.md and
 //! src/compose.rs.
+//!
+//! # Effects, stills and capabilities (milestone 3)
+//!
+//! A layer may carry an ordered `effects` array and may name a still RGBA PNG
+//! instead of a video:
+//!
+//!   {"id":3,"compose":{"width":640,"height":360,"layers":[
+//!      {"path":"/abs/bg.mp4","at":1.0,
+//!       "effects":[{"type":"color.basic","params":{"temperature":40}}]},
+//!      {"path":"/abs/shape.png","kind":"still","fit":"none",
+//!       "transform":{"x":120,"y":-40,"opacity":80}}]}}\n
+//!
+//! An effect type — or a parameter — this build does not render is an ERROR,
+//! never a silent skip; the client falls back to ffmpeg and gets a right
+//! picture slowly instead of a wrong one quickly. Because an older service
+//! would IGNORE an `effects` array it has never heard of (and answer ok:true
+//! with an ungraded frame), a client must ask what this build understands
+//! before it sends anything new:
+//!
+//!   {"id":4,"capabilities":true}\n
+//!   {"id":4,"ok":true,"bytes":0,"capabilities":{…}}\n
+//!
+//! The response uses the ordinary success framing with `bytes:0`, so a client
+//! that already handles the header/payload alternation needs no new state.
 //!
 //! Each request gets exactly one response on stdout. Success is a JSON header
 //! line followed IMMEDIATELY by exactly `bytes` bytes of raw video data:
@@ -109,11 +133,29 @@ fn main() -> Result<()> {
         let has_compose = value
             .as_ref()
             .is_ok_and(|v| v.get("compose").is_some_and(|c| !c.is_null()));
+        let has_capabilities = value
+            .as_ref()
+            .is_ok_and(|v| v.get("capabilities").is_some_and(|c| !c.is_null()));
         let salvaged_id = value
             .as_ref()
             .ok()
             .and_then(|v| v.get("id").and_then(serde_json::Value::as_u64))
             .unwrap_or(0);
+
+        if has_capabilities {
+            writeln!(
+                out,
+                "{}",
+                json!({
+                    "id": salvaged_id,
+                    "ok": true,
+                    "bytes": 0,
+                    "capabilities": sangam_engine::capabilities(),
+                })
+            )?;
+            out.flush()?;
+            continue;
+        }
 
         let served: std::result::Result<(u64, RgbFrame), (u64, String)> = if has_compose {
             match serde_json::from_str::<ComposeRequest>(&line) {

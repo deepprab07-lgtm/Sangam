@@ -215,6 +215,140 @@ fn compose_of_one_full_frame_layer_equals_the_decoded_frame() -> Result<()> {
 }
 
 #[test]
+fn capabilities_reports_what_this_build_renders() -> Result<()> {
+    // The handshake that stops a newer client from being answered `ok:true`
+    // with a picture missing the effects it asked for: an older service would
+    // IGNORE an unknown `effects` field, and nothing in the response would
+    // say so. A client asks once, then routes anything unlisted to ffmpeg.
+    let mut svc = Service::spawn(&[])?;
+    let (header, payload) = svc.round_trip(r#"{"id":31,"capabilities":true}"#)?;
+    assert_eq!(header["id"].as_u64(), Some(31));
+    assert_eq!(header["ok"], Value::Bool(true), "{header}");
+    assert_eq!(header["bytes"].as_u64(), Some(0), "success framing, no payload");
+    assert!(payload.is_empty());
+
+    let caps = &header["capabilities"];
+    assert_eq!(caps["protocol"].as_u64(), Some(2));
+    let effects: Vec<&str> = caps["effects"]
+        .as_array()
+        .context("effects list")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(effects.contains(&"color.basic"), "{caps}");
+    assert!(effects.contains(&"color.lut"), "{caps}");
+    // What is NOT there matters as much: these are the fall-back-to-ffmpeg
+    // cases, and a build that quietly started claiming them would be a bug.
+    assert!(!effects.contains(&"key.ultra"), "{caps}");
+    assert!(!effects.contains(&"text.basic"), "{caps}");
+    assert_eq!(caps["cropReveal"], Value::Bool(false), "still zoom-crop only");
+    let blends: Vec<&str> = caps["blendModes"]
+        .as_array()
+        .context("blend list")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(blends.len(), 10, "the milestone-2 table, unchanged");
+    assert!(blends.contains(&"multiply") && !blends.contains(&"soft_light"));
+    assert_eq!(
+        caps["stillFormats"].as_array().map(Vec::len),
+        Some(1),
+        "PNG only, for the alpha reason in src/resources.rs"
+    );
+
+    // The loop keeps serving after a capabilities request.
+    let a = media_a().to_str().unwrap();
+    let (header, payload) = svc.request(32, a, 1.0, 320)?;
+    assert_eq!(header["ok"], Value::Bool(true));
+    assert_eq!(payload, cli_frame(a, 1.0, 320)?);
+    svc.shutdown()
+}
+
+#[test]
+fn compose_with_effects_and_stills_rides_the_same_protocol() -> Result<()> {
+    let a = media_a().to_str().unwrap().to_owned();
+    let mut svc = Service::spawn(&[])?;
+
+    // A still PNG written here, so the whole non-video path is exercised over
+    // the wire and not just in-process.
+    let dir = std::env::temp_dir().join(format!("sangam-rs-svc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let badge = dir.join("badge.png");
+    {
+        let mut rgba = Vec::new();
+        for _ in 0..40 * 20 {
+            rgba.extend_from_slice(&[0xE5, 0x48, 0x4D, 255]);
+        }
+        let mut enc = png::Encoder::new(std::fs::File::create(&badge)?, 40, 20);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&rgba)?;
+    }
+
+    let line = format!(
+        r#"{{"id":41,"compose":{{"width":320,"height":180,"layers":[
+           {{"path":"{a}","at":1.0,"effects":[{{"type":"color.basic","params":{{"saturation":-100,"contrast":25}}}}]}},
+           {{"path":"{}","kind":"still","fit":"none","transform":{{"x":40,"y":-20}}}}
+        ]}}}}"#,
+        badge.to_str().unwrap()
+    )
+    .replace('\n', "");
+    let (header, payload) = svc.round_trip(&line)?;
+    assert_eq!(header["ok"], Value::Bool(true), "{header}");
+    assert_eq!(payload.len(), 320 * 180 * 3);
+
+    // Same bytes in-process: the service is a transport, never a second
+    // implementation (the milestone-2 invariant, now with effects + stills).
+    let spec: ComposeSpec = serde_json::from_str(
+        &serde_json::from_str::<serde_json::Value>(&line)?["compose"].to_string(),
+    )?;
+    let direct = compose_from_pool(&DecoderPool::default(), &spec, &CpuCompositor)?;
+    assert_eq!(payload, direct.data);
+
+    // The refusals, over the wire, each naming what it could not do.
+    for (id, layer, needle) in [
+        (
+            42u64,
+            format!(r#"{{"path":"{a}","at":1.0,"effects":[{{"type":"color.curves","params":{{}}}}]}}"#),
+            "color.curves",
+        ),
+        (
+            43,
+            format!(r#"{{"path":"{a}","at":1.0,"effects":[{{"type":"color.basic","params":{{"gamma":2}}}}]}}"#),
+            "gamma",
+        ),
+        (
+            44,
+            format!(r#"{{"path":"{a}","at":1.0,"kind":"raw"}}"#),
+            "raw",
+        ),
+        (
+            45,
+            format!(r#"{{"path":"{a}","at":1.0,"fit":"cover"}}"#),
+            "cover",
+        ),
+    ] {
+        let (header, payload) = svc.round_trip(&format!(
+            r#"{{"id":{id},"compose":{{"width":64,"height":64,"layers":[{layer}]}}}}"#
+        ))?;
+        assert_eq!(header["id"].as_u64(), Some(id));
+        assert_eq!(header["ok"], Value::Bool(false), "{header}");
+        assert!(
+            header["error"].as_str().is_some_and(|e| e.contains(needle)),
+            "error must name {needle}: {header}"
+        );
+        assert!(payload.is_empty());
+    }
+
+    // …and the loop is still healthy.
+    let (header, _) = svc.round_trip(&format!(
+        r#"{{"id":46,"compose":{{"width":64,"height":36,"layers":[{{"path":"{a}","at":1.0}}]}}}}"#
+    ))?;
+    assert_eq!(header["ok"], Value::Bool(true));
+    svc.shutdown()
+}
+
+#[test]
 fn round_trip_bench_100_sequential_requests() -> Result<()> {
     let a = media_a().to_str().unwrap();
     let mut svc = Service::spawn(&[])?;

@@ -425,6 +425,7 @@ fn compose_matches_the_ffmpeg_filter_graph_within_tolerance() -> Result<()> {
                 crop: None,
                 transform: None,
                 blend: None,
+                ..Default::default()
             },
             sangam_engine::compose::LayerSpec {
                 path: top_path.clone(),
@@ -432,6 +433,7 @@ fn compose_matches_the_ffmpeg_filter_graph_within_tolerance() -> Result<()> {
                 crop: Some(crop),
                 transform: None,
                 blend: None,
+                ..Default::default()
             },
         ],
     };
@@ -470,6 +472,8 @@ fn compose_matches_the_ffmpeg_filter_graph_within_tolerance() -> Result<()> {
         &[Layer {
             source: RgbaImage::from_rgb(&pool.frame_at_secs(&top_path, 0.5, u32::MAX)?),
             crop: Some(crop),
+            effects: Vec::new(),
+            fit: sangam_engine::compose::Fit::Contain,
             transform: Transform::default(),
             blend: BlendMode::Normal,
         }],
@@ -509,6 +513,7 @@ fn compose_is_deterministic() -> Result<()> {
             }),
             transform: None,
             blend: None,
+            ..Default::default()
         }],
     };
     let a = sangam_engine::compose::compose_from_pool(&pool, &spec, &CpuCompositor)?;
@@ -532,6 +537,7 @@ fn compose_bench_two_layers() -> Result<()> {
                 crop: None,
                 transform: None,
                 blend: None,
+                ..Default::default()
             },
             sangam_engine::compose::LayerSpec {
                 path: top.clone(),
@@ -546,6 +552,7 @@ fn compose_bench_two_layers() -> Result<()> {
                 }),
                 transform: None,
                 blend: None,
+                ..Default::default()
             },
         ],
     };
@@ -572,6 +579,7 @@ fn compose_bench_two_layers() -> Result<()> {
             crop: None,
             transform: None,
             blend: None,
+            ..Default::default()
         }],
     };
     let start = std::time::Instant::now();

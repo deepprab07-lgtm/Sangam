@@ -19,22 +19,33 @@
 //!
 //! # Evaluation order (per layer, bottom-up; the contract)
 //!
-//! 1. **Decode** the source frame at the layer's source time (pool).
+//! 1. **Decode** the source frame at the layer's source time (pool), or read
+//!    the still RGBA image the layer names (milestone 3).
 //! 2. **Rect crop** — `left/top/right/bottom` as fractions of the SOURCE
 //!    frame, exactly like `crop=iw*W:ih*H:iw*L:ih*T`.
-//! 3. **Fit** — scale to fit inside the output frame preserving aspect, the
-//!    integer arithmetic of `scale=W:H:force_original_aspect_ratio=decrease`.
-//! 4. **Rounded corners + feather** — the alpha mask of `roundedMaskSteps()`:
+//! 3. **Effects** (milestone 3) — the layer's ordered effect list, applied at
+//!    SOURCE resolution between the crop and the fit, which is where
+//!    `clipSteps()` puts the per-effect filters in the TS graph. Alpha is
+//!    never touched by a colour effect. See src/effects.rs.
+//! 4. **Fit** — scale to fit inside the output frame preserving aspect, the
+//!    integer arithmetic of `scale=W:H:force_original_aspect_ratio=decrease`;
+//!    or nothing at all, when the layer asks for `fit: "none"` (a still
+//!    authored at its final pixel size, e.g. a shape-layer raster).
+//! 5. **Rounded corners + feather** — the alpha mask of `roundedMaskSteps()`:
 //!    radius/feather are in OUTPUT pixels because they are applied after the
 //!    fit; feather grows the layer by a transparent margin first so the
 //!    roll-off works on straight edges too.
-//! 5. **Transform** — scale %, rotation °, x/y offset in output pixels, all
+//! 6. **Transform** — scale %, rotation °, x/y offset in output pixels, all
 //!    about the layer centre, resolved in ONE inverse-mapped bilinear
 //!    resample so a scaled+rotated layer is not resampled twice.
-//! 6. **Opacity** — multiplies the layer alpha.
-//! 7. **Blend** — the layer is combined with everything below it using its
+//! 7. **Opacity** — multiplies the layer alpha.
+//! 8. **Blend** — the layer is combined with everything below it using its
 //!    blend mode, then composited with straight (non-premultiplied) alpha:
 //!    `out = base·(1−a) + blend(layer, base)·a`.
+//!
+//! (Milestone 2 numbered these 1–7; effects are the new step 3 and everything
+//! after it shifted by one. The ORDER is unchanged — nothing that already
+//! rendered renders differently.)
 //!
 //! Divergence from the current ffmpeg graph, deliberate and flagged for
 //! milestone 3 (see engine-rs/README.md):
@@ -57,9 +68,12 @@
 //! parity is therefore measured as mean absolute channel error, not bytes
 //! (tests/compose.rs states the tolerance and where it comes from).
 
-use anyhow::{ensure, Result};
+use anyhow::{bail, ensure, Result};
 use serde::Deserialize;
+use std::path::Path;
 
+use crate::effects::{Effect, EffectSpec};
+use crate::resources::Resources;
 use crate::{DecoderPool, RgbFrame};
 
 /* -------------------------------------------------------------------------- */
@@ -212,6 +226,21 @@ pub enum BlendMode {
 }
 
 impl BlendMode {
+    /// Every mode this build implements, in table order — what the
+    /// `capabilities` request reports, so a client never has to guess.
+    pub const ALL: [Self; 10] = [
+        Self::Normal,
+        Self::Multiply,
+        Self::Screen,
+        Self::Overlay,
+        Self::Darken,
+        Self::Lighten,
+        Self::Difference,
+        Self::Add,
+        Self::Exclusion,
+        Self::Subtract,
+    ];
+
     /// Parse a wire name. Accepts the document's names and ffmpeg's aliases
     /// (`addition` for `add`) so either vocabulary works.
     pub fn parse(name: &str) -> Option<Self> {
@@ -343,6 +372,40 @@ impl Transform {
     }
 }
 
+/// How step 3 sizes the layer.
+///
+/// `Contain` is the timeline semantic every clip has had since milestone 2:
+/// footage is fitted inside the frame preserving aspect, and the canvas
+/// letterboxes. `None` exists for a layer whose pixels are ALREADY the size
+/// they should appear at — a shape-layer or title raster, which the TS side
+/// composites at its natural size onto a sequence-sized canvas rather than
+/// scaling it to fill. Fitting one of those would blow a 320×200 badge up to
+/// the whole frame, so the distinction has to be on the wire; it cannot be
+/// inferred from the source dimensions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fit {
+    #[default]
+    Contain,
+    None,
+}
+
+impl Fit {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "contain" => Some(Self::Contain),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Contain => "contain",
+            Self::None => "none",
+        }
+    }
+}
+
 /// One layer of a composition: an already-decoded source frame plus how it is
 /// placed. Decoding is the caller's job so the compositor stays testable
 /// without media (and so a GPU implementation can take textures instead).
@@ -350,6 +413,9 @@ impl Transform {
 pub struct Layer {
     pub source: RgbaImage,
     pub crop: Option<Crop>,
+    /// Applied in order, between the crop and the fit (step 2b).
+    pub effects: Vec<Effect>,
+    pub fit: Fit,
     pub transform: Transform,
     pub blend: BlendMode,
 }
@@ -359,6 +425,8 @@ impl Layer {
         Self {
             source,
             crop: None,
+            effects: Vec::new(),
+            fit: Fit::Contain,
             transform: Transform::default(),
             blend: BlendMode::Normal,
         }
@@ -705,8 +773,8 @@ pub fn blur_alpha(img: &mut RgbaImage, sigma: f64) {
 /* Layer pipeline                                                             */
 /* -------------------------------------------------------------------------- */
 
-/// Steps 2–4 + 6 of the evaluation order: crop, fit, mask, opacity. The
-/// result is the layer as it would sit centred on the canvas; step 5
+/// Steps 2–5 + 7 of the evaluation order: crop, effects, fit, mask, opacity.
+/// The result is the layer as it would sit centred on the canvas; step 6
 /// (transform) happens in [`draw_layer`] so scale/rotation resample once.
 fn prepare_layer(layer: &Layer, out_w: u32, out_h: u32) -> Result<RgbaImage> {
     ensure!(
@@ -715,7 +783,7 @@ fn prepare_layer(layer: &Layer, out_w: u32, out_h: u32) -> Result<RgbaImage> {
     );
 
     // 2. rect crop
-    let cropped = match layer.crop {
+    let mut cropped = match layer.crop {
         Some(crop) if !crop.is_rect_identity() => {
             let rect = crop_rect(layer.source.width, layer.source.height, &crop);
             crop_image(&layer.source, rect)
@@ -723,11 +791,22 @@ fn prepare_layer(layer: &Layer, out_w: u32, out_h: u32) -> Result<RgbaImage> {
         _ => layer.source.clone(),
     };
 
-    // 3. fit
-    let (fw, fh) = fit_dimensions(cropped.width, cropped.height, out_w, out_h);
-    let mut fitted = resample_bilinear(&cropped, fw, fh);
+    // 3. effects, at source resolution, in list order (the TS chain applies
+    // them here too — after cropBeforeFit, before fitFilter).
+    for effect in &layer.effects {
+        effect.apply(&mut cropped);
+    }
 
-    // 4. rounded corners + feather (output pixels)
+    // 4. fit
+    let mut fitted = match layer.fit {
+        Fit::Contain => {
+            let (fw, fh) = fit_dimensions(cropped.width, cropped.height, out_w, out_h);
+            resample_bilinear(&cropped, fw, fh)
+        }
+        Fit::None => cropped,
+    };
+
+    // 5. rounded corners + feather (output pixels)
     if let Some(crop) = layer.crop {
         apply_rounded_mask(&mut fitted, crop.radius);
         if crop.feather > 0.0 {
@@ -738,7 +817,7 @@ fn prepare_layer(layer: &Layer, out_w: u32, out_h: u32) -> Result<RgbaImage> {
         }
     }
 
-    // 6. opacity
+    // 7. opacity
     let opacity = layer.transform.opacity.clamp(0.0, 100.0) / 100.0;
     if opacity < 1.0 {
         for i in 0..(fitted.width as usize) * (fitted.height as usize) {
@@ -749,7 +828,7 @@ fn prepare_layer(layer: &Layer, out_w: u32, out_h: u32) -> Result<RgbaImage> {
     Ok(fitted)
 }
 
-/// Steps 5 + 7: place `prepared` on the canvas under the layer's transform
+/// Steps 6 + 8: place `prepared` on the canvas under the layer's transform
 /// and blend mode.
 fn draw_layer(canvas: &mut RgbaImage, prepared: &RgbaImage, layer: &Layer) {
     let t = &layer.transform;
@@ -850,23 +929,69 @@ fn composite_pixel(canvas: &mut RgbaImage, x: u32, y: u32, src: [u8; 4], mode: B
 /* Wire format (the `compose` request of the sangam-frames protocol)          */
 /* -------------------------------------------------------------------------- */
 
-/// One layer of a `compose` request. Unknown fields are ignored on purpose
-/// (forward compatibility: an older service must not fail a newer client's
-/// request outright — it renders what it understands, exactly like the TS
-/// renderer ignoring unknown effect types).
-#[derive(Clone, Debug, Deserialize)]
+/// One layer of a `compose` request. Unknown OBJECT fields are ignored on
+/// purpose (forward compatibility: an older service must not fail a newer
+/// client's request outright). Unknown *values* of a known field — a blend
+/// mode, a layer kind, a fit, an effect type — are errors, because those
+/// change the picture, and a silently different picture is the failure mode
+/// this whole service exists to avoid. A client that needs to know what this
+/// build understands asks for it: see the `capabilities` request.
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct LayerSpec {
-    /// Media path (canonicalized server-side for pool keying).
+    /// Media path, or the path of a still image when `kind` is `"still"`.
+    /// Canonicalized server-side for pool/cache keying.
     pub path: String,
-    /// Source time in seconds.
+    /// Source time in seconds. Meaningless for a still (which has no time
+    /// axis) and therefore optional; a still ignores whatever is sent.
+    #[serde(default)]
     pub at: f64,
+    /// `"video"` (default) or `"still"`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// `"contain"` (default) or `"none"`.
+    #[serde(default)]
+    pub fit: Option<String>,
     #[serde(default)]
     pub crop: Option<Crop>,
+    /// Ordered effects, applied between the crop and the fit.
+    #[serde(default)]
+    pub effects: Vec<EffectSpec>,
     #[serde(default)]
     pub transform: Option<Transform>,
     /// Blend mode name; omitted or `"normal"` = plain source-over.
     #[serde(default)]
     pub blend: Option<String>,
+}
+
+/// Where a layer's pixels come from.
+///
+/// A still rides the same `path` field as a video — one address for one file —
+/// but announces itself with `kind` instead of being sniffed from the
+/// extension. Sniffing was rejected twice over: `.png` is a legitimate video
+/// source (an image sequence), and a caller that MEANT a still and got a
+/// decode would find out as a wrong picture rather than an error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LayerKind {
+    #[default]
+    Video,
+    Still,
+}
+
+impl LayerKind {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "video" => Some(Self::Video),
+            "still" => Some(Self::Still),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Still => "still",
+        }
+    }
 }
 
 /// A `compose` request body: output size plus layers, BOTTOM-UP.
@@ -877,7 +1002,8 @@ pub struct ComposeSpec {
     pub layers: Vec<LayerSpec>,
 }
 
-/// Decode every layer of `spec` through `pool` and compose it.
+/// Decode every layer of `spec` through `pool` and compose it, using the
+/// process-wide LUT/still caches.
 ///
 /// Sources are decoded at full source resolution and downscaled here; a
 /// decode-time downscale hint (letting swscale do the first reduction) is a
@@ -887,6 +1013,17 @@ pub fn compose_from_pool(
     spec: &ComposeSpec,
     compositor: &dyn Compositor,
 ) -> Result<RgbFrame> {
+    compose_from_pool_with(pool, spec, compositor, crate::resources::shared())
+}
+
+/// As [`compose_from_pool`], with an explicit resource cache (tests that want
+/// isolation, and any future caller that owns its own lifetime).
+pub fn compose_from_pool_with(
+    pool: &DecoderPool,
+    spec: &ComposeSpec,
+    compositor: &dyn Compositor,
+    resources: &Resources,
+) -> Result<RgbFrame> {
     ensure!(
         spec.width > 0 && spec.height > 0,
         "compose size must be positive"
@@ -894,18 +1031,62 @@ pub fn compose_from_pool(
     ensure!(!spec.layers.is_empty(), "compose needs at least one layer");
     let mut layers = Vec::with_capacity(spec.layers.len());
     for spec_layer in &spec.layers {
-        let frame = pool.frame_at_secs(&spec_layer.path, spec_layer.at, u32::MAX)?;
-        let blend = match spec_layer.blend.as_deref() {
-            None => BlendMode::Normal,
-            Some(name) => BlendMode::parse(name)
-                .ok_or_else(|| anyhow::anyhow!("unknown blend mode \"{name}\""))?,
-        };
-        layers.push(Layer {
-            source: RgbaImage::from_rgb(&frame),
-            crop: spec_layer.crop,
-            transform: spec_layer.transform.unwrap_or_default(),
-            blend,
-        });
+        layers.push(resolve_layer(pool, spec_layer, resources)?);
     }
     compositor.compose(spec.width, spec.height, &layers)
+}
+
+/// One wire layer → one renderable [`Layer`]: read the pixels, parse every
+/// enumerated field, and fail on anything this build cannot render faithfully.
+fn resolve_layer(pool: &DecoderPool, spec: &LayerSpec, resources: &Resources) -> Result<Layer> {
+    let kind = match spec.kind.as_deref() {
+        None => LayerKind::Video,
+        Some(name) => LayerKind::parse(name)
+            .ok_or_else(|| anyhow::anyhow!("unknown layer kind \"{name}\" (video, still)"))?,
+    };
+    let fit = match spec.fit.as_deref() {
+        None => Fit::Contain,
+        Some(name) => Fit::parse(name)
+            .ok_or_else(|| anyhow::anyhow!("unknown fit \"{name}\" (contain, none)"))?,
+    };
+    let blend = match spec.blend.as_deref() {
+        None => BlendMode::Normal,
+        Some(name) => {
+            BlendMode::parse(name).ok_or_else(|| anyhow::anyhow!("unknown blend mode \"{name}\""))?
+        }
+    };
+
+    let source = match kind {
+        LayerKind::Video => RgbaImage::from_rgb(&pool.frame_at_secs(&spec.path, spec.at, u32::MAX)?),
+        LayerKind::Still => {
+            let path = Path::new(&spec.path);
+            let is_png = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+            if !is_png {
+                bail!(
+                    "still layer {} is not a .png; only PNG stills carry the straight alpha this \
+                     compositor needs (put an opaque still on the video path instead)",
+                    spec.path
+                );
+            }
+            // Cheap clone of a cached decode: shape rasters are small and a
+            // scrub asks for the same one every frame.
+            (*resources.still(path)?).clone()
+        }
+    };
+
+    let mut effects = Vec::with_capacity(spec.effects.len());
+    for effect in &spec.effects {
+        effects.push(Effect::parse(effect, &|p| resources.lut(p))?);
+    }
+
+    Ok(Layer {
+        source,
+        crop: spec.crop,
+        effects,
+        fit,
+        transform: spec.transform.unwrap_or_default(),
+        blend,
+    })
 }

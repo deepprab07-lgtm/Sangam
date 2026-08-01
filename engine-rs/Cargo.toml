@@ -2,7 +2,7 @@
 name = "sangam-engine"
 version = "0.0.1"
 edition = "2021"
-description = "Sangam Rust engine — Phase 2 hot paths (persistent decode + frame service). Milestone 1: decoder pool + stdio frame service, golden parity against the ffmpeg CLI path."
+description = "Sangam Rust engine — Phase 2 hot paths (persistent decode + compositing frame service). Milestones 0-3 slice 1: decoder pool, stdio frame service, CPU compositor, per-layer effect graph and still layers, parity-gated against the ffmpeg CLI path."
 license = "UNLICENSED"
 publish = false
 
