@@ -95,10 +95,25 @@ that the UI *mounted* and that the window *painted* — the two failure modes
 that look identical from the outside. The first time it ran it caught a
 packaged app that started perfectly and rendered a blank window.
 
-Cross-platform builds need their own runners. electron-builder can be asked to
-target another OS, but the honest position is that neither the Windows `nsis`
-nor the macOS `dmg` block in `electron-builder.yml` has ever been executed;
-they are written from the documented option set.
+**Cross-platform builds go through `.github/workflows/release.yml`** — Actions
+→ "Release builds" → Run workflow, or push a `v*` tag. Each platform builds on
+its own runner, which is the only way the result is what a user will actually
+run, and the artifacts are attached to the run for 14 days.
+
+What was learned trying to cross-build Windows from Linux, so nobody repeats
+it: the **portable `zip` target works** (it is just the unpacked app, archived
+— cross-built successfully here at 119 MB with the asar and the bundled fonts
+in `resources/`), but the **`nsis` installer does not**. electron-builder runs
+the freshly-built installer under wine to generate the uninstaller, and that
+needs a 32-bit wine which would not resolve here. The attempt produced a
+**188 KB `.exe`** — a file that looks like an installer and is not one, which
+is worse than no file at all. It was deleted rather than kept.
+
+`rcedit` (which stamps the exe's version metadata) also needs 32-bit wine;
+`--config.win.signAndEditExecutable=false` skips it, at the cost of an exe with
+no embedded version info. Fine for a try-it build, not for a release.
+
+macOS cannot be cross-built at all.
 
 ### The MCP bundle — [runs]
 

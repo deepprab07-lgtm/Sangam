@@ -79,6 +79,18 @@ linux:
 
 win:
   target:
+    # `zip` is a PORTABLE build: the unpacked app, archived. Unzip and run
+    # Sangam.exe — no installer, nothing written to the registry, nothing to
+    # uninstall. It is listed first because it is the target that can be built
+    # ANYWHERE, including cross-built from Linux, which is what makes a
+    # try-it-today build possible before there is a Windows runner.
+    - zip
+    # `nsis` is the real installer. Cross-building it from Linux does NOT work:
+    # electron-builder runs the freshly-built installer under wine to generate
+    # the uninstaller, and that step needs a 32-bit wine. Attempting it here
+    # produced a 188 KB stub — an .exe that looks like an installer and is not
+    # one, which is worse than no file at all. Build this on a Windows runner
+    # (see .github/workflows/ci.yml) or on a Windows machine.
     - nsis
   # signtool settings intentionally absent — see packaging.md §4. An unsigned
   # NSIS installer builds fine and gets SmartScreen; wiring a certificate here

@@ -1,0 +1,122 @@
+# Build the desktop app for every platform, on that platform.
+#
+# WHY THIS EXISTS RATHER THAN A LOCAL BUILD. The Linux artifact cross-builds
+# fine and the Windows PORTABLE zip does too, but the Windows INSTALLER does
+# not: electron-builder runs the freshly-built NSIS installer under wine to
+# generate the uninstaller, and that needs a 32-bit wine. Attempting it on
+# Linux produced a 188 KB stub — a file that looks like an installer and is
+# not one, which is worse than no file. macOS cannot be cross-built at all.
+# So each platform is built on its own runner, which is also the only way the
+# result is what a user will actually run.
+#
+# NOTHING HERE IS SIGNED. The Windows installer will trip SmartScreen and the
+# macOS app will not open until it is notarized — see docs/engineering/release.md
+# §5. Signing is deliberately absent rather than half-wired: a config
+# referencing a certificate nobody has bought cannot be tested.
+#
+# Run it: Actions → "Release builds" → Run workflow. Or push a v* tag.
+# Artifacts appear on the run page and are kept for 14 days.
+
+name: Release builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Which platforms to build
+        type: choice
+        default: all
+        options: [all, windows, macos, linux]
+  push:
+    tags: ['v*']
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # One platform failing must not cancel the others: an unsigned macOS
+      # build failing is not a reason to lose a good Windows installer.
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (installer + portable)
+            os: windows-latest
+            platform: windows
+            build: --win
+            artifacts: |
+              apps/desktop/release/*.exe
+              apps/desktop/release/*.zip
+          - name: macOS (dmg)
+            os: macos-latest
+            platform: macos
+            build: --mac
+            artifacts: apps/desktop/release/*.dmg
+          - name: Linux (tar.gz)
+            os: ubuntu-latest
+            platform: linux
+            build: --linux
+            artifacts: apps/desktop/release/*.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform
+
+      - name: Install ffmpeg (Linux)
+        if: matrix.os == 'ubuntu-latest' && (github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - uses: pnpm/action-setup@v4
+        if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform
+      - uses: actions/setup-node@v4
+        if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+        if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform
+
+      # The whole workspace, not just the app: the host imports the compiled
+      # dist/ of @sangam/engine, @sangam/formats and @sangam/mcp, and
+      # electron-builder packs those directories.
+      - run: pnpm -r build
+        if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform
+
+      - name: Package
+        if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform
+        run: pnpm -C apps/desktop exec electron-builder ${{ matrix.build }} --config electron-builder.yml
+        env:
+          # Never let electron-builder try to publish; artifacts are attached
+          # to the run and a human decides what becomes a release.
+          GH_TOKEN: ''
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == matrix.platform
+        with:
+          name: sangam-${{ matrix.platform }}
+          path: ${{ matrix.artifacts }}
+          if-no-files-found: error
+          retention-days: 14
+
+  mcpb:
+    name: MCP bundle (.mcpb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      # This does not just zip: it resolves the runtime dependency closure,
+      # hoists it, then STARTS the packed server over stdio and fails unless it
+      # lists tools.
+      - run: pnpm -C mcp bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sangam-mcpb
+          path: mcp/dist-mcpb/*.mcpb
+          if-no-files-found: error
+          retention-days: 14
