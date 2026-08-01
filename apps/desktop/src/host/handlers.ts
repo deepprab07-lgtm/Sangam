@@ -66,6 +66,17 @@ import { timeInput, toRational } from '@sangam/mcp/time-input';
 import { estimateAiJobCommand, isAiJobKind, runAiJobCommand } from './ai-jobs.ts';
 import { resolveFfmpegRuntime } from './ffmpeg-runtime.ts';
 import { ModelError, deleteModel, listModels } from './models.ts';
+import {
+  ClaudeDesktopError,
+  MCP_SERVER_NAME,
+  buildServerEntry,
+  installClaudeDesktopConfig,
+  locateMcpLauncher,
+  readClaudeDesktopConfig,
+  runtimeCommand,
+  type McpServerEntry,
+} from './claude-desktop.ts';
+import { McpBridgeError, noBridgeStatus, type McpBridge } from './mcp-bridge.ts';
 import type { CommandError, CommandMap, CommandName, CommandResponse } from '../shared/commands.ts';
 
 /**
@@ -100,6 +111,16 @@ export interface HostState {
   visionSeq?: number;
   /** Last selection reported by the UI; undefined until it reports. */
   selection?: HostSelection;
+  /**
+   * The loopback command API's on/off switch, installed by whoever owns the
+   * server: electron/main.cjs declares uiTransport 'ipc' (the window uses IPC,
+   * so the port is purely for MCP and is safe to close), dev-server.ts's CLI
+   * declares 'http' (the browser UI reaches the engine through it, so it is
+   * not). Undefined in a process that runs no server at all — vitest driving
+   * the handler map, for instance — and get_mcp_status says so rather than
+   * inventing a state. See src/host/mcp-bridge.ts.
+   */
+  mcp?: McpBridge;
 }
 
 /** Commands whose success means the document (or active project) changed. */
@@ -148,6 +169,16 @@ const AI_WORKER_SRC =
 /** "python3" on POSIX, "python" on Windows; SANGAM_PYTHON overrides both. */
 const PYTHON = process.env['SANGAM_PYTHON'] ?? (process.platform === 'win32' ? 'python' : 'python3');
 
+/**
+ * The port the loopback command API uses when nobody has started it — read at
+ * CALL time, matching dev-server.ts, so a process with no bridge still reports
+ * the address it WOULD use rather than a hard-coded guess.
+ */
+function defaultLoopbackPort(): number {
+  const raw = Number(process.env['PORT'] ?? 5175);
+  return Number.isInteger(raw) && raw > 0 ? raw : 5175;
+}
+
 /** Thrown inside handlers to reach the wire with a specific error code. */
 class HostError extends Error {
   readonly code: string;
@@ -168,6 +199,8 @@ function guarded<A, R>(fn: (args: A) => Promise<R>): (args: A) => Promise<R | Co
       return await fn(args);
     } catch (err) {
       if (err instanceof HostError) return commandError(err.code, err.message);
+      if (err instanceof McpBridgeError) return commandError(err.code, err.message);
+      if (err instanceof ClaudeDesktopError) return commandError(err.code, err.message);
       if (err instanceof MediaVisionError) return commandError(err.code, err.message);
       if (err instanceof UrlImportError) return commandError(err.code, err.message);
       if (err instanceof ScriptError) return commandError(err.code, err.message, err.detail);
@@ -1097,6 +1130,134 @@ export function createHandlers(state: HostState): CommandHandlers {
         project: state.session ? state.session.directory : null,
         aiWorker,
       };
+    }),
+
+    /**
+     * The MCP switch (src/host/mcp-bridge.ts). Deliberately NOT session-scoped
+     * — like list_models, this describes the machine, so it answers with no
+     * project open, which is exactly when a setup panel asks.
+     */
+    get_mcp_status: guarded(async (_args: Args<'get_mcp_status'>) => {
+      const bridge = state.mcp;
+      return bridge ? bridge.status() : noBridgeStatus(defaultLoopbackPort());
+    }),
+
+    /**
+     * NOT AN MCP TOOL, and not in HOST_SCRIPT_COMMANDS — an agent must never
+     * be able to open its own door. Full reasoning in mcp-bridge.ts §3.
+     */
+    set_mcp_enabled: guarded(async (args: Args<'set_mcp_enabled'>) => {
+      if (typeof args.enabled !== 'boolean') {
+        throw new HostError('bad_args', 'set_mcp_enabled needs { enabled: true | false }');
+      }
+      const bridge = state.mcp;
+      if (!bridge) {
+        throw new HostError('mcp.unsupported', noBridgeStatus(defaultLoopbackPort()).reason ?? 'no MCP bridge here');
+      }
+      return bridge.setEnabled(args.enabled);
+    }),
+
+    get_mcp_client_config: guarded(async (_args: Args<'get_mcp_client_config'>) => {
+      const status = state.mcp ? await state.mcp.status() : noBridgeStatus(defaultLoopbackPort());
+      const connectUrl = `http://${status.host}:${status.port}`;
+      const [{ launcher, note: launcherNote }, config] = await Promise.all([
+        locateMcpLauncher(),
+        readClaudeDesktopConfig(),
+      ]);
+      const entry: McpServerEntry | null = launcher ? buildServerEntry(launcher.path, connectUrl) : null;
+      const existing = config.existingEntry;
+      const upToDate =
+        entry !== null && existing !== null && JSON.stringify(existing) === JSON.stringify(entry);
+
+      // Everything true that the user has to know, in the order it bites.
+      const notes: string[] = [];
+      if (launcherNote !== undefined) notes.push(launcherNote);
+      if (launcher !== null && !launcher.built) {
+        notes.push(
+          'the MCP server has not been built yet, so Claude Desktop would fail to start it: ' +
+            'run `pnpm -C mcp build` first.',
+        );
+      }
+      if (!status.listening) {
+        notes.push(
+          `the command API is not listening right now, so this entry would connect to a closed port. ` +
+            `Switch it on first${status.canToggle ? '' : ` (${status.reason ?? 'not switchable here'})`}.`,
+        );
+      }
+      if (runtimeCommand().env['ELECTRON_RUN_AS_NODE'] !== undefined) {
+        notes.push(
+          "the entry runs this app's own bundled Node runtime (ELECTRON_RUN_AS_NODE=1), so Claude " +
+            'Desktop does not need Node installed separately. If you would rather use your own, ' +
+            'replace "command" with the full path to your node executable and drop that variable.',
+        );
+      }
+      if (config.unreadableReason !== undefined) notes.push(config.unreadableReason);
+      if (config.configFileExists && config.otherServerCount > 0) {
+        notes.push(
+          `your ${config.otherServerCount} other MCP server${config.otherServerCount === 1 ? '' : 's'} ` +
+            'in that file are kept; a timestamped backup is written before anything changes.',
+        );
+      }
+      notes.push('Claude Desktop reads this file at startup — quit and reopen it after the entry changes.');
+
+      const blocked =
+        launcher === null
+          ? (launcherNote ?? 'the MCP server files were not found next to this install')
+          : config.configPath === null
+            ? (config.note ?? 'no Claude Desktop configuration location is known for this operating system')
+            : !config.configDirExists
+              ? `Claude Desktop's configuration folder does not exist at ${config.configDir} — open Claude Desktop once so it creates it.`
+              : config.unreadableReason !== undefined
+                ? `${config.configPath}: ${config.unreadableReason}`
+                : undefined;
+
+      return {
+        serverName: MCP_SERVER_NAME,
+        connectUrl,
+        port: status.port,
+        listening: status.listening,
+        platform: config.platform,
+        configDir: config.configDir,
+        configPath: config.configPath,
+        configDirExists: config.configDirExists,
+        configFileExists: config.configFileExists,
+        otherServerCount: config.otherServerCount,
+        alreadyConfigured: existing !== null,
+        upToDate,
+        entry,
+        snippet: entry === null ? null : JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: entry } }, null, 2),
+        launcher,
+        canInstall: blocked === undefined,
+        ...(blocked !== undefined ? { blockedReason: blocked } : {}),
+        notes,
+      };
+    }),
+
+    /**
+     * Write the entry into Claude Desktop's config — merging, backing up, and
+     * refusing on anything it cannot parse. See the register at the top of
+     * src/host/claude-desktop.ts; the short version is that the caller supplies
+     * no content at all, only the path it was shown.
+     */
+    install_mcp_client_config: guarded(async (args: Args<'install_mcp_client_config'>) => {
+      if (typeof args.confirmPath !== 'string' || args.confirmPath.trim() === '') {
+        throw new HostError(
+          'bad_args',
+          'install_mcp_client_config needs { confirmPath } — the exact path get_mcp_client_config reported',
+        );
+      }
+      const status = state.mcp ? await state.mcp.status() : noBridgeStatus(defaultLoopbackPort());
+      const { launcher, note } = await locateMcpLauncher();
+      if (launcher === null) {
+        throw new ClaudeDesktopError(
+          'mcp.launcher_not_found',
+          note ?? 'the MCP server files were not found next to this install',
+        );
+      }
+      return installClaudeDesktopConfig({
+        confirmPath: args.confirmPath,
+        entry: buildServerEntry(launcher.path, `http://${status.host}:${status.port}`),
+      });
     }),
 
     read_preview_file: guarded(async (args: Args<'read_preview_file'>) => {

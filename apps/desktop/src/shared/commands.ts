@@ -809,6 +809,121 @@ export interface CommandMap {
     args: Record<string, never>;
     result: { seq: number; visionSeq: number; project: string | null };
   };
+  /**
+   * Is the loopback command API — the thing an MCP client connects to —
+   * listening, and can this build switch it?
+   *
+   * "Turn on the MCP server" is two halves (apps/desktop/src/host/mcp-bridge.ts):
+   * Claude Desktop SPAWNS the stdio server itself and that process proxies onto
+   * this port, so what the app owns is the port. This command reports it.
+   *
+   * `listening` is our own handle; `portResponding` is a real TCP probe, and
+   * the two are separate fields on purpose — a flag that says "off" while
+   * something still answers on 5175 would be a lie about a security boundary.
+   */
+  get_mcp_status: {
+    args: Record<string, never>;
+    result: {
+      /** False in a process with no bridge (headless tests, the standalone server). */
+      supported: boolean;
+      listening: boolean;
+      /** Always 127.0.0.1 — never configurable, see the bridge's threat model §1. */
+      host: string;
+      port: number;
+      /** Exactly what belongs in SANGAM_CONNECT_URL, or null while stopped. */
+      url: string | null;
+      canToggle: boolean;
+      /** Why the switch is unavailable. Shown verbatim, never paraphrased. */
+      reason?: string;
+      /**
+       * How THIS app's window reaches the engine. 'http' means the browser dev
+       * host is serving the UI through the very server being asked about, so
+       * closing it would sever the app's own connection — and the host refuses
+       * to, whatever the UI thinks.
+       */
+      uiTransport: 'ipc' | 'http' | 'none';
+      portResponding: boolean;
+      /** Something answers on the port and it is not us (a stale host). */
+      portHeldByOther: boolean;
+      lastError?: string;
+    };
+  };
+  /**
+   * Open or close the loopback command API.
+   *
+   * DELIBERATELY NOT AN MCP TOOL, and not in `HOST_SCRIPT_COMMANDS`: an agent
+   * must never be able to turn its own access on. The enable direction is also
+   * unreachable over HTTP by construction — when the port is shut there is
+   * nothing to call — so re-opening always takes the app window or a restart.
+   *
+   * `verified` reports a real TCP probe taken after the change: a stop that
+   * could not be confirmed refused says so rather than claiming success.
+   */
+  set_mcp_enabled: {
+    args: { enabled: boolean };
+    result: CommandMap['get_mcp_status']['result'] & { verified: boolean };
+  };
+  /**
+   * The exact Claude Desktop entry for THIS installation — absolute launcher
+   * path, the runtime that will run it, the real port — plus where that
+   * client's config file lives and what is already in it.
+   *
+   * Read-only. It reports `otherServerCount` rather than the other servers
+   * themselves: the UI only needs to promise they are kept, and their names
+   * and API keys are none of Sangam's business.
+   */
+  get_mcp_client_config: {
+    args: Record<string, never>;
+    result: {
+      serverName: string;
+      /** The address the entry points at, whether or not it is open right now. */
+      connectUrl: string;
+      port: number;
+      listening: boolean;
+      platform: string;
+      configDir: string | null;
+      configPath: string | null;
+      configDirExists: boolean;
+      configFileExists: boolean;
+      otherServerCount: number;
+      /** The file already names a "sangam" server. */
+      alreadyConfigured: boolean;
+      /** …and it already matches exactly what we would write. */
+      upToDate: boolean;
+      entry: { command: string; args: string[]; env: Record<string, string> } | null;
+      /** The whole file shape, pretty-printed, ready to copy. Null with no launcher. */
+      snippet: string | null;
+      launcher: { path: string; source: string; built: boolean } | null;
+      /** Can install_mcp_client_config run right now? */
+      canInstall: boolean;
+      /** Why not — verbatim. */
+      blockedReason?: string;
+      /** Everything true about this setup that the user has to know. */
+      notes: string[];
+    };
+  };
+  /**
+   * Merge the entry into Claude Desktop's own config file.
+   *
+   * The caller supplies NO content — only `confirmPath`, which must equal the
+   * path `get_mcp_client_config` just reported. That is what makes "show the
+   * exact file, require an explicit click" a host-enforced guarantee instead
+   * of a UI convention. Merges (never overwrites), backs up first, and refuses
+   * outright if the existing file does not parse.
+   */
+  install_mcp_client_config: {
+    args: { confirmPath: string };
+    result: {
+      path: string;
+      /** Timestamped copy of the file as it was; null when there was no file. */
+      backupPath: string | null;
+      createdFile: boolean;
+      replacedExisting: boolean;
+      otherServersKept: number;
+      serverName: string;
+      entry: { command: string; args: string[]; env: Record<string, string> };
+    };
+  };
   /** Serve a project-relative file (media previews) as base64 — dev-host only helper. */
   read_preview_file: {
     args: { path: string };

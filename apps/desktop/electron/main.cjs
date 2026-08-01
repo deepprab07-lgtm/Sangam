@@ -141,16 +141,51 @@ async function main() {
 
   // Also serve the SAME handler map over local HTTP so Claude Desktop (MCP
   // live mode via SANGAM_CONNECT_URL) can drive this running app while the
-  // user watches. Loopback only; disable with SANGAM_NO_HTTP=1.
-  if (process.env.SANGAM_NO_HTTP !== '1') {
-    try {
-      const { startDevServer } = await load('dev-server');
-      const port = Number(process.env.PORT || 5175);
-      const handle = await startDevServer({ port, state, handlers });
-      console.error(`sangam: command API for MCP clients on http://127.0.0.1:${handle.port}/api/command`);
-    } catch (err) {
-      console.error(`sangam: could not start the local command API (MCP live mode unavailable): ${(err && err.message) || String(err)}`);
+  // user watches. Loopback only.
+  //
+  // The server goes through the MCP BRIDGE rather than being started here
+  // directly, so that Settings can switch it on and off later through the
+  // command API (get_mcp_status / set_mcp_enabled) — one start path, one stop
+  // path, one place that knows whether stopping is safe.
+  //
+  // uiTransport is 'ipc' because this window talks to the engine over the
+  // preload bridge above: the HTTP server is PURELY for MCP clients here, so
+  // closing it disconnects nobody in this app. The browser dev host declares
+  // 'http' instead and the bridge refuses to close it (mcp-bridge.ts §5).
+  //
+  // SANGAM_NO_HTTP=1 stays a HARD lock, not a default: the bridge reports it
+  // as the reason the switch is unavailable and refuses in both directions.
+  // No command in the API writes the environment, so nothing running inside
+  // the app — the user's agent included — can clear it.
+  {
+    const { createMcpBridge } = await load('mcp-bridge');
+    const { startDevServer } = await load('dev-server');
+    const port = Number(process.env.PORT || 5175);
+    const lockedOff =
+      process.env.SANGAM_NO_HTTP === '1'
+        ? 'the loopback command API is switched off by SANGAM_NO_HTTP=1 in this app’s environment. ' +
+          'Unset it and restart Sangam to use the switch.'
+        : undefined;
+    const bridge = createMcpBridge({
+      uiTransport: 'ipc',
+      port,
+      ...(lockedOff !== undefined ? { lockedOffReason: lockedOff } : {}),
+      listen: async (p) => startDevServer({ port: p, state, handlers }),
+    });
+    state.mcp = bridge;
+    if (lockedOff !== undefined) {
+      console.error('sangam: command API for MCP clients disabled (SANGAM_NO_HTTP=1)');
+    } else {
+      try {
+        const started = await bridge.setEnabled(true);
+        console.error(`sangam: command API for MCP clients on ${started.url}/api/command`);
+      } catch (err) {
+        console.error(
+          `sangam: could not start the local command API (MCP live mode unavailable): ${(err && err.message) || String(err)}`,
+        );
+      }
     }
+    app.on('will-quit', () => bridge.shutdown());
   }
 
   const win = new BrowserWindow({

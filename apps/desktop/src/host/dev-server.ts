@@ -25,6 +25,7 @@ import { applyFfmpegRuntime } from './ffmpeg-runtime.ts';
 import { applyModelEnv } from './models.ts';
 import { applyFontRuntime } from './fonts-runtime.ts';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
+import { createMcpBridge } from './mcp-bridge.ts';
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 /** Import cap per Doc 01 §4.4 — ≤5 GB per file. */
@@ -49,7 +50,20 @@ export interface DevServerHandle {
   server: Server;
   port: number;
   state: HostState;
+  /** Close and WAIT for every connection to end — shutdown and tests. */
   close: () => Promise<void>;
+  /**
+   * Stop listening immediately, without waiting for in-flight requests.
+   *
+   * This is what the MCP switch needs and `close()` cannot give it: the
+   * request asking to stop may have arrived on THIS server, and `close()` does
+   * not resolve until every connection has ended — including that one — so
+   * awaiting it deadlocks the reply against its own shutdown. Closing the
+   * listening handle frees the port at once; the open socket then finishes its
+   * answer and goes away on its own. Idle keep-alive sockets are dropped so a
+   * previously connected client cannot keep using a "closed" server.
+   */
+  stopListening: () => void;
 }
 
 function writeJson(res: ServerResponse, status: number, body: unknown): void {
@@ -256,7 +270,14 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
     new Promise((resolveClose, reject) => {
       server.close((err) => (err ? reject(err) : resolveClose()));
     });
-  return { server, port: boundPort, state, close };
+  const stopListening = (): void => {
+    // A callback (even an empty one) rather than none: closing an already
+    // closed server passes ERR_SERVER_NOT_RUNNING to the callback, and with no
+    // callback that becomes an unhandled 'error' event on the server.
+    server.close(() => {});
+    server.closeIdleConnections();
+  };
+  return { server, port: boundPort, state, close, stopListening };
 }
 
 function parseCliArgs(argv: string[]): { projectDir?: string } {
@@ -275,7 +296,20 @@ if (isMain) {
   const cli = parseCliArgs(process.argv.slice(2));
   const projectDir = cli.projectDir ?? process.env['SANGAM_PROJECT_DIR'];
   startDevServer(projectDir !== undefined ? { projectDir } : {})
-    .then(({ port }) => {
+    .then((handle) => {
+      const { port } = handle;
+      // Declare the UI's transport HONESTLY: in this mode the browser reaches
+      // the engine through THIS server, so the MCP switch must refuse to close
+      // it (mcp-bridge.ts threat model §5). The refusal lives in the host, so
+      // it holds even if a UI offers the control by mistake.
+      handle.state.mcp = createMcpBridge({
+        uiTransport: 'http',
+        port,
+        listen: async () => {
+          throw new Error('the HTTP dev host owns its own server');
+        },
+      });
+      handle.state.mcp.adopt(handle);
       console.error(`sangam-host: command API on http://127.0.0.1:${port}/api/command`);
     })
     .catch((err: unknown) => {
