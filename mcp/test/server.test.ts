@@ -651,8 +651,10 @@ describe('sangam MCP server', () => {
     // code intact — which is what lets an agent tell "ask for an https link"
     // apart from "that host is off limits". The download happy path is proven
     // against a real HTTP server in test/url-import.test.ts.
-    // Standalone list_media answers with a bare array (the live proxy wraps it).
-    const mediaBefore = json<unknown[]>(await call('list_media'));
+    // Standalone list_media answers { media, offlineCount, relinkCandidates? }
+    // — it used to be a bare array, and the shape moved when offline media
+    // landed. Both modes now agree with the host command's shape.
+    const mediaBefore = json<{ media: unknown[] }>(await call('list_media')).media;
     const cases: Array<[string, string]> = [
       ['http://example.test/a.png', 'url.scheme'],
       ['https://127.0.0.1/a.png', 'url.blocked_host'],
@@ -666,7 +668,7 @@ describe('sangam MCP server', () => {
       expect(firstText(res), url).toContain(code);
     }
     // Nothing was added to the project by any of them.
-    const mediaAfter = json<unknown[]>(await call('list_media'));
+    const mediaAfter = json<{ media: unknown[] }>(await call('list_media')).media;
     expect(mediaAfter.length).toBe(mediaBefore.length);
   }, 30_000);
 

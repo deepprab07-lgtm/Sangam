@@ -15,6 +15,14 @@ export {
   clipHasSound,
   remapWordsToTimeline,
 } from './timeline.js';
+export {
+  findRelinkCandidates,
+  isVirtualMedia,
+  mediaAbsolutePath,
+  mediaOnline,
+  offlineMedia,
+} from './media-link.js';
+export type { RelinkCandidate } from './media-link.js';
 export type { TimelineSummary, SequenceBrief, SourceWord } from './timeline.js';
 export { probeMedia, importMedia, ImportError, MAX_IMPORT_BYTES } from './probe.js';
 export type {

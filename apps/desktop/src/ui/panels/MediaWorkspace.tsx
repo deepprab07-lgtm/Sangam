@@ -92,8 +92,55 @@ export function MediaWorkspace() {
   const [status, setStatus] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
+  /** Relink: the folder to look in, and what was found there. */
+  const [searchDir, setSearchDir] = useState('');
+  const [candidates, setCandidates] = useState<
+    Array<{ media: string; path: string; match: 'exact' | 'name'; sizeBytes: number }>
+  >([]);
+  const [searched, setSearched] = useState(false);
+
   const [proxyQueue, setProxyQueue] = useState<string[]>([]);
   const [proxyingMediaId, setProxyingMediaId] = useState<string | null>(null);
+
+  /**
+   * Look for replacements in `searchDir`. A READ — nothing is changed until
+   * somebody picks one, because relinking to the wrong file is a cut that
+   * silently plays different frames.
+   */
+  const searchForRelinks = async (): Promise<void> => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      const res = await invoke('list_media', { searchDir: searchDir.trim() });
+      setCandidates(res.relinkCandidates ?? []);
+      setSearched(true);
+    } catch (err) {
+      setStatus(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** The relink itself: an ordinary undoable edit, not a special mode. */
+  const relinkTo = async (mediaId: string, path: string, sizeBytes: number): Promise<void> => {
+    setBusy(true);
+    try {
+      const res = await mutate(() =>
+        invoke('apply_edits', {
+          ops: [{ op: 'relink_media', media: mediaId, path, sizeBytes }],
+          description: `relink ${baseName(path)}`,
+        }),
+      );
+      if (res.ok) {
+        setCandidates([]);
+        setSearched(false);
+      }
+    } catch (err) {
+      setStatus(describeError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
   const { status: proxyStatus, busy: proxyBusy, start: startProxyJob } = useAiJob();
 
   // Virtual media (adjustment layers, title layers) are engine plumbing, not
@@ -483,6 +530,17 @@ export function MediaWorkspace() {
                         PROXY
                       </span>
                     )}
+                    {/*
+                      The one badge that is RED. Doc 04 reserves red for the
+                      playhead, the primary action, recording and Claude — and
+                      for error states, which this is: the file is gone and
+                      every clip using it renders a placeholder card.
+                    */}
+                    {!item.online && (
+                      <span className="media-offline-badge" title={t('media.offline.title')}>
+                        {t('media.offline.badge')}
+                      </span>
+                    )}
                   </span>
                 </div>
               </div>
@@ -557,6 +615,55 @@ export function MediaWorkspace() {
                 </button>
               )}
             </div>
+            {!selected.online && (
+              <div className="media-relink" role="group" aria-label={t('media.relink.group')}>
+                <p className="media-relink-note">{t('media.offline.explain')}</p>
+                <label className="export-field">
+                  {t('media.relink.searchDir')}
+                  <input
+                    value={searchDir}
+                    disabled={busy}
+                    placeholder={t('media.relink.searchDirHint')}
+                    onChange={(e) => setSearchDir(e.target.value)}
+                  />
+                </label>
+                <button
+                  className="ghost"
+                  disabled={busy || searchDir.trim() === ''}
+                  onClick={() => void searchForRelinks()}
+                >
+                  <Search size={13} />
+                  {t('media.relink.find')}
+                </button>
+                {candidates.filter((c) => c.media === selected.id).length === 0 && searched && (
+                  <p className="muted media-relink-note">{t('media.relink.none')}</p>
+                )}
+                {candidates
+                  .filter((c) => c.media === selected.id)
+                  .map((c) => (
+                    <div key={c.path} className="media-relink-hit">
+                      <span className="media-path" title={c.path}>
+                        {baseName(c.path)}
+                      </span>
+                      {/*
+                        SAID, not silently used. A same-named file of a
+                        different size is very probably the right clip
+                        re-encoded — which means different frames, and a cut
+                        that quietly moves.
+                      */}
+                      <span className={c.match === 'exact' ? 'muted' : 'media-relink-warn'}>
+                        {t(c.match === 'exact' ? 'media.relink.exact' : 'media.relink.nameOnly')}
+                      </span>
+                      <button
+                        disabled={busy}
+                        onClick={() => void relinkTo(selected.id, c.path, c.sizeBytes)}
+                      >
+                        {t('media.relink.use')}
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
           </div>
         )}
       </div>

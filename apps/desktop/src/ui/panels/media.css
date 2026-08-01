@@ -245,3 +245,46 @@
   gap: 6px;
   margin-top: auto;
 }
+
+/* OFFLINE: the one red badge in the bin. Doc 04 reserves red for the playhead,
+   the primary action, recording, Claude — and error states, which this is. */
+.media-offline-badge {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--red-tint);
+  color: var(--red);
+  border: 1px solid var(--red);
+}
+.media-relink {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  background: var(--red-tint);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.media-relink-note {
+  font-size: 11px;
+  margin: 0;
+}
+.media-relink-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.media-relink-hit .media-path {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Not muted: "different size" is the thing somebody has to read before
+   clicking, because it means the cut will play different frames. */
+.media-relink-warn {
+  color: var(--red);
+}

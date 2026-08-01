@@ -1302,7 +1302,7 @@ Appendix A.1 lists what already ships. These are the remainder.
 
 | Gap | What it does | Lands as |
 |---|---|---|
-| **Relink / offline media** | Move a drive and every project breaks, with no repair path | op + UI |
+| ~~**Relink / offline media**~~ **BUILT** | Offline is checked, not stored; a missing file renders a MEDIA OFFLINE card naming it; `list_media { searchDir }` finds same-name candidates and marks whether the SIZE agrees; `relink_media` is an undoable op. See `docs/engineering/media.md` | — |
 | Transcode-on-ingest with presets | The standard fix for VFR, H.265 and long-GOP media | tool |
 | **Variable frame rate detection and conform** | Phone and mirrorless footage. The most common cause of drift in real projects | pipeline |
 | **Alpha interpretation on import** (straight vs premultiplied) | Get it wrong and every PNG logo has a black fringe. Not optional once track mattes land | op |
@@ -1474,7 +1474,7 @@ stated user, in order:
 | 7 | **Expression controls** | Unblocks templates, rigging and §9.7. Cheap — they are just effects |
 | 8 | **Variable fonts + OpenType Devanagari shaping** | Directly load-bearing for the stated wedge |
 | 9 | **Multicam with waveform sync** | Largest editorial absence, and an agent is unusually good at it |
-| 10 | **Relink / offline media** | Move a drive and every project breaks |
+| ~~10~~ | ~~**Relink / offline media**~~ **DONE** | A missing file renders a MEDIA OFFLINE card instead of nothing, `list_media` reports `online` and finds candidates in a folder you name, and `relink_media` is an ordinary undoable op |
 | 11 | **Source timecode** | Cheap, and review, chapters, notes and hand-off all depend on it |
 | 12 | **Audio submix routing + track volume** | The architecture that makes the six proposed processors worth having |
 
@@ -1490,7 +1490,7 @@ re-specify — which is the argument for `describe_capabilities`, restated as a
 maintenance problem.
 
 Verified against `engine/src/ops.ts`, `apps/desktop/src/shared/commands.ts`,
-`engine/src/render/effects.ts` and `formats/src/types.ts`. **45 ops · 54 host
+`engine/src/render/effects.ts` and `formats/src/types.ts`. **46 ops · 54 host
 commands · 41 MCP tools (36 in live mode) · 33 effect types** — 15 hand-written
 and 18 `.sgfx` manifests, all of them in `describe_capabilities`.
 
@@ -1550,6 +1550,11 @@ templates built from selected clips, auto-exposing every `text.basic` layer as
 a text slot and the palette as colour slots. **This is substantially the
 "save an effect stack and reuse it" feature**; what it lacks is exposed numeric
 controls, which is §12.8's expression controls.
+
+**Media management**: `online` per item (checked, never stored), a MEDIA
+OFFLINE card that names the missing file instead of a failed render,
+candidate search by name-and-size in a folder you point at, and `relink_media`
+as an ordinary undoable op — plus proxies, thumbnails and the Media workspace.
 
 **Export**: x264 / NVENC H.264+HEVC / VP9 for delivery, and **ProRes**
 (six profiles), **DNxHR** (five) and lossless **QuickTime Animation** for a

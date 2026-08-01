@@ -1058,6 +1058,18 @@ const en = {
   'media.fact.path': 'Path',
 
   // Export workspace — the strings the earlier pass left behind
+  'media.offline.badge': 'OFFLINE',
+  'media.offline.title': 'This file is missing — clips using it render a placeholder card',
+  'media.offline.explain':
+    'The file is not where the project expects it. Nothing else is lost \u2014 the timeline, the grades and the captions are all intact, only the path is wrong.',
+  'media.relink.group': 'Relink this media',
+  'media.relink.searchDir': 'Search folder',
+  'media.relink.searchDirHint': 'The folder the footage moved to',
+  'media.relink.find': 'Find replacement',
+  'media.relink.none': 'Nothing with that file name in that folder.',
+  'media.relink.use': 'Relink',
+  'media.relink.exact': 'same name and size',
+  'media.relink.nameOnly': 'same name, DIFFERENT size \u2014 probably a re-encode',
   'export.emptyTimeline': 'Timeline is empty — add clips in the Edit workspace before exporting.',
   'export.presetNote':
     'Sequence is {width}×{height} — this preset exports as-is at sequence size (Sangam does not resample resolution on export yet).',
@@ -2095,6 +2107,18 @@ const hi: Catalogue = {
   'media.fact.usedByMany': '{count} क्लिप्स',
   'media.fact.path': 'पाथ',
 
+  'media.offline.badge': 'ऑफ़लाइन',
+  'media.offline.title': 'यह फ़ाइल नहीं मिली — इसे इस्तेमाल करने वाली क्लिप प्लेसहोल्डर कार्ड दिखाएँगी',
+  'media.offline.explain':
+    'फ़ाइल वहाँ नहीं है जहाँ प्रोजेक्ट उम्मीद कर रहा है। बाक़ी कुछ नहीं खोया \u2014 टाइमलाइन, ग्रेड और कैप्शन सब सही हैं, सिर्फ़ पाथ ग़लत है।',
+  'media.relink.group': 'इस मीडिया को दोबारा जोड़ें',
+  'media.relink.searchDir': 'खोजने का फ़ोल्डर',
+  'media.relink.searchDirHint': 'वह फ़ोल्डर जहाँ फ़ुटेज गया है',
+  'media.relink.find': 'रिप्लेसमेंट ढूँढें',
+  'media.relink.none': 'उस फ़ोल्डर में उस नाम की कोई फ़ाइल नहीं।',
+  'media.relink.use': 'जोड़ें',
+  'media.relink.exact': 'नाम और साइज़ दोनों वही',
+  'media.relink.nameOnly': 'नाम वही, साइज़ अलग \u2014 शायद दोबारा एन्कोड की हुई',
   'export.emptyTimeline': 'टाइमलाइन खाली है — एक्सपोर्ट से पहले एडिट वर्कस्पेस में क्लिप डालिए।',
   'export.presetNote':
     'सीक्वेंस {width}×{height} का है — यह प्रीसेट सीक्वेंस के ही साइज़ में एक्सपोर्ट करेगा (Sangam अभी एक्सपोर्ट पर रिज़ॉल्यूशन नहीं बदलता)।',
@@ -3128,6 +3152,18 @@ const hiLatn: Catalogue = {
   'media.fact.usedByMany': '{count} clips',
   'media.fact.path': 'Path',
 
+  'media.offline.badge': 'OFFLINE',
+  'media.offline.title': 'Yeh file nahi mili — ise use karne wali clips placeholder card dikhayengi',
+  'media.offline.explain':
+    'File wahan nahi hai jahan project umeed kar raha hai. Baaki kuch nahi khoya \u2014 timeline, grades aur captions sab theek hain, sirf path galat hai.',
+  'media.relink.group': 'Is media ko dobara jodein',
+  'media.relink.searchDir': 'Search folder',
+  'media.relink.searchDirHint': 'Wo folder jahan footage gaya hai',
+  'media.relink.find': 'Replacement dhoondein',
+  'media.relink.none': 'Us folder mein us naam ki koi file nahi.',
+  'media.relink.use': 'Relink',
+  'media.relink.exact': 'naam aur size dono wahi',
+  'media.relink.nameOnly': 'naam wahi, size alag \u2014 shayad dobara encode ki hui',
   'export.emptyTimeline': 'Timeline khali hai — export se pehle Edit workspace mein clips daaliye.',
   'export.presetNote':
     'Sequence {width}×{height} ka hai — yeh preset sequence ke hi size mein export karega (Sangam abhi export par resolution nahi badalta).',

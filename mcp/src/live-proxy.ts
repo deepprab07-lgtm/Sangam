@@ -158,8 +158,17 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
 
   server.registerTool(
     'list_media',
-    { description: 'List imported media with ids, kinds, durations.', inputSchema: {} },
-    () => call('list_media', {}),
+    {
+      description:
+        'List imported media with ids, kinds, durations — and ONLINE, whether the file is still ' +
+        'where the project thinks it is. Pass searchDir to also get relinkCandidates for anything ' +
+        'missing; fix with apply_edits { op: "relink_media", media, path }.',
+      inputSchema: {
+        searchDir: z.string().optional().describe('Folder to search for replacements.'),
+      },
+    },
+    (args: { searchDir?: string | undefined }) =>
+      call('list_media', args.searchDir !== undefined ? { searchDir: args.searchDir } : {}),
   );
 
   server.registerTool(

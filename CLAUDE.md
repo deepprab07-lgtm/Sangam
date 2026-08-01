@@ -309,8 +309,10 @@ mattes** are in; the colour fields are
 reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
 none of them. Export now
 reaches a professional pipeline: **ProRes, DNxHR, lossless Animation and ALPHA**
-(ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. Still open and
-structural: **colour management is a FORMAT decision and the only
+(ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. A moved drive is
+recoverable rather than fatal: media reports `online`, a missing file renders a
+MEDIA OFFLINE card naming it, and `relink_media` is an undoable op. Still open
+and structural: **colour management is a FORMAT decision and the only
 unretrofittable one**; nothing stabilises anything; no MXF. **Appendix A of that file
 is the verified inventory of what ships** — read it before calling anything a
 gap, because the first external review listed fifteen shipping features as
@@ -446,6 +448,7 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 | `docs/engineering/mcp.md` | Tool surface, the two modes, the `.mcpb` |
 | `docs/engineering/rendering.md` | The frame-server contract and the bugs that shipped |
 | `docs/engineering/effects.md` | `.sgfx`: the format, its safety rules, the graph step, the three stages |
+| `docs/engineering/media.md` | Offline media, the MEDIA OFFLINE card, candidate search and `relink_media` |
 | `docs/engineering/timeline.md` | Timeline grammar, markers, three-point, nesting |
 | `docs/engineering/animation.md` · `motion.md` | Keyframes, shape layers, text animators |
 | `docs/engineering/color.md` | Lumetri sections and Ultra Key, deviation by deviation |

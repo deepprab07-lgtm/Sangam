@@ -301,7 +301,11 @@ describe('AI job tools (standalone server)', () => {
 
     // The voiceover is in the bin — and NOT on the timeline (placing it is an
     // explicit apply_edits add_clip, never a side effect of generating it).
-    const media = json<Array<{ id: string; kind: string }>>(await call('list_media'));
+    // list_media answers { media, offlineCount, relinkCandidates? } — an
+    // object, not the bare array it used to be. That change broke this line
+    // and nothing else caught it, which is the whole argument for a test that
+    // reads a tool's result the way a caller does.
+    const { media } = json<{ media: Array<{ id: string; kind: string }> }>(await call('list_media'));
     expect(media.some((m) => m.id === result.newMediaId && m.kind === 'audio')).toBe(true);
     const summary = json<{ tracks: Array<{ clips: unknown[] }> }>(await call('get_project_summary'));
     expect(summary.tracks.every((t) => t.clips.length === 0)).toBe(true);

@@ -157,6 +157,21 @@ export interface MediaItem {
   /** Optional proxy path (relative), produced for oversized or heavy files. */
   proxy?: string;
   /**
+   * File size at import, in bytes. Absent on virtual kinds and on documents
+   * written before this field existed.
+   *
+   * Its job is RELINKING (docs/engineering/media.md): when a project's paths
+   * stop resolving — a renamed folder, a new drive letter, a hand-off to
+   * somebody else — a same-named file of the same size is as close to
+   * certainty as a filesystem gets, and a same-named file of a DIFFERENT size
+   * is probably the right clip re-encoded, which the person relinking should
+   * be told rather than have silently swapped in.
+   *
+   * Not a content hash: hashing a 5 GB file at import would cost minutes, and
+   * this is a disambiguator rather than a proof.
+   */
+  sizeBytes?: number;
+  /**
    * What this source is encoded in. Absent means `unknown` — the honest
    * default, because a wrongly assumed log curve looks far worse than an
    * un-tagged clip.

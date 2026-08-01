@@ -33,6 +33,8 @@ import {
   createTemplate,
   cuesToWords,
   ffmpegBin,
+  findRelinkCandidates,
+  mediaOnline,
   matchClipColor,
   parseSubtitles,
   remapWordsToTimeline,
@@ -354,10 +356,11 @@ export function createHandlers(state: HostState): CommandHandlers {
       );
     }),
 
-    list_media: guarded(async (_args: Args<'list_media'>) => {
+    list_media: guarded(async (args: Args<'list_media'>) => {
       const s = requireSession(state);
+      const doc = s.store.doc;
       return {
-        media: Object.values(s.store.doc.media).map((item) => ({
+        media: Object.values(doc.media).map((item) => ({
           id: item.id,
           path: item.path,
           kind: item.kind,
@@ -366,7 +369,17 @@ export function createHandlers(state: HostState): CommandHandlers {
           hasProxy: item.proxy !== undefined,
           ...(item.width !== undefined ? { width: item.width } : {}),
           ...(item.height !== undefined ? { height: item.height } : {}),
+          // Checked, not stored: "offline" is a fact about the filesystem
+          // right now, and writing it into the document would go stale the
+          // moment somebody plugs the drive back in.
+          online: mediaOnline(item),
+          ...(item.sizeBytes !== undefined ? { sizeBytes: item.sizeBytes } : {}),
         })),
+        // Only when asked. Walking a folder is not free, and the answer is
+        // useless unless something is actually missing.
+        ...(typeof args.searchDir === 'string' && args.searchDir !== ''
+          ? { relinkCandidates: findRelinkCandidates(doc, args.searchDir) }
+          : {}),
       };
     }),
 

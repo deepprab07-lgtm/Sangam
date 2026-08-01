@@ -245,6 +245,21 @@ export const editOpInput = z.discriminatedUnion('op', [
       ),
   }),
   z.object({
+    op: z.literal('relink_media'),
+    opId,
+    media: z.string(),
+    path: z
+      .string()
+      .min(1)
+      .describe('The replacement file, absolute or relative to the project directory.'),
+    sizeBytes: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('The new file’s size, so the NEXT relink can tell an exact match from a re-encode.'),
+  }),
+  z.object({
     op: z.literal('add_effect'),
     opId,
     clip: z.string(),
@@ -675,6 +690,16 @@ export function toEditOp(input: EditOpInput): EditOp {
     case 'unlink_clips': {
       const out: Extract<EditOp, { op: 'unlink_clips' }> = { op: 'unlink_clips', clips: input.clips };
       if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'relink_media': {
+      const out: Extract<EditOp, { op: 'relink_media' }> = {
+        op: 'relink_media',
+        media: input.media,
+        path: input.path,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.sizeBytes !== undefined) out.sizeBytes = input.sizeBytes;
       return out;
     }
     case 'set_clip_props': {

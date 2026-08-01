@@ -16,15 +16,29 @@ const harness = vi.hoisted(() => {
   const sent: Array<{ cmd: string; args: Record<string, unknown> }> = [];
   const pendingThumbs: Array<(png: string) => void> = [];
   const jobs = { state: 'done' as 'running' | 'done' };
-  return { sent, pendingThumbs, jobs };
+  const state = { offline: false };
+  return { sent, pendingThumbs, jobs, state };
 });
 
 const MEDIA = [
-  { id: 'm_a', path: '/f/wedding baraat.mp4', kind: 'video', durationSeconds: 62.5, hasAudio: true, hasProxy: false, width: 3840, height: 2160 },
-  { id: 'm_b', path: '/f/temple drone.mp4', kind: 'video', durationSeconds: 18, hasAudio: false, hasProxy: true, width: 1920, height: 1080 },
-  { id: 'm_c', path: '/f/dhol loop.wav', kind: 'audio', durationSeconds: 30, hasAudio: true, hasProxy: false },
-  { id: 'm_adj', path: 'sangam://adjustment', kind: 'adjustment', durationSeconds: 99999, hasAudio: false, hasProxy: false },
+  { id: 'm_a', path: '/f/wedding baraat.mp4', kind: 'video', durationSeconds: 62.5, hasAudio: true, hasProxy: false, width: 3840, height: 2160, online: true },
+  { id: 'm_b', path: '/f/temple drone.mp4', kind: 'video', durationSeconds: 18, hasAudio: false, hasProxy: true, width: 1920, height: 1080, online: true },
+  { id: 'm_c', path: '/f/dhol loop.wav', kind: 'audio', durationSeconds: 30, hasAudio: true, hasProxy: false, online: true },
+  { id: 'm_adj', path: 'sangam://adjustment', kind: 'adjustment', durationSeconds: 99999, hasAudio: false, hasProxy: false, online: true },
 ];
+
+/**
+ * The drive moved. Everything about this item is intact except its path.
+ *
+ * Opt-in rather than always present, so the counts every other test asserts
+ * ("3 of 3", "Proxy all (1)") stay what they were — a fixture change that
+ * quietly rewrites six unrelated expectations is a fixture change nobody can
+ * review.
+ */
+const OFFLINE_ITEM = {
+  id: 'm_gone', path: '/f/beach b-roll.mp4', kind: 'video', durationSeconds: 12,
+  hasAudio: true, hasProxy: false, width: 1920, height: 1080, online: false, sizeBytes: 4096,
+};
 
 vi.mock('../src/ui/api.ts', () => {
   class ApiError extends Error {
@@ -64,7 +78,17 @@ vi.mock('../src/ui/api.ts', () => {
           transitions: [],
         };
       case 'list_media':
-        return { media: MEDIA };
+        return {
+          media: harness.state.offline ? [...MEDIA, OFFLINE_ITEM] : MEDIA,
+          ...(typeof args.searchDir === 'string' && args.searchDir !== ''
+            ? {
+                relinkCandidates: [
+                  { media: 'm_gone', path: '/moved/beach b-roll.mp4', match: 'exact', sizeBytes: 4096, expectedBytes: 4096 },
+                  { media: 'm_gone', path: '/moved/proxies/beach b-roll.mp4', match: 'name', sizeBytes: 900, expectedBytes: 4096 },
+                ],
+              }
+            : {}),
+        };
       case 'get_media_thumbnail':
         return await new Promise((resolve) => {
           harness.pendingThumbs.push((png: string) =>
@@ -116,6 +140,7 @@ const cmds = (name: string): Array<Record<string, unknown>> =>
   harness.sent.filter((s) => s.cmd === name).map((s) => s.args);
 
 beforeEach(() => {
+  harness.state.offline = false;
   harness.sent.length = 0;
   harness.pendingThumbs.length = 0;
   harness.jobs.state = 'done';
@@ -233,5 +258,45 @@ describe('MediaWorkspace', () => {
     await waitFor(() => expect(cmds('apply_edits').length).toBeGreaterThan(0));
     const first = cmds('apply_edits')[0]?.ops as Array<Record<string, unknown>>;
     expect(first[0]).toMatchObject({ op: 'add_track', kind: 'audio' });
+  });
+
+  it('badges a missing file, finds a replacement in a folder, and relinks with one op', async () => {
+    /*
+     * "Move a drive and every project breaks", end to end through the UI.
+     *
+     * What this pins beyond the happy path: a same-named file of a DIFFERENT
+     * size is offered but LABELLED, because using it silently would make the
+     * cut play different frames — and nobody would know until they watched it.
+     */
+    harness.state.offline = true;
+    await renderWorkspace();
+
+    // The badge is on the card, so it is visible without opening anything.
+    expect(await screen.findByText('OFFLINE')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('beach b-roll.mp4'));
+    const dirInput = await screen.findByLabelText('Search folder');
+    fireEvent.change(dirInput, { target: { value: '/moved' } });
+    fireEvent.click(screen.getByRole('button', { name: /Find replacement/ }));
+
+    await waitFor(() => {
+      expect(harness.sent.some((e) => e.cmd === 'list_media' && e.args['searchDir'] === '/moved')).toBe(true);
+    });
+
+    // Both candidates, with the size mismatch spelled out on the second.
+    expect(await screen.findByText('same name and size')).toBeTruthy();
+    expect(screen.getByText(/DIFFERENT size/)).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Relink' })[0]!);
+    await waitFor(() => {
+      const call = harness.sent.find((e) => e.cmd === 'apply_edits');
+      expect(call).toBeTruthy();
+      expect((call!.args['ops'] as Array<Record<string, unknown>>)[0]).toMatchObject({
+        op: 'relink_media',
+        media: 'm_gone',
+        path: '/moved/beach b-roll.mp4',
+        sizeBytes: 4096,
+      });
+    });
   });
 });

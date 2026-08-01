@@ -5,6 +5,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { stat } from 'node:fs/promises';
 import {
@@ -100,6 +101,14 @@ export async function probeMedia(path: string): Promise<Omit<MediaItem, 'id'>> {
   };
   if (video?.width) item.width = video.width;
   if (video?.height) item.height = video.height;
+  // Recorded at import so a relink can tell "the same file, moved" from "a
+  // re-encode with the same name" (see MediaItem.sizeBytes). Best-effort: a
+  // path ffprobe could read but stat cannot is not worth failing an import.
+  try {
+    item.sizeBytes = statSync(path).size;
+  } catch {
+    /* leave absent */
+  }
   const fps = parseFrameRate(video?.r_frame_rate);
   if (fps && kind === 'video') item.fps = fps;
   return item;

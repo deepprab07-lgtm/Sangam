@@ -20,6 +20,8 @@ import {
   DocumentError,
   TemplateError,
   applySgfxRuntime,
+  findRelinkCandidates,
+  mediaOnline,
   ffmpegBin,
   ffprobeBin,
   cuesToWords,
@@ -341,11 +343,41 @@ export function createServer(): McpServer {
   server.registerTool(
     'list_media',
     {
-      description: 'All imported media: id, path, kind, duration, dimensions, fps, hasAudio.',
+      description:
+        'All imported media: id, path, kind, duration, dimensions, fps, hasAudio — and ONLINE, ' +
+        'which is whether the file is still where the project thinks it is. A renamed folder, a ' +
+        'new drive letter or a hand-off without the footage leaves a project that opens fine and ' +
+        'renders red MEDIA OFFLINE cards. Pass searchDir and the answer also carries ' +
+        'relinkCandidates: files in that folder whose name matches a missing one, marked "exact" ' +
+        '(same name AND size) or "name" (same name, different size — probably a re-encode, so say ' +
+        'so before using it). Fix with apply_edits { op: "relink_media", media, path }.',
+      inputSchema: {
+        searchDir: z
+          .string()
+          .optional()
+          .describe('Folder to search for replacements. Omit to skip the search entirely.'),
+      },
     },
-    guarded(async () =>
-      jsonResult(Object.values(requireSession().store.doc.media).map(mediaSummary)),
-    ),
+    guarded(async (args: { searchDir?: string | undefined } | undefined) => {
+      // `args` really can be undefined: a client calling this tool with no
+      // arguments at all sends none, and reading `.searchDir` off undefined
+      // throws inside `guarded`, which then reports it as whatever error came
+      // out — a confusing message for a call that was perfectly valid.
+      const searchDir = args?.searchDir;
+      const doc = requireSession().store.doc;
+      const media = Object.values(doc.media).map((item) => ({
+        ...mediaSummary(item),
+        online: mediaOnline(item),
+      }));
+      const offline = media.filter((m) => !m.online);
+      return jsonResult({
+        media,
+        offlineCount: offline.length,
+        ...(searchDir !== undefined && searchDir !== ''
+          ? { relinkCandidates: findRelinkCandidates(doc, searchDir) }
+          : {}),
+      });
+    }),
   );
 
   server.registerTool(

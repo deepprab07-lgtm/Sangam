@@ -19,6 +19,13 @@ export interface MediaListItem {
   hasAudio: boolean;
   /** True when a 720p scrubbing proxy has been generated (make_proxy). */
   hasProxy: boolean;
+  /**
+   * False when the file is GONE — a renamed folder, a new drive letter, a
+   * project handed over without its footage. Checked at call time rather than
+   * stored, so plugging the drive back in fixes it without an edit.
+   */
+  online: boolean;
+  sizeBytes?: number;
   width?: number;
   height?: number;
 }
@@ -57,6 +64,10 @@ export function useMediaList(): {
             durationSeconds: m.durationSeconds,
             hasAudio: m.hasAudio,
             hasProxy: m.hasProxy,
+            // `?? true` so a host that predates the field does not paint the
+            // whole bin red.
+            online: m.online ?? true,
+            ...(m.sizeBytes !== undefined ? { sizeBytes: m.sizeBytes } : {}),
             ...(m.width !== undefined ? { width: m.width } : {}),
             ...(m.height !== undefined ? { height: m.height } : {}),
           })),

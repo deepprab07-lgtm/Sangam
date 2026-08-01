@@ -111,8 +111,21 @@ export interface CommandMap {
     };
     result: TimelineSummary;
   };
+  /**
+   * The bin, plus whether each item's FILE IS STILL THERE.
+   *
+   * `online` is checked at call time rather than stored: it is a fact about
+   * the filesystem right now, and writing it into the document would go stale
+   * the moment somebody plugs the drive back in.
+   *
+   * Pass `searchDir` when something is offline and the answer carries
+   * `relinkCandidates` — files in that folder whose base name matches a
+   * missing one. Feed them to `apply_edits` `relink_media`. Omit it and no
+   * folder is walked, because the search is not free and the answer is
+   * useless unless something is actually missing.
+   */
   list_media: {
-    args: Record<string, never>;
+    args: { searchDir?: string };
     result: {
       media: Array<{
         id: string;
@@ -124,6 +137,18 @@ export interface CommandMap {
         hasAudio: boolean;
         /** True when a 720p scrubbing proxy has been generated (make_proxy). */
         hasProxy: boolean;
+        /** False when the file is gone. Virtual kinds are always true. */
+        online: boolean;
+        /** File size at import, when the document records one. */
+        sizeBytes?: number;
+      }>;
+      relinkCandidates?: Array<{
+        media: string;
+        path: string;
+        /** 'exact' = same name AND size; 'name' = same name, different size. */
+        match: 'exact' | 'name';
+        sizeBytes: number;
+        expectedBytes?: number;
       }>;
     };
   };

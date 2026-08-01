@@ -657,6 +657,33 @@ export type EditOp =
     }
   | {
       /**
+       * Point a media item at a different file — RELINKING.
+       *
+       * The answer to "move a drive and every project breaks": the timeline,
+       * the grades and the captions are all fine, and only the path is wrong.
+       * An EDIT OP rather than a tool of its own, because pointing a project
+       * at different footage is a document change and belongs in the same
+       * undo history as a trim.
+       *
+       * Only the PATH moves. Duration, dimensions and frame rate stay as the
+       * document has them, so every clip keeps its in-points and nothing
+       * ripples; if the new file is shorter, `validateDocument` says so with
+       * `clip.source_out_of_bounds` rather than this op guessing. The caller
+       * that wants the technical facts refreshed re-probes and sets them.
+       */
+      op: 'relink_media';
+      opId?: string;
+      media: string;
+      /** The replacement file. Absolute, or relative to the project dir. */
+      path: string;
+      /**
+       * The new file's size, when the caller knows it. Stored so the NEXT
+       * relink can tell an exact match from a same-named re-encode.
+       */
+      sizeBytes?: number;
+    }
+  | {
+      /**
        * Open a different timeline for editing. See SangamDocument.activeSequence
        * for why this is a document change rather than host state.
        */
@@ -1061,6 +1088,12 @@ function shiftClipMarkers(doc: SangamDocument, clipId: string, delta: RationalTi
 function resortTrack(doc: SangamDocument, track: Track): void {
   track.clips = trackClipsSorted(doc, track).map((c) => c.id);
 }
+
+/**
+ * Media kinds that have no file behind them. Shared by relink (nothing to
+ * point at) and by the offline check (nothing to lose).
+ */
+const VIRTUAL_MEDIA_KINDS = new Set(['adjustment', 'text', 'shape', 'solid', 'sequence']);
 
 /**
  * The document's singleton virtual media for a source-less layer kind
@@ -1508,6 +1541,26 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       return result;
     }
 
+    case 'relink_media': {
+      const media = doc.media[op.media];
+      if (!media) fail('media.unknown', `/media/${op.media}`, `unknown media ${op.media}`);
+      if (typeof op.path !== 'string' || op.path.trim() === '') {
+        fail('media.bad_path', `/media/${op.media}`, 'relink needs a non-empty path');
+      }
+      // A virtual layer has no file to lose and no file to point at. Relinking
+      // one would write a path nothing reads and quietly break the invariant
+      // that `kind === 'text'` implies `path === 'text'`.
+      if (VIRTUAL_MEDIA_KINDS.has(media!.kind)) {
+        fail(
+          'media.virtual',
+          `/media/${op.media}`,
+          `${media!.kind} media has no file to relink — it is generated, not imported`,
+        );
+      }
+      media!.path = op.path;
+      if (op.sizeBytes !== undefined) media!.sizeBytes = op.sizeBytes;
+      return result;
+    }
     case 'set_media_props': {
       const media = doc.media[op.media];
       if (!media) fail('media.unknown', `/media/${op.media}`, `unknown media ${op.media}`);

@@ -160,6 +160,8 @@ export const SANGAM_SCHEMA_V2 = {
           fps: positiveRationalTime,
           hasAudio: { type: 'boolean' },
           proxy: { type: 'string' },
+          /** File size at import; the relink disambiguator. See types.ts. */
+          sizeBytes: { type: 'integer', minimum: 0 },
           inputSpace: {
             enum: ['unknown', 'rec709', 'srgb', 'slog3', 'vlog', 'clog3', 'hlg', 'pq'],
           },

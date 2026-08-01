@@ -1201,3 +1201,39 @@ changelog written from commit subjects would lose.
     + 15 golden cases. `engine/test/mastering-export.test.ts` measures alpha
     out of the ENCODED FILE at two points, and pins that an ordinary export is
     still opaque everywhere.
+
+- **2026-08-01 (relink): a moved drive stops being fatal.** `feature-spec.md`
+  ranked this tenth with the reason in six words — "move a drive and every
+  project breaks" — and the failure is total and quiet: the project opens, the
+  timeline is intact, every grade and caption is where it was, and nothing
+  renders. Full account in `docs/engineering/media.md`.
+  - **Knowing** is a filesystem check (`mediaOnline`), never a document field:
+    storing "offline" would go stale the moment somebody plugs the drive back
+    in. Virtual kinds are always online — a title has no file to lose.
+  - **Finding** walks a folder the user names, matching BASENAME and then
+    reporting whether the SIZE agrees. `exact` (name and size) versus `name`
+    (probably a re-encode) is the whole point: swapping in a re-encode silently
+    gives a cut that plays different frames, and nobody finds out until they
+    watch it. `MediaItem.sizeBytes` is recorded at import to make that
+    distinction possible — not a hash, because hashing 5 GB at import costs
+    minutes and this is a disambiguator, not a proof.
+  - **Doing** is an EDIT OP, `relink_media`, so it is transactional, undoable,
+    and costs NO tool slot. Only the path moves: duration and dimensions stay
+    as the document has them, so no clip ripples, and a shorter replacement is
+    reported by `validateDocument` rather than guessed at here.
+  - **A missing file now renders a MEDIA OFFLINE card** naming it — the
+    design-system red on near-black, in the frame server and the export alike,
+    the way Premiere does it. Failing the whole render on one bad path is
+    defensible and useless: an editor needs to see WHICH shot is missing and
+    WHERE. The export warns with the path, because "3 clips were offline" tells
+    somebody there is a problem and the path tells them which drive to plug in.
+  - The Media workspace badges an offline item red on its card and offers
+    search-and-relink in the inspector, with the size mismatch spelled out.
+  - **A shape change worth remembering.** `list_media` answered with a bare
+    ARRAY in the standalone MCP server and an object from the host command;
+    adding `relinkCandidates` moved the tool to the object shape and broke two
+    callers that indexed it directly. A tool's RESULT SHAPE is an API, and the
+    only thing that caught it was a test that consumes the tool the way a
+    caller does. Both modes now agree with the host command.
+  - 1243 TS tests (89 formats + 561 engine + 129 mcp + 464 desktop, 1 skipped)
+    + 15 golden cases. `docs/engineering/media.md` is new.

@@ -249,6 +249,14 @@ clip that is cut, `mattes` on the clip doing the cutting. That second key is
 not decoration. Without it a layer that is on top, unmuted and full of picture
 draws nothing, and an agent looking at the frame has no way to tell a matte
 from a bug.
+Relinking added **no tool either**, the same way: `list_media` gained an
+optional `searchDir` (so "what is missing, and what could replace it" is one
+call), and the fix itself is `apply_edits { op: 'relink_media' }` — a document
+change belongs in the same undo history as a trim. That did move `list_media`'s
+result from a bare array to `{ media, offlineCount, relinkCandidates? }`,
+matching the host command's long-standing shape; **a tool's result shape is an
+API**, and the change broke two callers before a test that consumes the tool
+the way a caller does caught it.
 The four `*_mcp_*` host commands added **none** — `set_mcp_enabled` is
 deliberately not a tool, and the other three are UI-only for the
 `get_waveform` reason: an agent has no use for a switch it must not touch.

@@ -35,7 +35,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import {
   add,
@@ -83,6 +83,7 @@ import {
   buildTextLayerSteps,
   effectStage,
   fixedDraw,
+  escapeDrawtext,
   filterPath,
   shapeFiltersAnimated,
   shapeRasterParams,
@@ -111,6 +112,7 @@ function dumpFilters(where: string, filters: string[]): void {
   for (const f of filters) console.error(`  ${f}`);
 }
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
+import { mediaOnline } from '../media-link.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
   compressSeries,
@@ -156,6 +158,36 @@ const execFileAsync = promisify(execFile);
  */
 const alphaOverlayOpts = (alphaOut: boolean): string =>
   alphaOut ? ':format=yuv444:alpha=straight' : '';
+
+/**
+ * The MEDIA OFFLINE card: a lavfi source that stands in for a file that is
+ * not there.
+ *
+ * Premiere's behaviour, and it is the right one. Failing the whole render on
+ * one bad path is technically defensible and useless — an editor needs to SEE
+ * which shot is missing and where it sits, and a project handed over without
+ * its footage would otherwise show nothing at all. The design system's red
+ * (#E5484D) because this is an error state, and the FILE NAME on it because
+ * "something is missing" is not actionable and "beach-b-roll.mp4 is missing"
+ * is.
+ */
+function offlineCard(w: number, h: number, path: string, fps: { num: number; den: number }): string {
+  const font = defaultFontFile();
+  const name = basename(path);
+  const border = Math.max(2, Math.round(Math.min(w, h) / 90));
+  const title = Math.max(12, Math.round(h / 11));
+  const sub = Math.max(9, Math.round(h / 22));
+  const draw = (text: string, size: number, dy: string): string =>
+    `drawtext=${font === null ? '' : `fontfile='${filterPath(font)}':`}` +
+    `text='${escapeDrawtext(text)}':fontcolor=0xE5484D:fontsize=${size}:` +
+    `x=(w-text_w)/2:y=(h-text_h)/2${dy}`;
+  return [
+    `color=c=0x1A0C0E:s=${w}x${h}:r=${fps.num}/${fps.den}`,
+    `drawbox=x=${border}:y=${border}:w=${w - 2 * border}:h=${h - 2 * border}:color=0xE5484D:t=${border}`,
+    draw('MEDIA OFFLINE', title, `-${Math.round(title * 0.8)}`),
+    draw(name, sub, `+${Math.round(title * 0.7)}`),
+  ].join(',');
+}
 
 /**
  * A renderer failure with a machine-readable code, so callers (the command
@@ -1757,6 +1789,15 @@ export class FfmpegRenderer implements Renderer {
         return path;
       };
 
+      /**
+       * Media whose file was missing when this frame was built.
+       *
+       * Collected rather than thrown, so one bad path does not cost the whole
+       * render — and reported, so nobody has to notice a red card to learn
+       * that a shot is gone.
+       */
+      const offlineSeen = new Set<string>();
+
       const addClipInput = async (
         clip: (typeof doc.clips)[string],
         media: MediaItem,
@@ -1783,6 +1824,24 @@ export class FfmpegRenderer implements Renderer {
           args.push(
             '-f', 'lavfi', '-i',
             `color=c=black@${media.kind === 'solid' ? 1 : 0}:s=${seqW}x${seqH}:r=${fps.num}/${fps.den},format=rgba`,
+          );
+          return inputIndex++;
+        }
+        /*
+         * OFFLINE MEDIA. The file is not there — a renamed folder, a new drive
+         * letter, a project handed over without its footage.
+         *
+         * The frame renders anyway, with a red-bordered card naming the file,
+         * exactly the way Premiere shows MEDIA OFFLINE. Failing the whole
+         * render instead would be technically defensible and useless: an
+         * editor needs to SEE which shot is missing and where, and a project
+         * with one bad path would otherwise show nothing at all.
+         */
+        if (!mediaOnline(media)) {
+          offlineSeen.add(media.id);
+          args.push(
+            '-f', 'lavfi',
+            '-i', offlineCard(seqW, seqH, media.path, fps),
           );
           return inputIndex++;
         }
@@ -2227,6 +2286,8 @@ export class FfmpegRenderer implements Renderer {
     const colorNotes = colorWarnings(doc, seq);
     /** Layer-level limits (per-character layout fallbacks, unrenderable props). */
     const layerWarnings: string[] = [];
+    /** Media whose file was missing; a red card stands in and this says so. */
+    const offlineSeen = new Set<string>();
 
     /*
      * Effects nothing in this build can render.
@@ -2301,6 +2362,20 @@ export class FfmpegRenderer implements Renderer {
           const idx = nextInput++;
           inputIndexByClip.set(clip.id, idx);
           return idx;
+        }
+        // OFFLINE: the file is gone. Same red card the frame server draws,
+        // and the export WARNS by name — an export that quietly replaced a
+        // shot with black is a file somebody delivers.
+        if (!mediaOnline(media)) {
+          offlineSeen.add(media.id);
+          args.push(
+            '-f', 'lavfi',
+            '-t', sec(clip.dur),
+            '-i', offlineCard(seqW, seqH, media.path, fps),
+          );
+          const off = nextInput++;
+          inputIndexByClip.set(clip.id, off);
+          return off;
         }
         if (media.kind === 'image') {
           args.push('-loop', '1', '-t', sec(clip.dur), '-i', media.path);
@@ -2911,6 +2986,7 @@ export class FfmpegRenderer implements Renderer {
         ...(bakedAnimations.length > 0 ||
         layerWarnings.length > 0 ||
         nestWarnings.length > 0 ||
+        offlineSeen.size > 0 ||
         colorNotes.length > 0
           ? {
               warnings: [
@@ -2918,6 +2994,14 @@ export class FfmpegRenderer implements Renderer {
                   ...bakedAnimations.map((p) => `animation baked: ${p}`),
                   ...layerWarnings,
                   ...nestWarnings,
+                  // Named, not counted. "3 clips were offline" tells an editor
+                  // there is a problem; the paths tell them where the drive is.
+                  ...[...offlineSeen].map(
+                    (id) =>
+                      `MEDIA OFFLINE: ${doc.media[id]?.path ?? id} was not found, so a red ` +
+                      'placeholder card was rendered in its place. Relink it (apply_edits ' +
+                      'relink_media) and export again.',
+                  ),
                   ...colorNotes.map((c: string) => `colour: ${c}`),
                 ]),
               ],
