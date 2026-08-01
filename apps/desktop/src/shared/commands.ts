@@ -924,6 +924,73 @@ export interface CommandMap {
       entry: { command: string; args: string[]; env: Record<string, string> };
     };
   };
+  /**
+   * What shell is this window running in, and what can it therefore do?
+   *
+   * UI-ONLY, like get_media_thumbnail and get_waveform: neither MCP mode
+   * registers it and it is not in `HOST_SCRIPT_COMMANDS`. An agent has no use
+   * for it — it never draws a first-run panel — and the one capability it
+   * describes (a native modal folder picker) is deliberately NOT on the
+   * command API at all. The picker rides its own Electron IPC channel
+   * (`sangam:pick-directory`, electron/preload.cjs) precisely so that nothing
+   * reaching the loopback HTTP server can pop a modal dialog on the user's
+   * screen.
+   *
+   * The window asks the HOST rather than sniffing for `window.sangam` because
+   * these are facts about the PROCESS, and the process is the only thing that
+   * knows them (apps/desktop/src/host/shell.ts, and the `uiTransport`
+   * precedent it derives).
+   */
+  get_shell_info: {
+    args: Record<string, never>;
+    result: {
+      /** 'unknown' in a process that declared nothing — tests, embedders. */
+      kind: 'electron' | 'browser' | 'unknown';
+      /** True only when a native folder chooser really is behind the bridge. */
+      canPickDirectory: boolean;
+      /** Where this machine keeps projects, or null when it cannot be worked out. */
+      projectsDir: string | null;
+      /** A free `<projectsDir>/Sangam Project N` — suggested, never imposed. */
+      suggestedProjectDir: string | null;
+      /**
+       * A directory named by SANGAM_PROJECT_DIR. It beats "reopen the last
+       * project": when the environment says which project to open, the app
+       * must not quietly open a different one.
+       */
+      envProjectDir: string | null;
+      /** Why that directory is not open. The shell has already finished trying. */
+      envProjectError: string | null;
+      /** The project open right now, or null. Same field poll_state reports. */
+      project: string | null;
+    };
+  };
+  /**
+   * Look at directories WITHOUT opening them — what the recent-projects list
+   * needs so it can prune entries whose folder is gone instead of showing dead
+   * links, and what "New project…" uses to notice that the chosen folder
+   * already holds a project before it tries to create one over it.
+   *
+   * UI-only, and read-only: it stats and parses, it never mutates and never
+   * changes the active session. Recents live in the person's browser storage
+   * (src/ui/prefs.ts, beside the language and UI-scale settings), and a browser
+   * cannot stat a folder — this is the host half of that.
+   */
+  probe_project_dirs: {
+    args: { directories: string[] };
+    result: {
+      projects: Array<{
+        /** Resolved absolute path — what the caller passed, canonicalized. */
+        directory: string;
+        state: 'ok' | 'missing' | 'not_a_project' | 'unreadable';
+        /** The project's own name when project.sangam parsed; else null. */
+        name: string | null;
+        /** project.sangam's mtime, ISO 8601, or null. */
+        modified: string | null;
+        /** Present only on 'unreadable', and says what went wrong. */
+        message?: string;
+      }>;
+    };
+  };
   /** Serve a project-relative file (media previews) as base64 — dev-host only helper. */
   read_preview_file: {
     args: { path: string };

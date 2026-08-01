@@ -77,6 +77,7 @@ import {
   type McpServerEntry,
 } from './claude-desktop.ts';
 import { McpBridgeError, noBridgeStatus, type McpBridge } from './mcp-bridge.ts';
+import { probeProjectDir, suggestProjectDir, unknownShell, type ShellInfo } from './shell.ts';
 import type { CommandError, CommandMap, CommandName, CommandResponse } from '../shared/commands.ts';
 
 /**
@@ -121,6 +122,17 @@ export interface HostState {
    * inventing a state. See src/host/mcp-bridge.ts.
    */
   mcp?: McpBridge;
+  /**
+   * What kind of shell owns this process, declared by whoever owns it:
+   * electron/main.cjs says 'electron' (native dialogs, IPC to the window),
+   * dev-server.ts's CLI says 'browser'. Undefined in a process that declared
+   * nothing, and `get_shell_info` then answers 'unknown' rather than guessing.
+   *
+   * Same shape of declaration as `mcp`'s `uiTransport`, and for the same
+   * reason — in fact the two are derived from ONE field so they cannot drift
+   * (src/host/shell.ts).
+   */
+  shell?: ShellInfo;
 }
 
 /** Commands whose success means the document (or active project) changed. */
@@ -1130,6 +1142,47 @@ export function createHandlers(state: HostState): CommandHandlers {
         project: state.session ? state.session.directory : null,
         aiWorker,
       };
+    }),
+
+    /**
+     * The shell's own declaration (src/host/shell.ts), plus the two things
+     * derived from it that a first-run panel needs: where to suggest putting a
+     * new project, and whether a directory was forced on us by the
+     * environment.
+     *
+     * NOT session-scoped, like check_health and list_models — it is asked
+     * precisely when no project is open.
+     */
+    get_shell_info: guarded(async (_args: Args<'get_shell_info'>) => {
+      const shell = state.shell ?? unknownShell();
+      // Suggested only when we know where projects go, and computed at call
+      // time so the number moves on as folders get used.
+      const suggested =
+        shell.projectsDir !== null ? await suggestProjectDir(shell.projectsDir) : null;
+      return {
+        kind: shell.kind,
+        canPickDirectory: shell.canPickDirectory,
+        projectsDir: shell.projectsDir,
+        suggestedProjectDir: suggested,
+        envProjectDir: shell.envProjectDir,
+        envProjectError: shell.envProjectError,
+        project: state.session ? state.session.directory : null,
+      };
+    }),
+
+    /**
+     * Read-only look at directories the UI already knows about. Capped, so a
+     * corrupt recents list cannot turn one command into thousands of stats.
+     */
+    probe_project_dirs: guarded(async (args: Args<'probe_project_dirs'>) => {
+      const list = Array.isArray(args.directories) ? args.directories : [];
+      if (list.some((d) => typeof d !== 'string')) {
+        throw new HostError('bad_args', 'probe_project_dirs needs { directories: string[] }');
+      }
+      if (list.length > 50) {
+        throw new HostError('bad_args', `probe_project_dirs takes at most 50 directories, got ${list.length}`);
+      }
+      return { projects: await Promise.all(list.map((d) => probeProjectDir(d))) };
     }),
 
     /**

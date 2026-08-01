@@ -1,8 +1,9 @@
 /**
  * User preferences that belong to the person, not the project: whether the
- * first-run setup has been completed, and the default transcription language
- * pair. Project-scoped state lives in the .sangam document; this is the small
- * set of choices a user makes once and expects the app to remember.
+ * first-run setup has been completed, the default transcription language
+ * pair, and which projects they have had open. Project-scoped state lives in
+ * the .sangam document; this is the small set of choices a user makes once and
+ * expects the app to remember.
  *
  * localStorage may be unavailable (Electron with storage disabled, private
  * contexts, tests) — every read falls back to the default and every write is
@@ -33,6 +34,7 @@ const KEYS = {
   reducedMotion: 'sangam.reducedMotion',
   uiScale: 'sangam.uiScale',
   uiLanguage: 'sangam.uiLanguage',
+  recentProjects: 'sangam.recentProjects.v1',
 } as const;
 
 /** Fired when any preference changes, so live UI can react without a reload. */

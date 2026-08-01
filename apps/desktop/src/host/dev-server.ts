@@ -26,6 +26,7 @@ import { applyModelEnv } from './models.ts';
 import { applyFontRuntime } from './fonts-runtime.ts';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
 import { createMcpBridge } from './mcp-bridge.ts';
+import { defaultProjectsDir, uiTransportFor } from './shell.ts';
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 /** Import cap per Doc 01 §4.4 — ≤5 GB per file. */
@@ -50,6 +51,16 @@ export interface DevServerHandle {
   server: Server;
   port: number;
   state: HostState;
+  /**
+   * Why `projectDir` is not open, when one was asked for and could not be
+   * opened OR created. Null when there was nothing to open or it worked.
+   *
+   * It used to be enough to print this to stderr; it is not, because the
+   * person who set SANGAM_PROJECT_DIR in a shortcut never sees stderr. The
+   * caller folds it into the shell declaration so `get_shell_info` can hand
+   * the sentence to the window.
+   */
+  projectError: string | null;
   /** Close and WAIT for every connection to end — shutdown and tests. */
   close: () => Promise<void>;
   /**
@@ -212,6 +223,7 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
     const fonts = await applyFontRuntime();
     console.error(`sangam-host: ${fonts.summary}`);
   }
+  let projectError: string | null = null;
   if (options.projectDir !== undefined && state.session === null) {
     try {
       state.session = await ProjectSession.open(options.projectDir);
@@ -233,16 +245,16 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
             `sangam-host: created new project "${name}" at ${resolve(options.projectDir)} (1080x1920 @ 30fps)`,
           );
         } catch (createErr) {
-          console.error(
-            `sangam-host: could not create project at ${options.projectDir}: ` +
-              `${createErr instanceof Error ? createErr.message : String(createErr)} — starting without an active project`,
-          );
+          projectError = `could not create a project at ${resolve(options.projectDir)}: ${
+            createErr instanceof Error ? createErr.message : String(createErr)
+          }`;
+          console.error(`sangam-host: ${projectError} — starting without an active project`);
         }
       } else {
-        console.error(
-          `sangam-host: could not open project at ${options.projectDir}: ` +
-            `${err instanceof Error ? err.message : String(err)} — starting without an active project`,
-        );
+        projectError = `could not open the project at ${resolve(options.projectDir)}: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+        console.error(`sangam-host: ${projectError} — starting without an active project`);
       }
     }
   }
@@ -296,7 +308,7 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
     // soon as their reply is out (the 'finish' hook above).
     server.closeIdleConnections();
   };
-  return { server, port: boundPort, state, close, stopListening };
+  return { server, port: boundPort, state, projectError, close, stopListening };
 }
 
 function parseCliArgs(argv: string[]): { projectDir?: string } {
@@ -317,12 +329,28 @@ if (isMain) {
   startDevServer(projectDir !== undefined ? { projectDir } : {})
     .then((handle) => {
       const { port } = handle;
-      // Declare the UI's transport HONESTLY: in this mode the browser reaches
-      // the engine through THIS server, so the MCP switch must refuse to close
-      // it (mcp-bridge.ts threat model §5). The refusal lives in the host, so
-      // it holds even if a UI offers the control by mistake.
+      // ONE declaration of what this process is (src/host/shell.ts), and both
+      // things that depend on it read it:
+      //
+      //  - `get_shell_info` tells the window there is no native folder picker
+      //    here, so the first-run panel asks for a typed path and says WHY
+      //    rather than offering a button that cannot work. A web page cannot
+      //    be handed a filesystem path; that is a fact about this shell, not a
+      //    missing feature.
+      //  - the MCP bridge's `uiTransport`, which in this mode must be 'http':
+      //    the browser reaches the engine through THIS server, so the switch
+      //    has to refuse to close it (mcp-bridge.ts threat model §5). The
+      //    refusal lives in the host, so it holds even if a UI offers the
+      //    control by mistake.
+      handle.state.shell = {
+        kind: 'browser',
+        canPickDirectory: false,
+        projectsDir: defaultProjectsDir(),
+        envProjectDir: projectDir ?? null,
+        envProjectError: handle.projectError,
+      };
       handle.state.mcp = createMcpBridge({
-        uiTransport: 'http',
+        uiTransport: uiTransportFor(handle.state.shell.kind),
         port,
         listen: async () => {
           throw new Error('the HTTP dev host owns its own server');

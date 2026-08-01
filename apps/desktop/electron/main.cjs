@@ -60,7 +60,7 @@ if (!electron || typeof electron !== 'object' || !electron.app) {
   process.exit(1);
 }
 
-const { app, BrowserWindow, ipcMain } = electron;
+const { app, BrowserWindow, dialog, ipcMain } = electron;
 
 const { pickHostFlavour, hostModuleUrl } = require('./host-flavour.cjs');
 
@@ -131,6 +131,7 @@ async function main() {
   // vertical Short the wedge starts from) and the folder name becomes the
   // project name.
   const projectDir = process.env.SANGAM_PROJECT_DIR;
+  let projectError = null;
   if (projectDir) {
     const opened = await dispatchCommand(handlers, 'open_project', { directory: projectDir });
     if (opened && typeof opened === 'object' && 'error' in opened) {
@@ -146,15 +147,86 @@ async function main() {
         // Both failed: report BOTH reasons. "could not create" alone sends
         // people hunting a permissions problem when the real cause was a
         // corrupt project.sangam that open_project already diagnosed.
-        console.error(
-          `sangam: could not open SANGAM_PROJECT_DIR (${projectDir}): ${opened.error.message}\n` +
-            `sangam: and could not create one there either: ${created.error.message}`,
-        );
+        //
+        // And report them to the WINDOW, not only to stderr: whoever set
+        // SANGAM_PROJECT_DIR in a shortcut never sees stderr, so the app
+        // would open on a first-run panel with no hint that it had been told
+        // to open something and failed. get_shell_info carries this through.
+        projectError =
+          `could not open SANGAM_PROJECT_DIR (${projectDir}): ${opened.error.message}; ` +
+          `and could not create a project there either: ${created.error.message}`;
+        console.error(`sangam: ${projectError}`);
       } else {
         console.error(`sangam: created a new project "${name}" at ${projectDir}`);
       }
     }
   }
+
+  // What this shell is, declared ONCE (src/host/shell.ts): the window reads it
+  // through get_shell_info to decide whether to offer a native folder picker,
+  // and the MCP bridge below derives its uiTransport from the same field so
+  // the two answers to "am I the desktop app?" cannot drift apart.
+  //
+  // The projects folder comes from the OS rather than a guess. getPath can
+  // throw on a stripped-down system, so it falls back to the home directory
+  // the host would have used anyway.
+  const { defaultProjectsDir, uiTransportFor } = await load('shell');
+  let projectsDir;
+  try {
+    projectsDir = path.join(app.getPath('documents'), 'Sangam');
+  } catch {
+    projectsDir = defaultProjectsDir();
+  }
+  state.shell = {
+    kind: 'electron',
+    canPickDirectory: true,
+    projectsDir,
+    envProjectDir: projectDir || null,
+    envProjectError: projectError,
+  };
+
+  /**
+   * The native folder chooser, on its OWN channel rather than as a command.
+   *
+   * The handler map below is also served over loopback HTTP to MCP clients, so
+   * a `pick_directory` command would let anything on that port throw a modal
+   * dialog over the user's editor and block it until someone clicked. This
+   * channel exists only where the window does. See electron/preload.cjs for
+   * the full reasoning.
+   *
+   * The renderer chooses only the words (it is the side that can translate
+   * them); `properties` — the argument that decides what the dialog can do —
+   * is picked here from a two-value mode, so no renderer bug turns a folder
+   * chooser into a file chooser. `createDirectory` is on for a NEW project
+   * because making the folder is part of the act; it is off for Open, where
+   * there is nothing to create.
+   */
+  ipcMain.handle('sangam:pick-directory', async (event, payload) => {
+    try {
+      const options = payload && typeof payload === 'object' ? payload : {};
+      const mode = options.mode === 'new' ? 'new' : 'open';
+      const parent = BrowserWindow.fromWebContents(event.sender);
+      const request = {
+        properties: mode === 'new' ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
+      };
+      if (typeof options.title === 'string' && options.title !== '') request.title = options.title;
+      if (typeof options.buttonLabel === 'string' && options.buttonLabel !== '') {
+        request.buttonLabel = options.buttonLabel;
+      }
+      if (typeof options.defaultPath === 'string' && options.defaultPath !== '') {
+        request.defaultPath = options.defaultPath;
+      }
+      const result = parent
+        ? await dialog.showOpenDialog(parent, request)
+        : await dialog.showOpenDialog(request);
+      const chosen = result.canceled ? null : result.filePaths[0] || null;
+      return { canceled: result.canceled, directory: chosen };
+    } catch (err) {
+      // A dialog that cannot open (no display, a locked-down session) must say
+      // so; a silent null would look like the user pressing Cancel.
+      return { canceled: false, directory: null, error: (err && err.message) || String(err) };
+    }
+  });
 
   ipcMain.handle('sangam:invoke', async (_event, payload) => {
     try {
@@ -195,7 +267,8 @@ async function main() {
           'Unset it and restart Sangam to use the switch.'
         : undefined;
     const bridge = createMcpBridge({
-      uiTransport: 'ipc',
+      // Derived from the shell declaration above, not written a second time.
+      uiTransport: uiTransportFor(state.shell.kind),
       port,
       ...(lockedOff !== undefined ? { lockedOffReason: lockedOff } : {}),
       listen: async (p) => startDevServer({ port: p, state, handlers }),
