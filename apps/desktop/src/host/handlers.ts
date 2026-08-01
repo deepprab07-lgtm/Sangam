@@ -720,22 +720,33 @@ export function createHandlers(state: HostState): CommandHandlers {
      */
     import_captions: guarded(async (args: Args<'import_captions'>) => {
       const s = requireSession(state);
-      if (typeof args.path !== 'string' || args.path.trim() === '') {
-        return commandError('bad_args', 'import_captions needs a "path" to a subtitle file');
+      const hasPath = typeof args.path === 'string' && args.path.trim() !== '';
+      const hasText = typeof args.text === 'string' && args.text.trim() !== '';
+      if (hasPath === hasText) {
+        return commandError(
+          'bad_args',
+          'import_captions needs exactly one of "path" (a file on this machine) or "text" ' +
+            '(the file content, for a browser-picked file)',
+        );
       }
       const styleCheck = captionStyleInput.safeParse(args.style ?? 'karaoke_fill');
       if (!styleCheck.success) {
         return commandError('bad_op', `unknown caption style "${String(args.style)}"`, styleCheck.error.issues);
       }
+      const label = hasPath ? basename(args.path!) : (args.fileName ?? 'subtitles');
       let raw: string;
-      try {
-        raw = await readFile(args.path, 'utf8');
-      } catch (err) {
-        return commandError('captions.unreadable', `could not read ${args.path}: ${(err as Error).message}`);
+      if (hasPath) {
+        try {
+          raw = await readFile(args.path!, 'utf8');
+        } catch (err) {
+          return commandError('captions.unreadable', `could not read ${args.path}: ${(err as Error).message}`);
+        }
+      } else {
+        raw = args.text!;
       }
       let parsed;
       try {
-        parsed = parseSubtitles(raw, { fileName: basename(args.path) });
+        parsed = parseSubtitles(raw, { fileName: label });
       } catch (err) {
         if (err instanceof SubtitleError) return commandError(err.code, err.message);
         throw err;
@@ -758,7 +769,7 @@ export function createHandlers(state: HostState): CommandHandlers {
         ...(args.verticalPosition !== undefined ? { verticalPosition: args.verticalPosition } : {}),
       };
       const { snapshotId, outcome } = await s.applyEdits([op], {
-        description: `import captions from ${basename(args.path)} (${parsed.cues.length} cues)`,
+        description: `import captions from ${label} (${parsed.cues.length} cues)`,
       });
       if (!outcome.ok) {
         return commandError('captions.failed', `add_caption_track failed (snapshot ${snapshotId})`, outcome.issues);

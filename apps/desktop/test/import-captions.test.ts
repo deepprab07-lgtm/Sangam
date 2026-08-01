@@ -93,6 +93,25 @@ describe('import_captions', () => {
     if (isCommandError(res)) expect(res.error.code).toBe('subtitle.unknown_format');
   });
 
+  it('accepts file CONTENT for a browser-picked file, which has no path', async () => {
+    const result = await call('import_captions', {
+      text: SRT,
+      fileName: 'from-the-picker.srt',
+      style: 'minimal',
+    });
+    expect(result.ok).toBe(true);
+    expect(result.format).toBe('srt');
+    expect(result.wordCount).toBe(8);
+  });
+
+  it('refuses both path and text, and neither', async () => {
+    for (const args of [{}, { path: '/tmp/x.srt', text: SRT }]) {
+      const res = await dispatchCommand(handlers, 'import_captions', args);
+      expect(isCommandError(res)).toBe(true);
+      if (isCommandError(res)) expect(res.error.code).toBe('bad_args');
+    }
+  });
+
   it('names the file it could not read', async () => {
     const res = await dispatchCommand(handlers, 'import_captions', {
       path: join(workDir, 'does-not-exist.srt'),

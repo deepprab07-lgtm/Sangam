@@ -401,8 +401,18 @@ export interface CommandMap {
    */
   import_captions: {
     args: {
-      /** Path to the .srt / .vtt / .ass file on the machine running the host. */
-      path: string;
+      /**
+       * Path to the .srt / .vtt / .ass file on the machine running the host.
+       * Exactly one of `path` or `text` — the browser cannot read a path, so
+       * a file picked in the UI arrives as `text` the way a LUT arrives as
+       * base64. Subtitle files are small enough that sending the content
+       * beats staging it on disk first.
+       */
+      path?: string;
+      /** File CONTENT, for a browser-picked file. */
+      text?: string;
+      /** Only used to break a tie when `text`'s content is ambiguous. */
+      fileName?: string;
       style?: string;
       lang?: string;
       verticalPosition?: number;
