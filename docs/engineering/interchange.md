@@ -137,6 +137,30 @@ const result = await writeOtio(doc, '/out/cut.otio', { baseDir: projectDir });
 `OtioExportOptions`: `rate`, `name`, `baseDir`. Both functions are pure apart
 from `writeOtio`'s single `writeFile`; neither touches the document.
 
-**Not yet wired to a command or an MCP tool** — see the hand-off note in the
-session report. A host command (`export_otio { fileName }` → `writeOtio`, echoing
-`warnings` and `dropped`) plus an Export-workspace button is all that is left.
+## Wired
+
+- **Command:** `export_otio { fileName?, rate? }` → `{ path, fileName,
+  durationSeconds, warnings, dropped, roundTrip: false }`. One implementation,
+  `ProjectSession.exportOtio`, shared by the desktop host and the standalone
+  MCP server (the one-command-API rule). **Synchronous** — `toOtio` is a pure
+  walk over the document and takes milliseconds, so putting it behind the job
+  queue would make every caller poll for something already finished.
+- **Never clobbers:** the output is uniquified (`timeline.otio`,
+  `timeline_2.otio`, …) rather than overwritten, the same discipline as media
+  imports and `import_lut`. A one-click handoff must not fail on the second
+  click and must not destroy the `.otio` somebody already sent to an editor.
+- **MCP tool `export_otio` in BOTH modes** (38 standalone / 33 live). Its text
+  result carries the drop list **verbatim** — rendered as one line per drop and
+  then as the raw payload — because what could not cross into OTIO is as much
+  the deliverable as the file: the person opening this in Resolve has to be
+  told. The formatter is `mcp/src/otio-report.ts`, shared so both modes say the
+  same thing. Reasoning in `docs/engineering/mcp.md`.
+
+- **UI:** an Export-workspace button, *"Send to Resolve / Premiere (.otio)"*,
+  next to the primary Export. It renders the drop list as a list rather than a
+  success tick — handing an `.otio` to an editor without saying that the grade,
+  the captions and the keyframes are not in it would be a lie of omission.
+
+Verified over the real running host: an 8 s dev project exported with
+`dropped = [effects(1), animations(2), captions(1)]`, each with its own
+sentence, and a second call landed on `e2e-handoff_2.otio`.

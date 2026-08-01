@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -538,6 +538,113 @@ describe('sangam MCP server', () => {
       await unlink(permission);
     }
   }, 60_000);
+
+  it('exports OpenTimelineIO and reports EVERY drop in the tool text', async () => {
+    // A grade, a crop and a caption track are all things OTIO cannot hold —
+    // the point of the test is that the tool SAYS SO, not that the file exists.
+    await call('apply_edits', {
+      ops: [
+        { op: 'add_effect', clip: clipId, type: 'color.basic', params: { saturation: 20 } },
+        { op: 'set_clip_props', clip: clipId, crop: { left: 0.1, top: 0.1, right: 0.1, bottom: 0.1, radius: 0 } },
+      ],
+    });
+
+    const res = await call('export_otio', { fileName: 'handoff.otio' });
+    expect(res.isError).toBeFalsy();
+    const text = firstText(res);
+    expect(text).toContain('handoff.otio');
+    expect(text).toContain('not a round trip');
+    // The drop list, verbatim: kind, count and what to do about it.
+    expect(text).toContain('effects');
+    expect(text).toContain('crop');
+    const payload = JSON.parse(text.slice(text.lastIndexOf('\n') + 1)) as {
+      path: string;
+      roundTrip: boolean;
+      dropped: Array<{ kind: string; count: number; detail: string }>;
+    };
+    expect(payload.roundTrip).toBe(false);
+    expect(payload.dropped.map((d) => d.kind)).toContain('effects');
+    for (const drop of payload.dropped) {
+      expect(drop.count).toBeGreaterThan(0);
+      expect(drop.detail.length).toBeGreaterThan(0);
+    }
+
+    // The file really is OTIO, and a second export does not clobber the first.
+    const written = JSON.parse(await readFile(payload.path, 'utf8')) as Record<string, unknown>;
+    expect(written['OTIO_SCHEMA']).toBe('Timeline.1');
+    const again = await call('export_otio', { fileName: 'handoff.otio' });
+    expect(firstText(again)).toContain('handoff_2.otio');
+
+    await call('apply_edits', { ops: [{ op: 'set_clip_props', clip: clipId, crop: null }] });
+  }, 30_000);
+
+  it('instantiates a .sgt named by REFERENCE — no design pasted into apply_edits', async () => {
+    const rt2 = (num: number, den = 1): { num: number; den: number } => ({ num, den });
+    const template = {
+      version: 1,
+      kind: 'sangam.template',
+      id: 'sgt_mcpservertest',
+      name: 'MCP Title',
+      design: { width: 640, height: 360, fps: rt2(30) },
+      dur: rt2(2),
+      tracks: [{ id: 'tt_title', kind: 'video', name: 'V1', clips: ['tc_title'] }],
+      clips: {
+        tc_title: {
+          id: 'tc_title',
+          track: 'tt_title',
+          source: { virtual: 'text' },
+          in: rt2(0),
+          dur: rt2(2),
+          start: rt2(0),
+          fx: ['tfx_title'],
+          speed: rt2(1),
+          volume: 1,
+        },
+      },
+      effects: {
+        tfx_title: {
+          id: 'tfx_title',
+          type: 'text.basic',
+          params: { text: 'Placeholder', fontSize: 44, color: '0xFFFFFF', x: 0, y: 0, opacity: 100 },
+        },
+      },
+      slots: [
+        {
+          id: 'sl_headline',
+          key: 'headline',
+          label: 'Headline',
+          kind: 'text',
+          default: 'Placeholder',
+          targets: [{ effect: 'tfx_title', param: 'text' }],
+        },
+      ],
+    };
+    await mkdir(join(projectDir, 'templates'), { recursive: true });
+    await writeFile(join(projectDir, 'templates', 'mcp-title.sgt'), JSON.stringify(template), 'utf8');
+
+    const ok = await call('apply_edits', {
+      ops: [
+        { op: 'instantiate_template', template: 'mcp-title', at: 1, values: { headline: 'Namaste dosto' } },
+      ],
+      description: 'instantiate by name',
+    });
+    expect(ok.isError).toBeFalsy();
+
+    const doc = JSON.parse(await readFile(join(projectDir, 'project.sangam'), 'utf8')) as {
+      effects: Record<string, { type: string; params: Record<string, unknown> }>;
+    };
+    const titles = Object.values(doc.effects).filter((e) => e.type === 'text.basic');
+    expect(titles.some((e) => e.params['text'] === 'Namaste dosto')).toBe(true);
+    // The template's own ids never reach the document.
+    expect(JSON.stringify(doc)).not.toContain('tfx_title');
+
+    // An unknown reference names what IS available rather than failing blankly.
+    const bad = await call('apply_edits', {
+      ops: [{ op: 'instantiate_template', template: 'no-such-design', at: 0 }],
+    });
+    expect(bad.isError).toBe(true);
+    expect(firstText(bad)).toContain('MCP Title');
+  }, 30_000);
 
   it('ships the four workflow recipes as MCP prompts', async () => {
     const listed = await client.listPrompts();

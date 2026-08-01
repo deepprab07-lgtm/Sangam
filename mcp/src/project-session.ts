@@ -19,13 +19,16 @@ import {
   FfmpegRenderer,
   ProjectStore,
   importMedia,
+  otioDurationSeconds,
   sequenceDuration,
   sourceTimeAt,
+  writeOtio,
   type ApplyError,
   type ApplyResult,
   type EditOp,
   type ExportRequest,
   type ExportResult,
+  type OtioDrop,
 } from '@sangam/engine';
 import {
   add,
@@ -579,6 +582,60 @@ export class ProjectSession {
       return this.renderer.exportSequence(doc, req);
     });
     return { job, outputPath };
+  }
+
+  /**
+   * OpenTimelineIO handoff (Doc 01 §6 · docs/engineering/interchange.md).
+   *
+   * SYNCHRONOUS, not a job: `toOtio` is a pure walk over the document and
+   * takes milliseconds, so queueing it would make every caller poll for
+   * something already done.
+   *
+   * The output is UNIQUIFIED rather than overwritten — the same discipline as
+   * media imports and LUTs. A one-click handoff must not fail on the second
+   * click, and must not destroy the `.otio` somebody already sent to an
+   * editor.
+   *
+   * `dropped[]` comes back untouched: it is as much the deliverable as the
+   * file, because the person opening this in Resolve has to be told what OTIO
+   * could not carry.
+   */
+  async exportOtio(
+    options: { fileName?: string | undefined; rate?: number | undefined } = {},
+  ): Promise<{
+    path: string;
+    fileName: string;
+    durationSeconds: number;
+    warnings: string[];
+    dropped: OtioDrop[];
+    roundTrip: false;
+  }> {
+    const { fileName, rate } = options;
+    if (rate !== undefined && (!Number.isFinite(rate) || rate <= 0)) {
+      throw new Error(`rate must be a positive number (the timebase, e.g. 30 or 1000), got ${String(rate)}`);
+    }
+    const requested = fileName ?? 'timeline.otio';
+    if (requested !== basename(requested) || requested.includes('..') || requested.length === 0) {
+      throw new Error(`fileName must be a plain file name inside exports/, got "${requested}"`);
+    }
+    const stem = requested.replace(/\.otio$/i, '') || 'timeline';
+    await mkdir(this.exportsDir, { recursive: true });
+    let target = join(this.exportsDir, `${stem}.otio`);
+    for (let n = 2; await exists(target); n++) {
+      target = join(this.exportsDir, `${stem}_${n}.otio`);
+    }
+    const result = await writeOtio(this.store.doc, target, {
+      baseDir: this.directory,
+      ...(rate !== undefined ? { rate } : {}),
+    });
+    return {
+      path: result.outputPath,
+      fileName: basename(result.outputPath),
+      durationSeconds: Math.round(otioDurationSeconds(this.store.doc) * 1000) / 1000,
+      warnings: result.warnings,
+      dropped: result.dropped,
+      roundTrip: false,
+    };
   }
 
   get lutsDir(): string {

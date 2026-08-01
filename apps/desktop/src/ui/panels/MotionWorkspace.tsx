@@ -3,7 +3,10 @@
  * the keyframe editor for the selected clip.
  *
  *   TOP     a Layers bar — add a text layer or a shape layer at the playhead,
- *           each on its own new video track (Premiere's own habit for titles).
+ *           each on its own new video track (Premiere's own habit for titles) —
+ *           and, directly under it, the Templates section: a `.sgt` design is
+ *           the MULTI-layer version of those buttons (TemplatesPanel.tsx has
+ *           the full argument for the placement).
  *   LEFT    the program monitor (the same <Viewer/> the Edit workspace uses),
  *           so the frame at the playhead is right next to the numbers being
  *           keyed — and its transport is how you move the playhead in here.
@@ -45,6 +48,7 @@ import {
   KEYFRAME_EPSILON,
   type SummaryKeyframe,
 } from '../hooks/keyframeValue.ts';
+import { TemplatesPanel } from './TemplatesPanel.tsx';
 import { Viewer } from './Viewer.tsx';
 import type { WireEditOp } from '../../shared/commands.ts';
 import './motion.css';
@@ -722,6 +726,8 @@ export function MotionWorkspace() {
               ))}
             </select>
           </div>
+
+          <TemplatesPanel />
 
           {clip === null ? (
             <div className="empty-state">

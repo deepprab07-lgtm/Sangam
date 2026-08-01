@@ -330,3 +330,26 @@
   font-size: 11px;
   flex-wrap: wrap;
 }
+
+.export-interchange {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.export-drops {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.export-drops strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}

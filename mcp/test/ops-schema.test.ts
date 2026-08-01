@@ -286,3 +286,80 @@ describe('markers, marks and three-point editing', () => {
     expect(() => parse({ op: 'add_markers', markers: [] })).toThrow();
   });
 });
+
+describe('duck_audio', () => {
+  it('converts speech ranges to exact rationals and passes the seven knobs as plain numbers', () => {
+    const op = parse({
+      op: 'duck_audio',
+      clip: 'c_music',
+      speech: [
+        { start: 1.5, dur: 2 },
+        { start: { num: 10, den: 3 }, dur: 0.25 },
+      ],
+      duckDb: -10,
+      baseDb: -2,
+      attackSeconds: 0.2,
+      releaseSeconds: 0.8,
+      leadSeconds: 0.1,
+      holdSeconds: 0.3,
+      mergeGapSeconds: 1,
+    });
+    expect(op).toEqual({
+      op: 'duck_audio',
+      clip: 'c_music',
+      speech: [
+        { start: { num: 3, den: 2 }, dur: { num: 2, den: 1 } },
+        { start: { num: 10, den: 3 }, dur: { num: 1, den: 4 } },
+      ],
+      duckDb: -10,
+      baseDb: -2,
+      attackSeconds: 0.2,
+      releaseSeconds: 0.8,
+      leadSeconds: 0.1,
+      holdSeconds: 0.3,
+      mergeGapSeconds: 1,
+    });
+  });
+
+  it('omits knobs that were not supplied, so the engine defaults apply', () => {
+    const op = parse({ op: 'duck_audio', clip: 'c_music', speech: [{ start: 0, dur: 1 }] });
+    expect(Object.keys(op).sort()).toEqual(['clip', 'op', 'speech']);
+  });
+
+  it('lets an EMPTY speech list through to the engine, which answers duck.no_speech', () => {
+    // A wire-level "invalid edit op at index 0" would hide the real, coded
+    // reason the caller needs to see.
+    expect(parse({ op: 'duck_audio', clip: 'c_music', speech: [] })).toMatchObject({ speech: [] });
+  });
+});
+
+describe('instantiate_template', () => {
+  it('accepts an inline design and converts `at` to an exact rational', () => {
+    const template = { version: 1, kind: 'sangam.template', id: 'sgt_x', name: 'X' };
+    const op = parse({
+      op: 'instantiate_template',
+      template,
+      at: 1.25,
+      values: { headline: 'Namaste', accent: '#E5484D', size: 84 },
+      tracks: { tt_1: 't_1' },
+    });
+    expect(op).toMatchObject({
+      op: 'instantiate_template',
+      at: { num: 5, den: 4 },
+      values: { headline: 'Namaste', accent: '#E5484D', size: 84 },
+      tracks: { tt_1: 't_1' },
+    });
+  });
+
+  it('accepts a REFERENCE string on the wire — that is the whole point', () => {
+    expect(() => editOpInput.parse({ op: 'instantiate_template', template: 'lower-third', at: 0 })).not.toThrow();
+  });
+
+  it('refuses to build an engine op from an UNRESOLVED reference', () => {
+    // Reaching toEditOp with a string means an apply_edits entry point skipped
+    // resolveOps — a wiring bug that must not reach the engine as a bad type.
+    expect(() => parse({ op: 'instantiate_template', template: 'lower-third', at: 0 })).toThrow(
+      /was not resolved/,
+    );
+  });
+});

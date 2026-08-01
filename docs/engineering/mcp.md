@@ -26,11 +26,11 @@ two MCP modes:
 ```
 
 - **Live mode** (`SANGAM_CONNECT_URL=http://127.0.0.1:5175`): the MCP server
-  is a **32-tool** stdio proxy onto the running app's command API. Claude
+  is a **33-tool** stdio proxy onto the running app's command API. Claude
   Desktop and the user share one live timeline. Frame-shaped results are
   converted to MCP image content. If the app is unreachable, tools return
   setup guidance.
-- **Standalone mode** (no `SANGAM_CONNECT_URL`): the **37-tool** server owns
+- **Standalone mode** (no `SANGAM_CONNECT_URL`): the **38-tool** server owns
   its own `ProjectSession` — headless editing, no app required.
   `SANGAM_PROJECT_DIR` auto-opens a project.
 
@@ -84,7 +84,8 @@ command API; it carries a deliberately small subset, not the whole surface).
 | | `enhance_media` · `enhance_voice` · `auto_reframe` · `remove_background` · `detect_beats` · `find_viral_clips` · `tts_voiceover` · `find_filler_words` | ● | ● | | Job id → `get_job_status`. Media-producing kinds auto-import; data kinds return JSON. |
 | | `estimate_ai_job` | | ● | | Standalone takes `estimateOnly: true` on the tool itself. |
 | Render | `render_preview` | ● | ● | ● | |
-| | `start_export` | ● | ● | ● | Full Premiere-style option set. |
+| | `start_export` | ● | ● | ● | Full Premiere-style option set, incl. `loudnessTargetLufs`. |
+| Interchange | `export_otio` | ● | ● | | **OpenTimelineIO handoff.** Synchronous (no job). The text result carries the DROP LIST verbatim — see below. |
 | | `get_job_status` | ● | ● | ● | |
 | Safety | `snapshot_project` | ● | ● | ● | |
 | | `restore_snapshot` | ● | ● | | |
@@ -94,8 +95,8 @@ command API; it carries a deliberately small subset, not the whole surface).
 | Escape hatch | `run_script` | ● | ● | | **Off by default per project.** See below. |
 | | `check_health` | ● | ● | | |
 
-**Tool count: 37 standalone, 32 live** (28 and 26 before this wave). Doc 02's
-budget is "~28, and hosts degrade past ~40–60". 37 is under the danger line but
+**Tool count: 38 standalone, 33 live** (37 and 32 before `export_otio`). Doc 02's
+budget is "~28, and hosts degrade past ~40–60". 38 is under the danger line but
 no longer comfortable, and the surface should not grow again without
 compounding something. The obvious candidate, when it next matters, is the
 **eight AI-job tools**: they are eight names for one command
@@ -105,6 +106,15 @@ of per-kind parameter documentation, which is the reason they are separate
 today. Second candidate: fold `get_clip` into `get_timeline` behind a
 `clipId` filter (−1). Neither is worth doing yet; both beat quietly shipping 45
 tools.
+
+**Three features landed in this wave WITHOUT taking a tool slot**, which is the
+pattern to keep repeating: `duck_audio` and `instantiate_template` are ops on
+`apply_edits`, and `create_template` / `list_templates` are **UI-only host
+commands** — the `get_waveform` / `get_media_thumbnail` precedent. Authoring a
+template is a design act performed on a selection a human made; an agent that
+wants one asks the user to save it. Discovery does not need a tool either: an
+unknown `template` reference answers with the list of what IS there (see the
+templates section below).
 
 AI-job tools land in BOTH modes together (the one-command-API rule: the UI,
 the standalone server and the live proxy all reach the same `run_ai_job` /
@@ -136,6 +146,12 @@ its `mediaId` is optional because `tts` has no input media.
 add_adjustment_clip (adjustment layers: the clip's fx apply to everything
 composited below it for its range).
 
+It also carries `duck_audio` (dialogue-aware music ducking: pass the speech
+ranges in SEQUENCE time — the transcript remapped through the cuts, or the
+complement of a silence pass — and it writes an `audio.gain` effect plus an
+ordinary EDITABLE keyframe curve on the music clip; nothing is baked, see
+`docs/engineering/audio.md`) and `instantiate_template` (see below).
+
 It also carries the Doc 01 §4.12 timeline grammar (see
 `docs/engineering/timeline.md`): `add_marker` / `add_markers` / `set_marker` /
 `remove_marker` for sequence markers, `set_marks` for the sequence in/out
@@ -145,7 +161,12 @@ needed for any of it — they ride the one batched, transactional, validated
 edit tool, and `get_timeline` surfaces the results (`markers`, `marks`, and
 per-track `muted`/`locked`) because every mode reads `summarizeTimeline`.
 
-`start_export` (both modes) carries the full Premiere-style option set:
+`start_export` (both modes) also carries `loudnessTargetLufs` (+
+`loudnessTruePeakDb`, default −1.0): one-click loudness normalization of the
+finished mix — −14 LUFS YouTube/Spotify, −16 Apple Podcasts, −23 EBU R128
+broadcast. The Export workspace names those by PLATFORM rather than by number,
+because nobody picks "−14" on purpose. Beyond that it carries the full
+Premiere-style option set:
 `crf` (quality mode) or `videoBitrateKbps` (VBR), `encoder`
 (x264 | h264_nvenc | hevc_nvenc | vp9 — NVENC needs an NVIDIA GPU; there is
 deliberately no software HEVC per the license guardrails), `format`
@@ -157,6 +178,65 @@ deliberately no software HEVC per the license guardrails), `format`
 `import_lut` / `list_luts` (store uploaded .cube files under
 `<project>/luts/` for `color.lut` effects — Claude over MCP can instead
 `add_effect` with any absolute .cube path directly).
+
+## `export_otio` — why the drop list is part of the tool result
+
+`export_otio` is the one tool whose **text** matters as much as its side
+effect. An OTIO export is a handoff: somebody else opens it in Resolve or
+Premiere and finishes the job. Everything in `dropped[]` — every grade, every
+keyframe curve, the caption track, crop/mask/blend/volume, every non-dissolve
+transition, every text and shape layer — is something they will not see. A tool
+that returned only `{ok: true, path}` would let an agent hand over a file and
+say "here is the cut", which is false.
+
+So `formatOtioResult` (`mcp/src/otio-report.ts`, shared by both modes so they
+say the same thing) renders the summary, then **every drop as its own line**,
+then the raw payload last and complete. Nothing about what was lost is
+paraphrased away, and an agent relaying this to a human has the words ready.
+
+Two more decisions:
+
+- **Synchronous, not a job.** `toOtio` is a pure walk over the document —
+  milliseconds. Putting it behind the job queue would make every caller poll
+  for something already finished.
+- **Uniquified, never overwritten** (`timeline.otio`, `timeline_2.otio`, …).
+  A one-click handoff must not fail on the second click, and must not destroy
+  the `.otio` somebody already emailed an editor. Same discipline as media
+  imports and `import_lut`.
+
+## Templates: the op takes a NAME, not a design
+
+`instantiate_template` needs the whole `.sgt` — tracks, clips, effects,
+animations, slots — which is ~10 kB for a modest lower third. Making an agent
+paste that into `apply_edits` would mean reading a file it has no tool for,
+spending thousands of tokens echoing it back, and risking one character of
+drift in a JSON-Schema-validated document.
+
+So the wire field is a **union**: a reference string (a file name, the
+template's id, or its name — case-insensitive) or an inline `.sgt` object for
+the caller that already has one (the UI that just built it, a test fixture, an
+agent carrying a design it generated). There is exactly one "which template"
+question, so there is exactly one field.
+
+**The host resolves it.** `resolveOps` (`mcp/src/templates.ts`) is the pre-pass
+every `apply_edits` entry point runs — the desktop host, the standalone server
+and its `run_script` map — turning wire ops into engine ops and loading the
+named template out of `<project>/templates/` on the way. It is the single
+place that knows an op can need the filesystem; `toEditOp` stays pure and
+throws loudly if it is ever handed an unresolved reference (that would be a
+wiring bug, not a user error).
+
+**A bad reference is the discovery path.** `template.unknown_ref` lists every
+template that IS there, by name, file name and id:
+
+```
+no template matches "lower third v2". Available: "Podcast lower third"
+(podcast-lower-third.sgt, sgt_7Kd2pQxaWm), "Title card" (title-card.sgt, sgt_…)
+```
+
+That is why `list_templates` does not need to be a tool. Saving a template is
+`create_template`, also UI-only: it is a design act performed on a selection a
+human made, and an agent that wants one asks the user to save it.
 
 ## `get_selection` — where selection state lives, and why
 

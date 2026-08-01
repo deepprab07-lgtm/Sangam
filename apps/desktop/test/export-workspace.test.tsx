@@ -55,6 +55,17 @@ vi.mock('../src/ui/api.ts', () => {
           throw new ApiError('engine_error', harness.state.startExportError);
         }
         return { jobId: 'job_export_1' };
+      case 'export_otio':
+        return {
+          path: '/p/exports/timeline.otio',
+          fileName: 'timeline.otio',
+          durationSeconds: 12,
+          warnings: ['1 caption track(s) (20 words) dropped'],
+          dropped: [
+            { kind: 'captions', count: 1, detail: 'OTIO has no caption model. Export SRT alongside.' },
+          ],
+          roundTrip: false,
+        };
       case 'read_preview_file':
         return { base64: '', mimeType: 'video/mp4' };
       case 'get_waveform':
@@ -145,6 +156,40 @@ describe('ExportWorkspace', () => {
     expect((screen.getByDisplayValue('export.mp4') as HTMLInputElement).value).toBe('export.mp4');
   });
 
+  it('offers loudness targets by PLATFORM and sends the chosen one', async () => {
+    await renderWorkspace();
+    const select = screen.getByLabelText('Loudness') as HTMLSelectElement;
+    // Named by where they are the standard — nobody picks "-14" on purpose.
+    const labels = Array.from(select.options).map((o) => o.text);
+    expect(labels[0]).toBe('Off');
+    expect(labels.join(' | ')).toContain('YouTube / Spotify (-14 LUFS)');
+    expect(labels.join(' | ')).toContain('Broadcast / EBU R128 (-23 LUFS)');
+    expect(select.value).toBe('off');
+
+    fireEvent.change(select, { target: { value: 'youtube' } });
+    expect(screen.getByTestId('loudness-hint').textContent).toContain('platforms normalize');
+
+    fireEvent.click(screen.getByRole('button', { name: /^export$/i }));
+    await vi.waitFor(() => expect(harness.sent.some((e) => e.cmd === 'start_export')).toBe(true));
+    expect(harness.sent.find((e) => e.cmd === 'start_export')?.args).toMatchObject({
+      loudnessTargetLufs: -14,
+    });
+  });
+
+  it('writes an .otio and SHOWS the drop list rather than a bare success tick', async () => {
+    await renderWorkspace();
+    fireEvent.click(screen.getByRole('button', { name: /resolve \/ premiere/i }));
+
+    const card = await screen.findByTestId('otio-result');
+    expect(harness.sent.some((e) => e.cmd === 'export_otio')).toBe(true);
+    expect(within(card).getByText('/p/exports/timeline.otio')).toBeTruthy();
+    // The list is the deliverable: handing over a file without saying the
+    // captions are missing would be a lie of omission.
+    expect(within(card).getByText(/tell whoever opens it/i)).toBeTruthy();
+    expect(within(card).getByText(/captions \(1\)/)).toBeTruthy();
+    expect(screen.getByText(/not a round trip/i)).toBeTruthy();
+  });
+
   it('disables Export with an empty timeline', async () => {
     harness.state.summary = makeSummary({ durationSeconds: 0, tracks: [], captionTracks: [] });
     render(
@@ -197,6 +242,9 @@ describe('ExportWorkspace', () => {
     expect(call?.args).not.toHaveProperty('videoBitrateKbps');
     expect(call?.args).not.toHaveProperty('fps');
     expect(call?.args).not.toHaveProperty('fpsMode');
+    // Loudness normalization is OFF unless it is asked for — an export must
+    // never quietly re-level someone's mix.
+    expect(call?.args).not.toHaveProperty('loudnessTargetLufs');
   });
 
   it('renders the options grid: format, encoders, rate control, frame rate, dynamic range, audio', async () => {

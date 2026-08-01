@@ -62,6 +62,20 @@ beforeAll(async () => {
             toSeconds: 6,
           }),
         );
+      } else if (cmd === 'export_otio') {
+        res.end(
+          JSON.stringify({
+            path: '/p/exports/timeline.otio',
+            fileName: 'timeline.otio',
+            durationSeconds: 8,
+            warnings: ['1 caption track(s) (20 words) dropped'],
+            dropped: [
+              { kind: 'effects', count: 3, detail: 'OTIO models structure, not looks. Re-grade in the target application.' },
+              { kind: 'captions', count: 1, detail: 'OTIO has no caption model. Export SRT alongside.' },
+            ],
+            roundTrip: false,
+          }),
+        );
       } else if (cmd === 'apply_edits') {
         res.end(JSON.stringify({ error: { code: 'bad_op', message: 'nope', issues: [] } }));
       } else {
@@ -205,6 +219,60 @@ describe('live-connect MCP proxy', () => {
     expect(received.at(-1)).toMatchObject({
       cmd: 'run_script',
       args: { steps: [{ cmd: 'get_summary' }], description: 'peek' },
+    });
+  });
+
+  it('proxies export_otio and repeats the DROP LIST verbatim in its text', async () => {
+    const res = (await client.callTool({
+      name: 'export_otio',
+      arguments: { fileName: 'timeline.otio' },
+    })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    const text = res.content[0]!.text!;
+    // The file alone is not the deliverable: the agent must be able to tell
+    // the person opening it in Resolve what is not in it.
+    expect(text).toContain('timeline.otio');
+    expect(text).toContain('not a round trip');
+    expect(text).toContain('effects (3)');
+    expect(text).toContain('captions (1)');
+    expect(text).toContain('Re-grade in the target application');
+    // …and the machine-readable payload survives intact on the last line.
+    const payload = JSON.parse(text.slice(text.lastIndexOf('\n') + 1)) as { dropped: unknown[] };
+    expect(payload.dropped.length).toBe(2);
+    expect(received.at(-1)).toMatchObject({ cmd: 'export_otio' });
+  });
+
+  it('carries instantiate_template and duck_audio straight through apply_edits', async () => {
+    // The live proxy forwards ops untouched — the APP validates and resolves
+    // them, which is what keeps one command API rather than two.
+    await client.callTool({
+      name: 'apply_edits',
+      arguments: {
+        ops: [
+          { op: 'instantiate_template', template: 'podcast-lower-third', at: 2, values: { headline: 'hi' } },
+          { op: 'duck_audio', clip: 'c_music', speech: [{ start: 1, dur: 2 }] },
+        ],
+      },
+    });
+    expect(received.at(-1)).toMatchObject({
+      cmd: 'apply_edits',
+      args: {
+        ops: [
+          { op: 'instantiate_template', template: 'podcast-lower-third' },
+          { op: 'duck_audio', clip: 'c_music' },
+        ],
+      },
+    });
+  });
+
+  it('offers loudness normalization on start_export', async () => {
+    await client.callTool({
+      name: 'start_export',
+      arguments: { fileName: 'out.mp4', loudnessTargetLufs: -14 },
+    });
+    expect(received.at(-1)).toMatchObject({
+      cmd: 'start_export',
+      args: { fileName: 'out.mp4', loudnessTargetLufs: -14 },
     });
   });
 

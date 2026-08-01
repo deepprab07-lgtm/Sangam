@@ -355,11 +355,114 @@ export interface CommandMap {
       audioBitrateKbps?: number;
       audioSampleRate?: number;
       audioChannels?: 1 | 2;
+      /**
+       * One-click loudness normalization of the finished mix (Doc 01 §6):
+       * -14 LUFS (YouTube/Spotify), -16 (Apple Podcasts), -23 (EBU R128
+       * broadcast). Omit for none. Single-pass loudnorm — see
+       * docs/engineering/audio.md.
+       */
+      loudnessTargetLufs?: number;
+      /** True-peak ceiling in dBTP for that normalization (default -1.0). */
+      loudnessTruePeakDb?: number;
       writeSrt?: boolean;
       burnCaptions?: boolean;
       overwrite?: boolean;
     };
     result: { jobId: string };
+  };
+  /**
+   * OpenTimelineIO export (Doc 01 §6): hand this cut to Resolve or Premiere.
+   * SYNCHRONOUS — it is a pure data transform over the document and takes
+   * milliseconds, so it does not go through the job queue.
+   *
+   * EXPORT ONLY, never a round trip: `dropped` names every class of thing OTIO
+   * cannot hold (effects, animations, captions, crop/mask/blend/volume,
+   * non-dissolve transitions) and is as much the deliverable as the file —
+   * whoever receives the .otio has to be told what is not in it. The file is
+   * uniquified rather than overwritten, like LUT imports.
+   */
+  export_otio: {
+    args: {
+      /** Plain file name inside exports/ (default timeline.otio). */
+      fileName?: string;
+      /** Timebase for every RationalTime (default: the sequence fps). */
+      rate?: number;
+    };
+    result: {
+      path: string;
+      fileName: string;
+      durationSeconds: number;
+      warnings: string[];
+      dropped: Array<{ kind: string; count: number; detail: string }>;
+      /** Always false — stated in the result and in the file's own metadata. */
+      roundTrip: false;
+    };
+  };
+  /**
+   * Save a selection of clips as a `.sgt` template in <project>/templates/
+   * (Doc 01 §6 — the .mogrt equivalent). A template carries NO media files:
+   * every clip is either a virtual layer (text/shape/adjustment) or a media
+   * slot the instantiator fills from their own bin.
+   *
+   * UI-only on purpose (like get_waveform / get_media_thumbnail): authoring a
+   * template is a design act performed on a selection the user made, and the
+   * MCP surface is at 38 tools against Doc 02's ~40-60 degradation line.
+   * Agents INSTANTIATE templates through apply_edits' instantiate_template op,
+   * which resolves a template by name — see mcp/src/templates.ts.
+   */
+  create_template: {
+    args: {
+      /** Document clip ids that become the design. */
+      clips: string[];
+      name: string;
+      description?: string;
+      /** Expose every text.basic layer's copy as a text slot (default true). */
+      textSlots?: boolean;
+      /** Expose the palette, grouped by colour VALUE (default true). */
+      colorSlots?: boolean;
+    };
+    result: {
+      id: string;
+      name: string;
+      fileName: string;
+      path: string;
+      slots: Array<{
+        key: string;
+        label: string;
+        kind: 'text' | 'color' | 'number' | 'media';
+        default?: string | number;
+        mediaKinds?: string[];
+        required: boolean;
+        targetCount: number;
+      }>;
+      warnings: string[];
+    };
+  };
+  /** Every valid .sgt in <project>/templates/, with its slots, so a UI can build a fill-in form. */
+  list_templates: {
+    args: Record<string, never>;
+    result: {
+      templates: Array<{
+        name: string;
+        id: string;
+        description?: string;
+        fileName: string;
+        path: string;
+        durationSeconds: number;
+        design: { width: number; height: number };
+        slots: Array<{
+          key: string;
+          label: string;
+          kind: 'text' | 'color' | 'number' | 'media';
+          default?: string | number;
+          mediaKinds?: string[];
+          required: boolean;
+          targetCount: number;
+        }>;
+      }>;
+      /** Files that are not valid templates, named with the reason rather than hidden. */
+      invalid: Array<{ fileName: string; reason: string }>;
+    };
   };
   /**
    * Which export encoders the local ffmpeg actually has (NVENC exists only

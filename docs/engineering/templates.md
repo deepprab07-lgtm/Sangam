@@ -190,9 +190,81 @@ at the design's own effect id. The card's opacity animation is exactly half way
 through its 2 s fade at that frame, so the animation being instantiated is
 visible in the picture.
 
-## Not yet wired
+## Wired
 
-`createTemplate` and `instantiate_template` are engine-side only. What is left:
-a host command pair (`create_template` → `.sgt` in `<project>/templates/`,
-`list_templates`), `instantiate_template` in the MCP wire schema, and a
-template browser in the UI. See the session report.
+The store — where templates live and how a caller names one — is
+`mcp/src/templates.ts`.
+
+### The wire shape, and why it is a REFERENCE
+
+```jsonc
+{ "op": "instantiate_template", "template": "podcast-lower-third",
+  "at": 2.5, "values": { "headline": "Kya scene hai" } }
+```
+
+`template` is a **union**: a reference string — a file name (with or without
+`.sgt`), the template's id, or its name, matched case-insensitively — or an
+inline `.sgt` object for a caller that already has one (the UI that just built
+it, a test fixture, an agent carrying a design it generated). One "which
+template" question, one field.
+
+The reference is what makes the op usable by an agent at all. A modest lower
+third is ~10 kB of JSON; pasting it into `apply_edits` would mean reading a
+file the agent has no tool for, spending thousands of tokens echoing it back,
+and risking one character of drift in a JSON-Schema-validated document.
+
+**The HOST resolves it.** `resolveOps` is the pre-pass every `apply_edits`
+entry point runs — the desktop host, the standalone MCP server, and the
+standalone `run_script` map — turning wire ops into engine ops and loading the
+named `.sgt` out of `<project>/templates/` on the way. It is the single place
+that knows an op can need the filesystem; `toEditOp` stays pure and throws
+loudly if it is ever handed an unresolved reference, because that would be a
+wiring bug rather than a user error. In live mode the app is the host, so
+Claude Desktop resolves against the user's own templates directory.
+
+**A bad reference is the discovery path**: `template.unknown_ref` lists every
+template that IS there, with name, file name and id. That is why
+`list_templates` does not have to be an MCP tool.
+
+### Commands
+
+| Command | Who | What |
+|---|---|---|
+| `create_template { clips, name, description?, textSlots?, colorSlots? }` | UI only | `createTemplate` + write a `.sgt`. Returns id/name/fileName/path/slots/warnings. |
+| `list_templates` | UI only | Every valid `.sgt` with its slots (key, label, kind, default, mediaKinds, `required`, `targetCount`) — enough to build a fill-in form. Unreadable files come back in `invalid[]` named with the reason, never hidden. |
+| `apply_edits` op `instantiate_template` | UI **and** both MCP modes | One op, one undo entry (see above). |
+
+`create_template` and `list_templates` are **UI-only host commands**, the
+`get_waveform` / `get_media_thumbnail` precedent, and the choice is deliberate:
+the MCP surface is at 38 tools against Doc 02's ~40–60 degradation line, and
+authoring a template is a design act performed on a selection a human made. An
+agent that wants a template asks the user to save one. Instantiating — the half
+that is genuinely agent work — rides `apply_edits`.
+
+Saving **uniquifies** (`podcast-lower-third.sgt`,
+`podcast-lower-third-2.sgt`, …) rather than overwriting: a template is
+somebody's design.
+
+### UI: the Motion workspace, under the Layers bar
+
+`apps/desktop/src/ui/panels/TemplatesPanel.tsx`, rendered by
+`MotionWorkspace` directly beneath the "Text layer / Shape layer" buttons.
+
+A template is a **design**, not an asset — the format rule is that it carries
+no media files at all, `createTemplate` derives its text slots from
+`text.basic` layers and its colour slots from text/shape/key colours, and
+instantiating one drops layers, effects and keyframe curves onto new tracks.
+That is exactly what the Layers bar above it does for a single layer; a
+template is the multi-layer version of that button.
+
+The Media workspace was the alternative and is the wrong room: its whole
+vocabulary is footage — poster frames, durations, resolutions, proxies, usage
+counts — and a template has none of those properties by construction.
+
+The panel builds its fill-in form from `list_templates`' slot list (text and
+number inputs, a bin picker filtered by `mediaKinds` for media slots),
+pre-fills the design's own defaults, refuses to instantiate until every
+`required` slot has a value, and states a `design` size mismatch rather than
+silently rescaling. Saving takes a name plus a checkbox list of timeline clips,
+seeded from the current selection — a design is usually more than the one clip
+the timeline selection happens to hold.

@@ -14,13 +14,15 @@
  */
 
 import { execFile } from 'node:child_process';
-import { readFile, realpath } from 'node:fs/promises';
+import { mkdir, readFile, realpath } from 'node:fs/promises';
 import { basename, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   ColorMatchError,
   DocumentError,
+  TemplateError,
+  createTemplate,
   matchClipColor,
   remapWordsToTimeline,
   summarizeTimeline,
@@ -33,7 +35,7 @@ import {
 import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
 import { AiJobError, runAiDoctor } from '@sangam/mcp/ai-jobs';
 import { MediaVisionError, ProjectSession } from '@sangam/mcp/session';
-import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from '@sangam/mcp/ops-schema';
+import { captionStyleInput, captionWordInput, editOpInput, type EditOpInput } from '@sangam/mcp/ops-schema';
 import {
   HOST_SCRIPT_COMMANDS,
   ScriptError,
@@ -41,6 +43,13 @@ import {
   readScriptPermission,
   runScriptSteps,
 } from '@sangam/mcp/run-script';
+import {
+  TemplateStoreError,
+  listTemplates,
+  resolveOps,
+  saveTemplate,
+  summarizeTemplate,
+} from '@sangam/mcp/templates';
 import { timeInput, toRational } from '@sangam/mcp/time-input';
 import { estimateAiJobCommand, isAiJobKind, runAiJobCommand } from './ai-jobs.ts';
 import type { CommandError, CommandMap, CommandName, CommandResponse } from '../shared/commands.ts';
@@ -146,6 +155,10 @@ function guarded<A, R>(fn: (args: A) => Promise<R>): (args: A) => Promise<R | Co
       if (err instanceof HostError) return commandError(err.code, err.message);
       if (err instanceof MediaVisionError) return commandError(err.code, err.message);
       if (err instanceof ScriptError) return commandError(err.code, err.message, err.detail);
+      if (err instanceof TemplateStoreError) {
+        return commandError(err.code, err.message, err.issues.length > 0 ? err.issues : undefined);
+      }
+      if (err instanceof TemplateError) return commandError('template.invalid', err.message, err.issues);
       if (err instanceof DocumentError) return commandError('invalid_document', err.message, err.issues);
       return commandError('engine_error', err instanceof Error ? err.message : String(err));
     }
@@ -304,8 +317,12 @@ export function createHandlers(state: HostState): CommandHandlers {
       const options: { description?: string; batchId?: string } = {};
       if (args.description !== undefined) options.description = args.description;
       if (args.batchId !== undefined) options.batchId = args.batchId;
+      // resolveOps turns wire ops into engine ops, loading a template named by
+      // instantiate_template out of <project>/templates/ on the way — that is
+      // why an agent passes "podcast-lower-third", not 10 kB of design JSON.
+      const ops = await resolveOps(parsed, s.directory);
       // ProjectSession.applyEdits auto-snapshots BEFORE the batch (same as the MCP server).
-      const { snapshotId, outcome } = await s.applyEdits(parsed.map(toEditOp), options);
+      const { snapshotId, outcome } = await s.applyEdits(ops, options);
       if (!outcome.ok) {
         return { ok: false, issues: outcome.issues, autoSnapshotId: snapshotId };
       }
@@ -387,7 +404,6 @@ export function createHandlers(state: HostState): CommandHandlers {
       try {
         bytes = await readFile(cachePath);
       } catch {
-        const { mkdir } = await import('node:fs/promises');
         await mkdir(cacheDir, { recursive: true });
         // -ss before -i is the fast (keyframe) seek; a poster frame does not
         // need frame-exactness, and this keeps a 60-item bin responsive.
@@ -668,6 +684,8 @@ export function createHandlers(state: HostState): CommandHandlers {
         'audioBitrateKbps',
         'audioSampleRate',
         'audioChannels',
+        'loudnessTargetLufs',
+        'loudnessTruePeakDb',
         'writeSrt',
         'burnCaptions',
         'overwrite',
@@ -676,6 +694,60 @@ export function createHandlers(state: HostState): CommandHandlers {
       }
       const { job } = await s.startExport(options);
       return { jobId: job.id };
+    }),
+
+    /**
+     * OpenTimelineIO handoff (Doc 01 §6). Synchronous on purpose: `toOtio` is
+     * a pure walk over the document — milliseconds — and putting it behind the
+     * job queue would make the caller poll for something already finished.
+     *
+     * The file is UNIQUIFIED rather than overwritten (the LUT-import
+     * discipline): a one-click handoff must never fail on the second click and
+     * must never destroy the .otio somebody already sent out.
+     */
+    export_otio: guarded(async (args: Args<'export_otio'>) => {
+      // ONE implementation, shared with the standalone MCP server
+      // (ProjectSession.exportOtio) — the one-command-API rule.
+      return requireSession(state).exportOtio({
+        ...(args.fileName !== undefined ? { fileName: args.fileName } : {}),
+        ...(args.rate !== undefined ? { rate: args.rate } : {}),
+      });
+    }),
+
+    /**
+     * Save a selection as a `.sgt` (Doc 01 §6). UI-only by design — see the
+     * note on the command in src/shared/commands.ts. Every refusal comes back
+     * as the format's own machine-readable issues.
+     */
+    create_template: guarded(async (args: Args<'create_template'>) => {
+      const s = requireSession(state);
+      if (!Array.isArray(args.clips) || args.clips.length === 0) {
+        return commandError('bad_args', 'clips must be a non-empty array of clip ids');
+      }
+      if (typeof args.name !== 'string' || args.name.trim().length === 0) {
+        return commandError('bad_args', 'name must be a non-empty string');
+      }
+      const { template, warnings } = createTemplate(s.store.doc, {
+        clips: args.clips,
+        name: args.name.trim(),
+        ...(args.description !== undefined ? { description: args.description } : {}),
+        ...(args.textSlots !== undefined ? { textSlots: args.textSlots } : {}),
+        ...(args.colorSlots !== undefined ? { colorSlots: args.colorSlots } : {}),
+      });
+      const { fileName, path } = await saveTemplate(s.directory, template);
+      const summary = summarizeTemplate(template, fileName, path);
+      return {
+        id: summary.id,
+        name: summary.name,
+        fileName: summary.fileName,
+        path: summary.path,
+        slots: summary.slots,
+        warnings,
+      };
+    }),
+
+    list_templates: guarded(async (_args: Args<'list_templates'>) => {
+      return listTemplates(requireSession(state).directory);
     }),
 
     get_export_capabilities: guarded(async (_args: Args<'get_export_capabilities'>) => {

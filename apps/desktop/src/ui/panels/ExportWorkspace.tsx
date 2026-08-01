@@ -16,8 +16,9 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, Download, Play } from 'lucide-react';
+import { Check, CircleAlert, Download, Play, Share2 } from 'lucide-react';
 import { invoke } from '../api.ts';
+import type { CommandMap } from '../../shared/commands.ts';
 import { useProject } from '../store.tsx';
 import { useAiJob } from '../hooks/useAiJob.ts';
 import { describeError } from '../hooks/errors.ts';
@@ -36,6 +37,8 @@ interface ExportResult {
 interface HistoryEntry extends ExportResult {
   when: number;
 }
+
+type OtioResult = CommandMap['export_otio']['result'];
 
 type PresetId = 'reels' | 'square' | 'landscape' | 'match';
 type QualityId = 'high' | 'balanced' | 'small';
@@ -75,6 +78,33 @@ const ENCODER_LABELS: Record<EncoderId, string> = {
 const FPS_CHOICES = [24, 30, 60, 90, 120] as const;
 const BITRATE_PRESETS_MBPS = [5, 10, 20, 40] as const;
 const AUDIO_BITRATES = [128, 192, 256, 320] as const;
+
+/**
+ * One-click loudness normalization (Doc 01 §6, docs/engineering/audio.md).
+ * Named by WHERE they are the standard, not by their number — nobody picks
+ * "-14" on purpose, they pick "YouTube". `null` = leave the mix alone.
+ */
+const LOUDNESS_TARGETS: Array<{ id: string; lufs: number | null; label: string; hint: string }> = [
+  { id: 'off', lufs: null, label: 'Off', hint: 'Export the mix at the level you made it.' },
+  {
+    id: 'youtube',
+    lufs: -14,
+    label: 'YouTube / Spotify (-14 LUFS)',
+    hint: 'What the big platforms normalize to — hand them a mix that is already there.',
+  },
+  {
+    id: 'podcast',
+    lufs: -16,
+    label: 'Apple Podcasts (-16 LUFS)',
+    hint: 'The podcast delivery standard, a little quieter than the video platforms.',
+  },
+  {
+    id: 'broadcast',
+    lufs: -23,
+    label: 'Broadcast / EBU R128 (-23 LUFS)',
+    hint: 'What a broadcaster or a festival will reject a louder mix for.',
+  },
+];
 
 function isExportResult(v: unknown): v is ExportResult {
   return (
@@ -171,6 +201,7 @@ export function ExportWorkspace() {
   const [audioBitrateKbps, setAudioBitrateKbps] = useState(192);
   const [audioSampleRate, setAudioSampleRate] = useState(48000);
   const [audioChannels, setAudioChannels] = useState<1 | 2>(2);
+  const [loudnessId, setLoudnessId] = useState('off');
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [writeSrt, setWriteSrt] = useState(true);
   const [overwrite, setOverwrite] = useState(false);
@@ -178,6 +209,8 @@ export function ExportWorkspace() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [savingPath, setSavingPath] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [otio, setOtio] = useState<OtioResult | null>(null);
+  const [otioBusy, setOtioBusy] = useState(false);
   const currentJobId = useRef<string | null>(null);
   const recorded = useRef<Set<string>>(new Set());
   const previewObjectUrl = useRef<string | null>(null);
@@ -194,6 +227,7 @@ export function ExportWorkspace() {
   const wantsHigherFps = fpsChoice !== 'match' && fpsChoice > fps;
   const activeCrf = (QUALITY_OPTIONS.find((opt) => opt.id === quality) ?? QUALITY_OPTIONS[1]!).crf;
   const effectiveSampleRate = format === 'webm' ? 48000 : audioSampleRate;
+  const loudness = LOUDNESS_TARGETS.find((t) => t.id === loudnessId) ?? LOUDNESS_TARGETS[0]!;
 
   const presets: Array<{ id: PresetId; label: string; w: number; h: number }> = [
     { id: 'reels', label: 'Reels / Shorts 9:16', w: 1080, h: 1920 },
@@ -287,6 +321,7 @@ export function ExportWorkspace() {
         audioBitrateKbps,
         audioSampleRate: effectiveSampleRate,
         audioChannels,
+        ...(loudness.lufs !== null ? { loudnessTargetLufs: loudness.lufs } : {}),
         writeSrt,
         burnCaptions,
         overwrite,
@@ -295,6 +330,25 @@ export function ExportWorkspace() {
       start(res.jobId);
     } catch (err) {
       setError(describeError(err));
+    }
+  };
+
+  /**
+   * OpenTimelineIO handoff (Doc 01 §6). Synchronous — no job, no progress bar.
+   * The DROP LIST is shown, not hidden behind a success tick: handing an .otio
+   * to an editor without saying that the grade, the captions and the keyframes
+   * are not in it would be a lie of omission.
+   */
+  const exportOtio = async (): Promise<void> => {
+    if (emptyTimeline || otioBusy) return;
+    setOtioBusy(true);
+    setError(null);
+    try {
+      setOtio(await invoke('export_otio', {}));
+    } catch (err) {
+      setError(describeError(err));
+    } finally {
+      setOtioBusy(false);
     }
   };
 
@@ -621,6 +675,28 @@ export function ExportWorkspace() {
                     ? 'WebM uses Opus audio — Opus requires 48 kHz.'
                     : 'AAC audio; 192 kbps is the engine default.'}
                 </p>
+                <label>
+                  Loudness
+                  <select
+                    value={loudnessId}
+                    disabled={busy}
+                    aria-label="Loudness normalization"
+                    onChange={(e) => setLoudnessId(e.target.value)}
+                  >
+                    {LOUDNESS_TARGETS.map((target) => (
+                      <option key={target.id} value={target.id}>
+                        {target.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p className="muted export-hint" data-testid="loudness-hint">
+                  {loudness.hint}
+                  {loudness.lufs !== null &&
+                    ' Single-pass normalization of the finished mix, true peak -1 dBTP — it can move levels' +
+                      ' slightly within the piece. Clean a dialogue stem with Voice Enhance before the timeline' +
+                      ' if you want an exact measured result.'}
+                </p>
               </section>
             </div>
 
@@ -669,6 +745,57 @@ export function ExportWorkspace() {
                 </span>
               )}
             </div>
+
+            <div className="export-interchange">
+              <button
+                className="ghost"
+                disabled={emptyTimeline || otioBusy}
+                title="Write an OpenTimelineIO file into exports/ for DaVinci Resolve or Premiere"
+                onClick={() => void exportOtio()}
+              >
+                <Share2 size={13} />
+                {otioBusy ? 'Writing…' : 'Send to Resolve / Premiere (.otio)'}
+              </button>
+              <span className="muted export-hint">
+                Structure only — an .otio is an export, not a round trip.
+              </span>
+            </div>
+
+            {otio !== null && (
+              <div className="export-result" data-testid="otio-result">
+                <div className="export-result-head">
+                  <Check size={13} className="ok" />
+                  <span>OpenTimelineIO written</span>
+                </div>
+                <FileRow
+                  path={otio.path}
+                  kind="srt"
+                  onSave={(p) => void saveFile(p)}
+                  saving={savingPath === otio.path}
+                />
+                {otio.dropped.length === 0 ? (
+                  <p className="muted export-hint">
+                    Nothing was dropped: every clip, gap, transition and marker crossed into OTIO.
+                  </p>
+                ) : (
+                  <>
+                    <p className="muted export-hint">
+                      Not in this file — tell whoever opens it:
+                    </p>
+                    <ul className="export-drops">
+                      {otio.dropped.map((drop) => (
+                        <li key={drop.kind}>
+                          <strong>
+                            {drop.kind} ({drop.count})
+                          </strong>{' '}
+                          {drop.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )}
 
             {status && busy && (
               <div className="aitools-progress export-progress">

@@ -301,6 +301,55 @@ export const editOpInput = z.discriminatedUnion('op', [
     dur: timeInput.optional(),
   }),
   z.object({
+    op: z.literal('duck_audio'),
+    opId,
+    clip: z.string().describe('The MUSIC clip whose gain is keyframed (it must have an audio stream).'),
+    speech: z
+      .array(z.strictObject({ start: timeInput, dur: timeInput }))
+      .describe(
+        'Where the dialogue is, in SEQUENCE time. Use the transcript words (remapped through the ' +
+          'cuts) or the complement of a silence pass — do not invent a third detector.',
+      ),
+    duckDb: z.number().optional().describe('How far the music drops under speech, dB (default -12).'),
+    baseDb: z.number().optional().describe('Level between phrases, dB (default 0 = unity).'),
+    attackSeconds: z.number().min(0).optional().describe('Default 0.25.'),
+    releaseSeconds: z.number().min(0).optional().describe('Default 0.6 — always slower than the attack.'),
+    leadSeconds: z.number().min(0).optional().describe('Start dropping before the phrase (default 0.15).'),
+    holdSeconds: z.number().min(0).optional().describe('Stay down past the last word (default 0.25).'),
+    mergeGapSeconds: z
+      .number()
+      .min(0)
+      .optional()
+      .describe('Pauses shorter than this are breaths, not breaks (default 1.2).'),
+  }),
+  z.object({
+    op: z.literal('instantiate_template'),
+    opId,
+    template: z
+      .union([
+        z
+          .string()
+          .min(1)
+          .describe(
+            'A template in <project>/templates/, named by file name, id (sgt_…) or name — the host ' +
+              'loads it, so you never paste a design into an op. An unknown name lists what IS there.',
+          ),
+        z
+          .record(z.string(), z.unknown())
+          .describe('An inline .sgt object, validated by the template format validator.'),
+      ])
+      .describe('Which template to instantiate: a reference string (normal) or an inline .sgt object.'),
+    at: timeInput.describe("Timeline time the template's zero lands at."),
+    values: z
+      .record(z.string(), z.union([z.string(), z.number()]))
+      .optional()
+      .describe('Slot key → value: text/colour strings, numbers, or a media id for a media slot.'),
+    tracks: z
+      .record(z.string(), z.string())
+      .optional()
+      .describe('Template lane id → an EXISTING track id. Unmapped lanes each get a new track.'),
+  }),
+  z.object({
     op: z.literal('add_caption_track'),
     opId,
     style: captionStyleInput,
@@ -685,6 +734,50 @@ export function toEditOp(input: EditOpInput): EditOp {
       };
       if (input.in !== undefined) out.in = toRational(input.in);
       if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'duck_audio': {
+      const out: Extract<EditOp, { op: 'duck_audio' }> = {
+        op: 'duck_audio',
+        clip: input.clip,
+        speech: input.speech.map((r) => ({ start: toRational(r.start), dur: toRational(r.dur) })),
+      };
+      for (const key of [
+        'duckDb',
+        'baseDb',
+        'attackSeconds',
+        'releaseSeconds',
+        'leadSeconds',
+        'holdSeconds',
+        'mergeGapSeconds',
+      ] as const) {
+        const value = input[key];
+        if (value !== undefined) out[key] = value;
+      }
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'instantiate_template': {
+      if (typeof input.template === 'string') {
+        // resolveOps (mcp/src/templates.ts) turns a reference into the design
+        // before ops reach here. Reaching this branch means an apply_edits
+        // entry point skipped that pre-pass — a wiring bug, not a user error.
+        throw new Error(
+          `instantiate_template's template reference "${input.template}" was not resolved — ` +
+            'the apply_edits entry point must run resolveOps() from @sangam/mcp/templates',
+        );
+      }
+      const out: Extract<EditOp, { op: 'instantiate_template' }> = {
+        op: 'instantiate_template',
+        // The template format's own validator (validateTemplate, run inside
+        // applyTemplate) is the authority here — re-describing the whole .sgt
+        // schema in zod would be two sources of truth for one format.
+        template: input.template as unknown as Extract<EditOp, { op: 'instantiate_template' }>['template'],
+        at: toRational(input.at),
+      };
+      if (input.values !== undefined) out.values = input.values;
+      if (input.tracks !== undefined) out.tracks = input.tracks;
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

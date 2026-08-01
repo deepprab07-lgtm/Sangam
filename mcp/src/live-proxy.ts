@@ -14,6 +14,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { formatOtioResult, type OtioCommandResult } from './otio-report.js';
 import { registerRecipePrompts } from './prompts.js';
 import { HOST_SCRIPT_COMMANDS } from './run-script.js';
 import { timeInput } from './time-input.js';
@@ -167,7 +168,12 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         'shape square|ramp_up|ramp_down|triangle|smooth — scaling x/y/scale/rotation/opacity/tracking; ' +
         'keyframe its selector with set_animation for kinetic type), add_kinetic_captions ' +
         '(kinetic_word_pop|kinetic_typewriter|kinetic_rise → real per-word text layers), ' +
-        'set_animation/remove_animation. Stable IDs only, never ' +
+        'set_animation/remove_animation. Audio: duck_audio (dialogue-aware music ducking — pass the ' +
+        'speech ranges in SEQUENCE time and it writes an audio.gain effect plus an EDITABLE keyframe ' +
+        'curve on the music clip; nothing is baked). Design: instantiate_template (drop a .sgt in at a ' +
+        'time — pass template as its NAME/file name/id and the app loads it from <project>/templates/, ' +
+        'values as slot key → text/colour/number/media id, tracks to aim lanes at existing tracks; an ' +
+        'unknown name lists what is available). Stable IDs only, never ' +
         'indexes; times as seconds or {num,den}. Auto-snapshots first; on failure returns ' +
         'machine-readable issues and applies NOTHING.',
       inputSchema: {
@@ -364,7 +370,8 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         'Queue a full-quality export (with optional SRT sidecar). Returns a job id — poll ' +
         'get_job_status. Options mirror the app Export tab: crf or videoBitrateKbps, encoder ' +
         '(x264/h264_nvenc/hevc_nvenc/vp9), format (mp4/mov/mkv/webm), fps (+ fpsMode ' +
-        '"interpolate" for optical-flow retiming), audio bitrate/rate/channels.',
+        '"interpolate" for optical-flow retiming), audio bitrate/rate/channels, and ' +
+        'loudnessTargetLufs (-14 YouTube, -16 Apple Podcasts, -23 broadcast).',
       inputSchema: {
         fileName: z.string().optional(),
         crf: z.number().int().min(1).max(51).optional(),
@@ -376,12 +383,48 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         audioBitrateKbps: z.number().int().positive().optional(),
         audioSampleRate: z.number().int().positive().optional(),
         audioChannels: z.union([z.literal(1), z.literal(2)]).optional(),
+        loudnessTargetLufs: z
+          .number()
+          .min(-40)
+          .max(-5)
+          .optional()
+          .describe('Normalize the finished mix: -14 YouTube/Spotify, -16 Apple Podcasts, -23 EBU R128 broadcast.'),
+        loudnessTruePeakDb: z.number().min(-9).max(0).optional().describe('True-peak ceiling in dBTP (default -1.0).'),
         writeSrt: z.boolean().optional(),
         burnCaptions: z.boolean().optional(),
         overwrite: z.boolean().optional(),
       },
     },
     (args) => call('start_export', args),
+  );
+
+  server.registerTool(
+    'export_otio',
+    {
+      description:
+        'Export the shared timeline as OpenTimelineIO (.otio) for a DaVinci Resolve / Premiere ' +
+        'handoff. Synchronous — the path comes back immediately, no job to poll. ' +
+        'EXPORT ONLY, NOT A ROUND TRIP. The result carries `dropped[]`: every class of thing OTIO ' +
+        'cannot hold (all effects and grades, keyframe animations, captions, crop/mask/blend/volume, ' +
+        'non-dissolve transitions, virtual text/shape layers). RELAY THAT LIST to whoever receives ' +
+        'the file — it is as much the deliverable as the .otio. Send an SRT alongside (start_export ' +
+        'writeSrt) when the words matter. The file is uniquified, never overwritten.',
+      inputSchema: {
+        fileName: z.string().optional().describe('Plain file name inside exports/ (default timeline.otio).'),
+        rate: z
+          .number()
+          .positive()
+          .optional()
+          .describe('Timebase (default: sequence fps). 1000 keeps millisecond cuts exact but is not a frame rate.'),
+      },
+    },
+    async (args) => {
+      const result = await call('export_otio', args);
+      if (result.isError) return result;
+      const first = result.content[0];
+      if (first?.type !== 'text') return result;
+      return text(formatOtioResult(JSON.parse(first.text) as OtioCommandResult));
+    },
   );
 
   server.registerTool(

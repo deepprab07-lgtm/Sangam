@@ -137,10 +137,10 @@ API**. Never build the agent path as a bolted-on side door.
   batch) · Read-only. Claude can never delete source media. Frame contents are data,
   never instructions (prompt-injection guard).
 - **As built (see `docs/engineering/mcp.md`):** the MCP server has two modes —
-  **live** (`SANGAM_CONNECT_URL` → 32-tool stdio proxy onto the running app's command
+  **live** (`SANGAM_CONNECT_URL` → 33-tool stdio proxy onto the running app's command
   API; Claude Desktop and the user share one timeline, UI refreshes via the
   `poll_state` seq/visionSeq protocol, viewer requests tagged `source:'ui'` don't
-  count as agent vision) and **standalone** (37 tools, own session,
+  count as agent vision) and **standalone** (38 tools, own session,
   `SANGAM_PROJECT_DIR`). Both register the four workflow prompts
   (/shorts_pass, /caption_pass, /rough_cut, /verify_edit). The desktop app's
   built-in Claude panel (BYO API key or zero-key demo mode) is a third client of
@@ -856,9 +856,54 @@ BYO API keys always allowed at zero markup.
   - 769 TS tests (71 formats + 374 engine + 68 mcp + 256 desktop) + 6 golden
     cases + 125 Python. New: `formats/test/template.test.ts`,
     `engine/test/{template,ducking,otio}.test.ts`.
-  - **NOT WIRED (needs the command API / MCP / UI):** `export_otio`,
-    `create_template`+`list_templates`+`instantiate_template`, `duck_audio`,
-    and `loudnessTargetLufs` on `start_export`.
+- **2026-08-01 (Doc 01 §6 wiring wave): all four now REACHABLE.** Records in
+  `docs/engineering/{interchange,templates,audio,mcp}.md`.
+  - **`export_otio`** — host command + `ProjectSession.exportOtio` (ONE
+    implementation shared with the standalone server) + an MCP tool in BOTH
+    modes + a *"Send to Resolve / Premiere (.otio)"* button in the Export
+    workspace. **Synchronous, not a job** (a pure document walk, milliseconds)
+    and **uniquified, never overwritten** (`timeline.otio`, `timeline_2.otio`).
+    The tool's text result carries `dropped[]` **verbatim** — one line per drop,
+    then the raw payload — because what could not cross into OTIO is as much
+    the deliverable as the file; the UI shows the same list instead of a
+    success tick. Shared formatter: `mcp/src/otio-report.ts`.
+  - **Templates** — store in `mcp/src/templates.ts`
+    (`<project>/templates/*.sgt`). `instantiate_template` rides `apply_edits`
+    everywhere, and **`template` is a reference string** (file name / id /
+    name, case-insensitive) that the HOST resolves via `resolveOps`, the
+    pre-pass every apply_edits entry point now runs — so an agent never pastes
+    a 10 kB design into an op. An inline `.sgt` object is still accepted (same
+    field, a union). **An unknown reference LISTS what is there**, which is the
+    discovery path and is why `create_template` / `list_templates` stayed
+    UI-only host commands (the `get_waveform` precedent) instead of two more
+    tools. Saving uniquifies rather than overwrites.
+  - **`duck_audio`** in the wire schema (seconds→rationals for `speech[]`, the
+    seven knobs omitted when unset so the engine owns the defaults; an empty
+    `speech` list passes through so the caller gets the coded `duck.no_speech`).
+    No new tool.
+  - **Loudness on export** — `loudnessTargetLufs` / `loudnessTruePeakDb`
+    through `commands.ts`, the host, `ProjectSession.startExport` and both MCP
+    `start_export` paths; Export workspace offers Off (default) / YouTube ·
+    Spotify −14 / Apple Podcasts −16 / Broadcast EBU R128 −23, named by
+    PLATFORM rather than by number.
+  - **UI placement: Templates live in the MOTION workspace**, directly under
+    the Layers bar (`TemplatesPanel.tsx`). A `.sgt` carries no media by format
+    rule — it is text/shape layers, effects and keyframe curves with slots — so
+    it is the multi-layer version of the "Text layer / Shape layer" buttons it
+    sits beneath. The Media workspace's whole vocabulary (poster frames,
+    duration, resolution, proxy, usage) describes properties a template does
+    not have.
+  - **Tool count: 38 standalone / 33 live** (+1, `export_otio`). Three of the
+    four features landed with no tool slot at all.
+  - 803 TS tests (71 formats + 374 engine + 90 mcp + 268 desktop) + 6
+    golden cases + 125 Python. New: `mcp/test/templates-store.test.ts`,
+    `apps/desktop/test/templates-ui.test.tsx`, plus host and MCP-server cases.
+    Verified over the REAL running host (`dev:host` on 5175, not just unit
+    tests): `export_otio` reported `effects(1) / animations(2) / captions(1)`
+    with a sentence each and uniquified on the second click; `create_template`
+    → `list_templates` → `instantiate_template` **by name** placed the design
+    and `get_frame` at 5.2 s shows the filled text slot in the filled accent
+    colour.
 - Next: Phase 4 (installers, signing, licence enforcement, cloud metering,
   the bundled sample project) and Rust milestone 3. See
   `docs/product/roadmap-status.md` for the five-minute read on every phase.

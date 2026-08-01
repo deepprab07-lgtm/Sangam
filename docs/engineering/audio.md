@@ -159,7 +159,28 @@ Two honest details:
 An impossible target is a `render.bad_params` `RenderError` thrown before
 ffmpeg is spawned (valid range −40..−5 LUFS, true peak −9..0 dBTP).
 
-## Not yet wired
+## Wired
 
-`duck_audio` is engine-side only, and `loudnessTargetLufs` needs one field
-added to the `start_export` command. See the session report for the exact list.
+- **`duck_audio` rides `apply_edits`** — it is an op, not a tool, in the
+  desktop host, the standalone MCP server and the live proxy. `speech[]` takes
+  seconds or `{num,den}` like every other time on the wire; the seven tuning
+  knobs are plain numbers and are OMITTED when not supplied, so the defaults
+  above are the engine's, in one place. An empty `speech` list is deliberately
+  allowed through the wire schema so the caller gets the engine's coded
+  `duck.no_speech` instead of a generic "invalid edit op at index 0".
+- **`loudnessTargetLufs` + `loudnessTruePeakDb` on `start_export`** — through
+  `commands.ts`, the host handler, `ProjectSession.startExport` and both MCP
+  `start_export` schemas (range-checked −40..−5 LUFS / −9..0 dBTP on the wire,
+  and again in the renderer before ffmpeg is spawned).
+- **UI:** a Loudness row in the Export workspace's Audio section, offering
+  **Off** (default), **YouTube / Spotify (−14 LUFS)**, **Apple Podcasts
+  (−16 LUFS)** and **Broadcast / EBU R128 (−23 LUFS)**. Named by WHERE they are
+  the standard, not by their number — nobody picks "−14" on purpose, they pick
+  "YouTube" — and the hint under it says it is single-pass and points at Voice
+  Enhance for an exact measured result. Off is the default because an export
+  must never quietly re-level someone's mix.
+
+Both are covered end to end rather than in the document only: the host test
+exports with `loudnessTargetLufs: -14` and measures the encoded file with
+`ebur128`, and drives `duck_audio` through `apply_edits` to assert the curve's
+floor really is the depth that was asked for.

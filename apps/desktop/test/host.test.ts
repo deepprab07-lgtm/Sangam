@@ -464,6 +464,206 @@ describe('LUTs + export options', () => {
   }, 120_000);
 });
 
+describe('interchange, templates and ducking — Doc 01 §6, reachable from the app', () => {
+  it('export_otio writes a real .otio, names every drop, and never clobbers', async () => {
+    // A grade and a crop are exactly the things OTIO cannot carry.
+    const clip = (await call('get_summary', {})).tracks.flatMap((t) => t.clips)[0];
+    expect(clip).toBeDefined();
+    await call('apply_edits', {
+      ops: [{ op: 'add_effect', clip: clip!.id, type: 'color.basic', params: { saturation: 25 } }],
+    });
+
+    const first = await call('export_otio', { fileName: 'handoff.otio' });
+    expect(first.fileName).toBe('handoff.otio');
+    expect(first.roundTrip).toBe(false);
+    expect(first.dropped.map((d) => d.kind)).toContain('effects');
+    for (const drop of first.dropped) {
+      expect(drop.count).toBeGreaterThan(0);
+      expect(drop.detail.length).toBeGreaterThan(0);
+    }
+    const parsed = JSON.parse(await readFile(first.path, 'utf8')) as Record<string, unknown>;
+    expect(parsed['OTIO_SCHEMA']).toBe('Timeline.1');
+
+    // Second click: uniquified, not overwritten — the .otio somebody already
+    // sent an editor must survive.
+    const second = await call('export_otio', { fileName: 'handoff.otio' });
+    expect(second.fileName).toBe('handoff_2.otio');
+
+    // The timebase is the caller's choice.
+    const ms = await call('export_otio', { fileName: 'ms.otio', rate: 1000 });
+    const msDoc = JSON.parse(await readFile(ms.path, 'utf8')) as {
+      tracks: { children: Array<{ children?: Array<{ source_range?: { duration: { rate: number } } }> }> };
+    };
+    const rate = msDoc.tracks.children[0]?.children?.[0]?.source_range?.duration.rate;
+    expect(rate).toBe(1000);
+
+    const bad = await dispatchCommand(handlers, 'export_otio', { fileName: '../escape.otio' });
+    expect(isCommandError(bad)).toBe(true);
+  }, 30_000);
+
+  it('create_template → list_templates → instantiate_template through apply_edits', async () => {
+    // Build a design worth templating: a title layer on its own track.
+    const track = await call('apply_edits', { ops: [{ op: 'add_track', kind: 'video' }] });
+    const titleTrack = track.results?.[0]?.created[0];
+    expect(titleTrack).toBeDefined();
+    const title = await call('apply_edits', {
+      ops: [
+        {
+          op: 'add_text_clip',
+          track: titleTrack!,
+          start: 0.5,
+          text: 'Namaste dosto',
+          fontSize: 64,
+          color: '0xE5484D',
+        },
+      ],
+    });
+    const titleClip = (title.results?.[0]?.created ?? []).find((id) => id.startsWith('c_'));
+    expect(titleClip).toBeDefined();
+
+    const created = await call('create_template', {
+      clips: [titleClip!],
+      name: 'Host Lower Third',
+      description: 'from the host test',
+    });
+    expect(created.fileName).toBe('host-lower-third.sgt');
+    expect(created.path).toContain(join(projectDir, 'templates'));
+    // The design's own copy and colour became slots.
+    expect(created.slots.some((s) => s.kind === 'text' && s.default === 'Namaste dosto')).toBe(true);
+    expect(created.slots.some((s) => s.kind === 'color')).toBe(true);
+    // A template carries NO media: nothing about the source file travels.
+    const onDisk = await readFile(created.path, 'utf8');
+    expect(onDisk).not.toContain('source.mp4');
+
+    const listed = await call('list_templates', {});
+    const entry = listed.templates.find((t) => t.fileName === created.fileName);
+    expect(entry?.name).toBe('Host Lower Third');
+    expect(entry?.slots.length).toBe(created.slots.length);
+    expect(listed.invalid).toEqual([]);
+
+    // The whole point: the op carries a NAME, not the design.
+    const textKey = created.slots.find((s) => s.kind === 'text')!.key;
+    const colorKey = created.slots.find((s) => s.kind === 'color')!.key;
+    const applied = await call('apply_edits', {
+      ops: [
+        {
+          op: 'instantiate_template',
+          template: 'Host Lower Third',
+          at: 2,
+          values: { [textKey]: 'Kya scene hai', [colorKey]: '0x7BC67E' },
+        },
+      ],
+      description: 'instantiate by name',
+    });
+    expect(applied.ok).toBe(true);
+
+    const doc = JSON.parse(await readFile(join(projectDir, 'project.sangam'), 'utf8')) as {
+      effects: Record<string, { type: string; params: Record<string, unknown> }>;
+    };
+    const drawn = Object.values(doc.effects).filter((e) => e.type === 'text.basic');
+    expect(drawn.some((e) => e.params['text'] === 'Kya scene hai')).toBe(true);
+    expect(drawn.some((e) => e.params['color'] === '0x7BC67E')).toBe(true);
+    // No template-namespace id ever reaches the document.
+    for (const prefix of ['tt_', 'tc_', 'tfx_', 'tan_', 'ttr_', 'sl_', 'sgt_']) {
+      expect(JSON.stringify(doc).includes(`"${prefix}`)).toBe(false);
+    }
+
+    // An unknown reference lists what IS there — the discovery path.
+    const unknown = await dispatchCommand(handlers, 'apply_edits', {
+      ops: [{ op: 'instantiate_template', template: 'nope', at: 0 }],
+    });
+    expect(isCommandError(unknown)).toBe(true);
+    if (isCommandError(unknown)) {
+      expect(unknown.error.code).toBe('template.unknown_ref');
+      expect(unknown.error.message).toContain('Host Lower Third');
+    }
+  }, 60_000);
+
+  it('duck_audio rides apply_edits and writes an EDITABLE curve, not a rendered stem', async () => {
+    const summary = await call('get_summary', {});
+    const musicClip = summary.tracks
+      .flatMap((t) => t.clips)
+      .find((c) => c.durationSeconds > 1);
+    expect(musicClip).toBeDefined();
+
+    const res = await call('apply_edits', {
+      ops: [
+        {
+          op: 'duck_audio',
+          clip: musicClip!.id,
+          speech: [{ start: 0.5, dur: 1 }],
+          duckDb: -10,
+          attackSeconds: 0.2,
+        },
+      ],
+      description: 'duck under dialogue',
+    });
+    expect(res.ok).toBe(true);
+    expect((res.results ?? []).flatMap((r) => r.warnings).join(' ')).toContain('editable keyframes');
+
+    const after = await call('get_summary', {});
+    const gainAnim = after.animations.find((a) => a.param === 'gain');
+    expect(gainAnim).toBeDefined();
+    expect(gainAnim!.keyframes.length).toBeGreaterThan(2);
+    // The floor really is the depth that was asked for.
+    expect(Math.min(...gainAnim!.keyframes.map((k) => k.value))).toBeCloseTo(-10, 5);
+  }, 30_000);
+
+  it('start_export carries loudnessTargetLufs through to the encoded file', async () => {
+    const started = await call('start_export', {
+      fileName: 'loud.mp4',
+      crf: 30,
+      loudnessTargetLufs: -14,
+      overwrite: true,
+    });
+    // get_job_status on a FAILED job returns a top-level `error` string, which
+    // isCommandError misclassifies (documented wart in docs/engineering/mcp.md)
+    // — so poll it raw and read `state` first.
+    const poll = async (): Promise<CommandMap['get_job_status']['result']> =>
+      (await dispatchCommand(handlers, 'get_job_status', {
+        jobId: started.jobId,
+      })) as CommandMap['get_job_status']['result'];
+    let status = await poll();
+    for (let i = 0; i < 240 && (status.state === 'queued' || status.state === 'running'); i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      status = await poll();
+    }
+    expect(status.error ?? null).toBeNull();
+    expect(status.state).toBe('done');
+    const output = (status.result as { outputPath: string }).outputPath;
+
+    // Measure it: a normalized export must land near the target, and the
+    // document-level assertion alone would not catch a filter that never ran.
+    const { stderr } = await execFileAsync('ffmpeg', [
+      '-hide_banner', '-nostdin', '-i', output,
+      '-af', 'ebur128=framelog=quiet', '-f', 'null', '-',
+    ]);
+    const match = /I:\s+(-?\d+(?:\.\d+)?) LUFS/.exec(stderr);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBeGreaterThan(-18);
+    expect(Number(match![1])).toBeLessThan(-10);
+
+    // An impossible target fails the job with a coded RenderError rather than
+    // producing a silently un-normalized file.
+    const bad = await call('start_export', {
+      fileName: 'nope.mp4',
+      loudnessTargetLufs: -100,
+      overwrite: true,
+    });
+    const pollBad = async (): Promise<CommandMap['get_job_status']['result']> =>
+      (await dispatchCommand(handlers, 'get_job_status', {
+        jobId: bad.jobId,
+      })) as CommandMap['get_job_status']['result'];
+    let badStatus = await pollBad();
+    for (let i = 0; i < 100 && (badStatus.state === 'queued' || badStatus.state === 'running'); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      badStatus = await pollBad();
+    }
+    expect(badStatus.state).toBe('error');
+    expect(badStatus.error ?? '').toContain('LUFS');
+  }, 180_000);
+});
+
 describe('HTTP dev server', () => {
   it('boots, answers POST /api/command, 404s everything else', async () => {
     const handle = await startDevServer({ port: 0, projectDir });

@@ -15,10 +15,13 @@ import { z } from 'zod';
 import {
   ColorMatchError,
   DocumentError,
+  TemplateError,
   matchClipColor,
+  otioDurationSeconds,
   remapWordsToTimeline,
   sequenceDuration,
   summarizeTimeline,
+  writeOtio,
   type ContactSheetRequest,
   type FrameRequest,
 } from '@sangam/engine';
@@ -38,6 +41,7 @@ import {
 } from './ai-jobs.js';
 import { commandFirstLine } from './ffmpeg.js';
 import type { Job } from './jobs.js';
+import { formatOtioResult } from './otio-report.js';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from './ops-schema.js';
 import { registerRecipePrompts } from './prompts.js';
 import { MediaVisionError, ProjectSession } from './project-session.js';
@@ -47,6 +51,7 @@ import {
   readScriptPermission,
   runScriptSteps,
 } from './run-script.js';
+import { TemplateStoreError, resolveOps } from './templates.js';
 import { timeInput, toRational, type TimeInput } from './time-input.js';
 import { AI_WORKER_SRC, PYTHON, aiWorkerAvailable } from './transcribe.js';
 
@@ -90,6 +95,16 @@ function guarded<Args>(fn: (args: Args) => Promise<CallToolResult>): (args: Args
       }
       if (err instanceof AiJobError) {
         return errorResult({ code: err.code, message: err.message });
+      }
+      if (err instanceof TemplateStoreError) {
+        return errorResult({
+          code: err.code,
+          message: err.message,
+          ...(err.issues.length > 0 ? { issues: err.issues } : {}),
+        });
+      }
+      if (err instanceof TemplateError) {
+        return errorResult({ code: 'template.invalid', message: err.message, issues: err.issues });
       }
       if (err instanceof MediaVisionError || err instanceof ScriptError) {
         return errorResult({ code: err.code, message: err.message, ...('detail' in err ? err.detail : {}) });
@@ -363,6 +378,12 @@ export function createServer(): McpServer {
         'ease hold|linear|ease_in|ease_out|ease_in_out|bezier) and remove_animation, ' +
         'set_clip_props, add_effect, set_effect_params, remove_effect, ' +
         'add_transition/set_transition/remove_transition (20 kinds on cuts, dur centered), ' +
+        'duck_audio (dialogue-aware music ducking: pass the speech ranges in SEQUENCE time — the ' +
+        'transcript remapped through the cuts, or the complement of a silence pass — and it writes an ' +
+        'audio.gain effect plus an ordinary EDITABLE keyframe curve on the music clip; nothing is baked), ' +
+        'instantiate_template (drop a .sgt design in at a time: pass template as its NAME/file name/id ' +
+        'and the host loads it from <project>/templates/, values as slot key → text/colour/number/media ' +
+        'id, tracks to aim lanes at existing tracks; an unknown name lists what is available), ' +
         'add_caption_track, set_caption_style, ' +
         'remove_caption_track. Renderable effect types for add_effect: "color.basic" ' +
         '(temperature/tint -100..100, exposure -5..5 stops, contrast/saturation -100..100), ' +
@@ -396,7 +417,9 @@ export function createServer(): McpServer {
         const options: { description?: string; batchId?: string } = {};
         if (args.description !== undefined) options.description = args.description;
         if (args.batchId !== undefined) options.batchId = args.batchId;
-        const { snapshotId, outcome } = await s.applyEdits(args.ops.map(toEditOp), options);
+        // resolveOps loads an instantiate_template reference out of
+        // <project>/templates/ before the batch reaches the engine.
+        const { snapshotId, outcome } = await s.applyEdits(await resolveOps(args.ops, s.directory), options);
         if (!outcome.ok) {
           return errorResult({
             ok: false,
@@ -867,7 +890,9 @@ export function createServer(): McpServer {
         'Returns a job id immediately — poll get_job_status. Refuses to overwrite an existing file ' +
         'unless overwrite=true. Rate control: crf (quality, default 20) or videoBitrateKbps (VBR). ' +
         'Encoders: x264 (CPU, default) / h264_nvenc / hevc_nvenc (NVIDIA GPU) / vp9 (WebM). ' +
-        'fps + fpsMode ("interpolate" = optical-flow, slow) retime the output. writeSrt writes SRT ' +
+        'fps + fpsMode ("interpolate" = optical-flow, slow) retime the output. ' +
+        'loudnessTargetLufs normalizes the finished mix in one pass: -14 (YouTube/Spotify), ' +
+        '-16 (Apple Podcasts), -23 (EBU R128 broadcast). writeSrt writes SRT ' +
         'sidecar(s); burnCaptions=false keeps captions out of the picture.',
       inputSchema: {
         fileName: z.string().optional().describe('Plain file name inside exports/ (default export.mp4).'),
@@ -880,6 +905,18 @@ export function createServer(): McpServer {
         audioBitrateKbps: z.number().int().positive().optional().describe('Audio bitrate in kbps (default 192).'),
         audioSampleRate: z.number().int().positive().optional().describe('Audio sample rate in Hz (default: sequence rate).'),
         audioChannels: z.union([z.literal(1), z.literal(2)]).optional().describe('1 = mono downmix, 2 = stereo (default).'),
+        loudnessTargetLufs: z
+          .number()
+          .min(-40)
+          .max(-5)
+          .optional()
+          .describe('Integrated loudness target: -14 YouTube/Spotify, -16 Apple Podcasts, -23 EBU R128 broadcast. Omit for none.'),
+        loudnessTruePeakDb: z
+          .number()
+          .min(-9)
+          .max(0)
+          .optional()
+          .describe('True-peak ceiling in dBTP for that normalization (default -1.0).'),
         writeSrt: z.boolean().optional().describe('Also write SRT sidecar(s) (default false).'),
         burnCaptions: z.boolean().optional().describe('Burn captions into the picture (default true).'),
         overwrite: z.boolean().optional().describe('Allow replacing an existing output file (default false).'),
@@ -897,6 +934,8 @@ export function createServer(): McpServer {
         audioBitrateKbps?: number | undefined;
         audioSampleRate?: number | undefined;
         audioChannels?: 1 | 2 | undefined;
+        loudnessTargetLufs?: number | undefined;
+        loudnessTruePeakDb?: number | undefined;
         writeSrt?: boolean | undefined;
         burnCaptions?: boolean | undefined;
         overwrite?: boolean | undefined;
@@ -911,6 +950,39 @@ export function createServer(): McpServer {
         return jsonResult({ ok: true, jobId: job.id, state: job.state, outputPath, note: 'poll get_job_status' });
       },
     ),
+  );
+
+  server.registerTool(
+    'export_otio',
+    {
+      description:
+        'Export the timeline as OpenTimelineIO (.otio) so an editor can finish this cut in DaVinci ' +
+        'Resolve or Premiere — the interchange a professional asks for before trusting a new tool. ' +
+        'Synchronous: it returns the written path immediately, no job to poll. ' +
+        'EXPORT ONLY, NOT A ROUND TRIP: re-importing the file would not rebuild this project. ' +
+        'The result carries `dropped[]` — every class of thing OTIO cannot hold (all effects and ' +
+        'grades, keyframe animations, captions, crop/mask/blend/volume, non-dissolve transitions, ' +
+        'virtual text/shape layers). RELAY THAT LIST to whoever receives the file: it is as much the ' +
+        'deliverable as the .otio itself. Export SRT alongside (start_export writeSrt) when the words ' +
+        'matter. The file is uniquified, never overwritten.',
+      inputSchema: {
+        fileName: z.string().optional().describe('Plain file name inside exports/ (default timeline.otio).'),
+        rate: z
+          .number()
+          .positive()
+          .optional()
+          .describe(
+            'Timebase for every time value (default: the sequence fps, which is what an NLE expects). ' +
+              'Pass 1000 to keep millisecond-authored cuts exact, at the cost of a rate no editor ' +
+              'recognises as a frame rate.',
+          ),
+      },
+    },
+    guarded(async (args: { fileName?: string | undefined; rate?: number | undefined }) => {
+      const s = requireSession();
+      const result = await s.exportOtio(args);
+      return { content: [{ type: 'text', text: formatOtioResult(result) }] };
+    }),
   );
 
   server.registerTool(
@@ -1327,7 +1399,7 @@ export function createServer(): McpServer {
       const options: { description?: string; batchId?: string } = {};
       if (typeof args['description'] === 'string') options.description = args['description'];
       if (typeof args['batchId'] === 'string') options.batchId = args['batchId'];
-      const { snapshotId, outcome } = await s.applyEdits(ops.map(toEditOp), options);
+      const { snapshotId, outcome } = await s.applyEdits(await resolveOps(ops, s.directory), options);
       if (!outcome.ok) {
         return { ok: false, failedOpIndex: outcome.failedOpIndex, issues: outcome.issues, autoSnapshotId: snapshotId };
       }
