@@ -123,7 +123,10 @@ export function ClaudePanel({
     () => readStorage(ANTHROPIC_MODEL_STORAGE) ?? DEFAULT_ANTHROPIC_MODEL,
   );
   const [approvalMode, setApprovalMode] = useState<ApprovalMode>(() =>
-    readStorage(APPROVAL_STORAGE) === 'auto' ? 'auto' : 'ask-first',
+    (() => {
+      const stored = readStorage(APPROVAL_STORAGE);
+      return stored === 'auto' || stored === 'read-only' ? stored : 'ask-first';
+    })(),
   );
   // Zero-key demo mode: default ON when no key has ever been set.
   const [demoMode, setDemoMode] = useState<boolean>(() => {
@@ -221,7 +224,7 @@ export function ClaudePanel({
           tools,
           approvalMode,
           conversation: conversationRef.current,
-          system: buildSystemPrompt(summary !== null ? JSON.stringify(summary) : null),
+          system: buildSystemPrompt(summary !== null ? JSON.stringify(summary) : null, approvalMode),
           callbacks: {
             onAssistantText: (t) => append({ kind: 'assistant', key: nextKey('a'), text: t }),
             onToolStart: (call, callSummary) => {
@@ -365,10 +368,14 @@ export function ClaudePanel({
               Approval mode
               <select
                 value={approvalMode}
-                onChange={(e) => persistApproval(e.target.value === 'auto' ? 'auto' : 'ask-first')}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  persistApproval(v === 'auto' || v === 'read-only' ? v : 'ask-first');
+                }}
               >
                 <option value="ask-first">Ask first (plan → approve → execute)</option>
                 <option value="auto">Auto with checkpoints (auto-snapshot each edit)</option>
+                <option value="read-only">Read-only (Claude can look, not change)</option>
               </select>
             </label>
             <label className="settings-check">

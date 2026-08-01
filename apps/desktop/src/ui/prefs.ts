@@ -31,6 +31,7 @@ const KEYS = {
   langMode: 'sangam.langMode',
   shortcuts: 'sangam.shortcuts',
   reducedMotion: 'sangam.reducedMotion',
+  uiScale: 'sangam.uiScale',
 } as const;
 
 /** Fired when any preference changes, so live UI can react without a reload. */
@@ -114,4 +115,51 @@ export function applyReducedMotion(): void {
   const root = globalThis.document?.documentElement;
   if (root === undefined) return;
   root.dataset.reducedMotion = getReducedMotion() ? 'on' : 'off';
+}
+
+/**
+ * Doc 04 §8: UI scale 100-200%.
+ *
+ * Implemented as the frame's zoom factor, not CSS. The timeline turns a
+ * pointer position into a time with `(clientX - rect.left - HEADER_W) /
+ * pxPerSec`; a CSS `zoom` or transform scales the measured part of that and
+ * not the constants, so every trim and razor would land in the wrong place.
+ * Frame zoom reports both sides in the same units and the maths is untouched.
+ *
+ * That means it needs Electron. In a browser the same job is done by the
+ * browser's own zoom (Ctrl and +/-), which is genuinely the right answer
+ * there — `uiScaleAvailable()` lets the UI say so instead of offering a
+ * control that does nothing.
+ */
+export const UI_SCALES = [100, 125, 150, 175, 200] as const;
+
+interface ZoomBridge {
+  setZoomFactor?: (factor: number) => void;
+}
+
+function zoomBridge(): ZoomBridge | null {
+  const sangam = (globalThis as { sangam?: ZoomBridge }).sangam;
+  return sangam !== undefined && typeof sangam.setZoomFactor === 'function' ? sangam : null;
+}
+
+export function uiScaleAvailable(): boolean {
+  return zoomBridge() !== null;
+}
+
+export function getUiScale(): number {
+  const raw = Number(read(KEYS.uiScale));
+  return UI_SCALES.includes(raw as (typeof UI_SCALES)[number]) ? raw : 100;
+}
+
+export function setUiScale(percent: number): void {
+  write(KEYS.uiScale, String(percent));
+  applyUiScale();
+  announce();
+}
+
+export function applyUiScale(): void {
+  const scale = getUiScale();
+  const root = globalThis.document?.documentElement;
+  if (root !== undefined) root.dataset.uiScale = String(scale);
+  zoomBridge()?.setZoomFactor?.(scale / 100);
 }

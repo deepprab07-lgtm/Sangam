@@ -257,3 +257,29 @@ describe('keyboard card', () => {
     expect(screen.getByText(/switched off in Settings/)).toBeTruthy();
   });
 });
+
+describe('UI scale', () => {
+  it('is offered when the desktop bridge can zoom the frame', async () => {
+    const setZoomFactor = vi.fn();
+    vi.stubGlobal('sangam', { invoke: async () => ({}), setZoomFactor });
+    const { Settings } = await import('../src/ui/panels/Settings.tsx');
+    const { getUiScale } = await import('../src/ui/prefs.ts');
+    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} />);
+
+    const select = screen.getByLabelText('UI scale') as HTMLSelectElement;
+    expect(select.disabled).toBe(false);
+    fireEvent.change(select, { target: { value: '150' } });
+    expect(getUiScale()).toBe(150);
+    // Frame zoom, not CSS: a CSS zoom would scale the timeline's measured
+    // pointer positions but not its pixel constants, so trims would miss.
+    expect(setZoomFactor).toHaveBeenCalledWith(1.5);
+    vi.unstubAllGlobals();
+  });
+
+  it('says the browser has its own zoom rather than offering a dead control', async () => {
+    const { Settings } = await import('../src/ui/panels/Settings.tsx');
+    render(<Settings onClose={() => {}} onShowSetup={() => {}} onShowKeymap={() => {}} />);
+    expect((screen.getByLabelText('UI scale') as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.getByText(/use its own zoom/)).toBeTruthy();
+  });
+});

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Settings as SettingsIcon } from 'lucide-react';
 import { ProjectProvider, useProject } from './store.tsx';
-import { applyReducedMotion, hasOnboarded } from './prefs.ts';
+import { applyReducedMotion, applyUiScale, hasOnboarded } from './prefs.ts';
 import { Onboarding } from './panels/Onboarding.tsx';
 import { Settings } from './panels/Settings.tsx';
 import { KeymapCard } from './panels/KeymapCard.tsx';
@@ -63,9 +63,12 @@ export function App() {
   const [keymapOpen, setKeymapOpen] = useState(false);
   const shortcutsEnabled = useShortcutsEnabled();
 
-  // Reflect the reduced-motion preference onto <html> once at startup; the
-  // setter keeps it in step afterwards.
-  useEffect(applyReducedMotion, []);
+  // Reflect the display preferences once at startup; their setters keep them
+  // in step afterwards.
+  useEffect(() => {
+    applyReducedMotion();
+    applyUiScale();
+  }, []);
 
   return (
     <ProjectProvider>

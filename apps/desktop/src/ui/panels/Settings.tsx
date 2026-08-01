@@ -6,16 +6,20 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, RotateCcw, Sparkle, SquareChevronRight } from 'lucide-react';
+import { Keyboard, RotateCcw, Scaling, Sparkle, SquareChevronRight } from 'lucide-react';
 import {
   LANG_PAIRS,
+  UI_SCALES,
   getLangMode,
   getReducedMotion,
   getShortcutsEnabled,
+  getUiScale,
   resetOnboarding,
   setLangMode,
   setReducedMotion,
   setShortcutsEnabled,
+  setUiScale,
+  uiScaleAvailable,
 } from '../prefs.ts';
 
 export function Settings({
@@ -30,6 +34,8 @@ export function Settings({
   const [shortcuts, setShortcuts] = useState(() => getShortcutsEnabled());
   const [motion, setMotion] = useState(() => getReducedMotion());
   const [lang, setLang] = useState(() => getLangMode());
+  const [scale, setScale] = useState(() => getUiScale());
+  const scalable = uiScaleAvailable();
   const ref = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -82,6 +88,34 @@ export function Settings({
           }}
         />
       </label>
+
+      <div className="settings-row">
+        <Scaling size={14} />
+        <span>
+          UI scale
+          <span className="muted">
+            {scalable
+              ? 'Scales the whole window'
+              : 'Desktop app only — in a browser, use its own zoom (Ctrl and +/-)'}
+          </span>
+        </span>
+        <select
+          aria-label="UI scale"
+          value={scale}
+          disabled={!scalable}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            setScale(next);
+            setUiScale(next);
+          }}
+        >
+          {UI_SCALES.map((s) => (
+            <option key={s} value={s}>
+              {s}%
+            </option>
+          ))}
+        </select>
+      </div>
 
       <div className="settings-row">
         <span>

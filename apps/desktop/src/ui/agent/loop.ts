@@ -6,6 +6,11 @@
  *  - 'ask-first' (default): every MUTATING tool call is surfaced as a
  *    pending-approval item via callbacks and awaits resolve(approve|reject).
  *  - 'auto': executes freely; still auto-snapshots before every mutation.
+ *  - 'read-only': mutating tools are refused outright and never reach the
+ *    engine. This is the mode for "look at my edit and tell me what is
+ *    wrong" — Claude keeps every read and vision tool, and the user does not
+ *    have to sit over an approval prompt saying no. The refusal is returned
+ *    to the model as a tool result so it adapts instead of retrying.
  *
  * Every executed get_frame dispatches the window CustomEvent
  * 'sangam:claude-viewed-frame' (the red "Claude is viewing this frame" chip)
@@ -21,7 +26,7 @@ import type {
 } from './provider.ts';
 import type { AgentTool, AgentToolResult } from './tools.ts';
 
-export type ApprovalMode = 'ask-first' | 'auto';
+export type ApprovalMode = 'ask-first' | 'auto' | 'read-only';
 
 export const MAX_TOOL_CALLS = 20;
 
@@ -74,7 +79,7 @@ export interface RunOutcome {
 }
 
 /** Concise system prompt; the project summary is provided by the caller. */
-export function buildSystemPrompt(summaryJson: string | null): string {
+export function buildSystemPrompt(summaryJson: string | null, mode: ApprovalMode = 'ask-first'): string {
   return [
     "You are Claude, Sangam's co-editor. You edit the active video project through tools —",
     'the same validated command API the human editor uses.',
@@ -83,6 +88,14 @@ export function buildSystemPrompt(summaryJson: string | null): string {
     'get_contact_sheet, and confirm the result matches your intent.',
     'All times are seconds (numbers) or exact {num, den} rationals in seconds.',
     'Mutations auto-snapshot and are reversible; keep apply_edits batches small, with a description.',
+    // Telling the model up front costs one line and saves a whole turn of
+    // attempted edits that the loop would refuse anyway.
+    ...(mode === 'read-only'
+      ? [
+          'READ-ONLY MODE: every tool that would change the project is disabled. Read the',
+          'timeline, look at frames, and describe what you would change — do not attempt edits.',
+        ]
+      : []),
     summaryJson !== null ? `Current project summary:\n${summaryJson}` : 'No project is open yet.',
   ].join('\n');
 }
@@ -163,6 +176,21 @@ export async function run(
         continue;
       }
       const summary = tool.summarize(call.input);
+
+      if (tool.mutating && approvalMode === 'read-only') {
+        toolCallsUsed++;
+        callbacks.onToolSkipped?.(call, summary);
+        results.push(
+          toolResultText(
+            `Read-only mode: ${call.name} would change the project, so it was not run. ` +
+              'You can still read the timeline and look at frames. Describe what you would ' +
+              'change instead of trying again.',
+            call,
+            false,
+          ),
+        );
+        continue;
+      }
 
       if (tool.mutating) {
         let approved = approvalMode === 'auto';
