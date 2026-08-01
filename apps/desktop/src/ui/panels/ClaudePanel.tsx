@@ -53,6 +53,7 @@ import {
 import { buildSystemPrompt, run, type ApprovalMode, type PendingApproval } from '../agent/loop.ts';
 import { useShortcutsEnabled } from '../keyboardShortcuts.ts';
 import { createAgentTools } from '../agent/tools.ts';
+import { useT } from '../i18n.ts';
 import './claude.css';
 
 const APPROVAL_STORAGE = 'sangam.claude_approval';
@@ -117,6 +118,7 @@ export function ClaudePanel({
 }) {
   const { summary, refresh } = useProject();
   const shortcutsEnabled = useShortcutsEnabled();
+  const t = useT();
 
   const [apiKey, setApiKey] = useState<string>(() => readStorage(ANTHROPIC_KEY_STORAGE) ?? '');
   const [model, setModel] = useState<string>(
@@ -226,7 +228,7 @@ export function ClaudePanel({
           conversation: conversationRef.current,
           system: buildSystemPrompt(summary !== null ? JSON.stringify(summary) : null, approvalMode),
           callbacks: {
-            onAssistantText: (t) => append({ kind: 'assistant', key: nextKey('a'), text: t }),
+            onAssistantText: (text) => append({ kind: 'assistant', key: nextKey('a'), text }),
             onToolStart: (call, callSummary) => {
               const key = nextKey('tool');
               toolKeys.current.set(call.id, key);
@@ -315,7 +317,7 @@ export function ClaudePanel({
     return (
       <div className="claude-rail">
         <span className="presence-dot" title="Claude" />
-        <button className="ghost" aria-label="Expand Claude panel" onClick={onToggleCollapsed}>
+        <button className="ghost" aria-label={t('claude.expand')} onClick={onToggleCollapsed}>
           <ChevronLeft size={14} />
         </button>
       </div>
@@ -331,12 +333,12 @@ export function ClaudePanel({
         <div className="claude-header-actions">
           <button
             className="ghost"
-            aria-label="Claude settings"
+            aria-label={t('claude.settings')}
             onClick={() => setShowSettings((s) => !s)}
           >
             <Settings size={13} />
           </button>
-          <button className="ghost" aria-label="Collapse Claude panel" onClick={onToggleCollapsed}>
+          <button className="ghost" aria-label={t('claude.collapse')} onClick={onToggleCollapsed}>
             <ChevronRight size={13} />
           </button>
         </div>
@@ -365,7 +367,7 @@ export function ClaudePanel({
               </select>
             </label>
             <label>
-              Approval mode
+              {t('claude.approvalMode')}
               <select
                 value={approvalMode}
                 onChange={(e) => {
@@ -373,9 +375,9 @@ export function ClaudePanel({
                   persistApproval(v === 'auto' || v === 'read-only' ? v : 'ask-first');
                 }}
               >
-                <option value="ask-first">Ask first (plan → approve → execute)</option>
-                <option value="auto">Auto with checkpoints (auto-snapshot each edit)</option>
-                <option value="read-only">Read-only (Claude can look, not change)</option>
+                <option value="ask-first">{t('claude.approval.askFirst')}</option>
+                <option value="auto">{t('claude.approval.auto')}</option>
+                <option value="read-only">{t('claude.approval.readOnly')}</option>
               </select>
             </label>
             <label className="settings-check">
@@ -505,7 +507,7 @@ export function ClaudePanel({
           />
           <button
             className="primary"
-            aria-label="Send to Claude"
+            aria-label={t('claude.send')}
             onClick={() => void send(input)}
             disabled={working || input.trim().length === 0}
           >

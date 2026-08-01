@@ -165,6 +165,29 @@ const en = {
   'captions.done': '{count} words captioned with the {backend} backend',
   'captions.dropped': '{count} fell in trimmed-out regions',
   'captions.noSpeech': 'No speech found in that clip.',
+
+  // Captions workspace
+  'captions.transcript': 'Transcript',
+  'captions.wordCount': '{count} words · double-click to fix spelling',
+  'captions.styleGallery': 'Style gallery',
+  'captions.styledFrame': 'Styled frame',
+  'captions.styledFrame.alt': 'Current caption style rendered on the timeline',
+  'captions.noFrame': 'No frame to preview yet.',
+  'captions.editFailed': 'Caption edit failed — see history.',
+
+  // Claude panel
+  'claude.title': 'Claude',
+  'claude.expand': 'Expand Claude panel',
+  'claude.collapse': 'Collapse Claude panel',
+  'claude.settings': 'Claude settings',
+  'claude.send': 'Send to Claude',
+  'claude.placeholder': 'Ask Claude to edit, fix, or explain…',
+  'claude.approvalMode': 'Approval mode',
+  'claude.approval.askFirst': 'Ask first (plan → approve → execute)',
+  'claude.approval.auto': 'Auto with checkpoints (auto-snapshot each edit)',
+  'claude.approval.readOnly': 'Read-only (Claude can look, not change)',
+  'claude.skip': 'Skip',
+  'claude.approve': 'Approve',
 } as const;
 
 export type StringKey = keyof typeof en;
@@ -294,6 +317,27 @@ const hi: Catalogue = {
   'captions.done': '{backend} बैकएंड से {count} शब्दों के कैप्शन बने',
   'captions.dropped': '{count} शब्द कटे हुए हिस्सों में पड़ गए',
   'captions.noSpeech': 'इस क्लिप में कोई आवाज़ नहीं मिली।',
+
+  'captions.transcript': 'ट्रांसक्रिप्ट',
+  'captions.wordCount': '{count} शब्द · स्पेलिंग ठीक करने के लिए डबल-क्लिक कीजिए',
+  'captions.styleGallery': 'स्टाइल गैलरी',
+  'captions.styledFrame': 'स्टाइल किया फ़्रेम',
+  'captions.styledFrame.alt': 'टाइमलाइन पर मौजूदा कैप्शन स्टाइल',
+  'captions.noFrame': 'अभी दिखाने के लिए कोई फ़्रेम नहीं।',
+  'captions.editFailed': 'कैप्शन एडिट नहीं हो पाया — हिस्ट्री देखिए।',
+
+  'claude.title': 'Claude',
+  'claude.expand': 'Claude पैनल खोलें',
+  'claude.collapse': 'Claude पैनल बंद करें',
+  'claude.settings': 'Claude सेटिंग्स',
+  'claude.send': 'Claude को भेजें',
+  'claude.placeholder': 'Claude से एडिट, ठीक करने या समझाने को कहिए…',
+  'claude.approvalMode': 'अनुमति मोड',
+  'claude.approval.askFirst': 'पहले पूछें (प्लान → मंज़ूरी → अमल)',
+  'claude.approval.auto': 'ऑटो, चेकपॉइंट के साथ (हर एडिट पर स्नैपशॉट)',
+  'claude.approval.readOnly': 'सिर्फ़ पढ़ना (Claude देख सकता है, बदल नहीं सकता)',
+  'claude.skip': 'छोड़ें',
+  'claude.approve': 'मंज़ूर',
 };
 
 /**
@@ -419,6 +463,27 @@ const hiLatn: Catalogue = {
   'captions.done': '{backend} backend se {count} shabdon ke captions bane',
   'captions.dropped': '{count} shabd kate hue hisson mein pad gaye',
   'captions.noSpeech': 'Is clip mein koi awaaz nahi mili.',
+
+  'captions.transcript': 'Transcript',
+  'captions.wordCount': '{count} shabd · spelling theek karne ke liye double-click kijiye',
+  'captions.styleGallery': 'Style gallery',
+  'captions.styledFrame': 'Styled frame',
+  'captions.styledFrame.alt': 'Timeline par maujooda caption style',
+  'captions.noFrame': 'Abhi dikhane ke liye koi frame nahi.',
+  'captions.editFailed': 'Caption edit nahi ho paya — history dekhiye.',
+
+  'claude.title': 'Claude',
+  'claude.expand': 'Claude panel kholein',
+  'claude.collapse': 'Claude panel band karein',
+  'claude.settings': 'Claude settings',
+  'claude.send': 'Claude ko bhejein',
+  'claude.placeholder': 'Claude se edit, theek karne ya samjhane ko kahiye…',
+  'claude.approvalMode': 'Approval mode',
+  'claude.approval.askFirst': 'Pehle poochhein (plan → approve → execute)',
+  'claude.approval.auto': 'Auto, checkpoints ke saath (har edit par snapshot)',
+  'claude.approval.readOnly': 'Sirf padhna (Claude dekh sakta hai, badal nahi sakta)',
+  'claude.skip': 'Chhodein',
+  'claude.approve': 'Approve',
 };
 
 const CATALOGUES: Record<UiLanguage, Catalogue> = { en, hi, 'hi-Latn': hiLatn };

@@ -18,6 +18,7 @@ import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import type { WireEditOp } from '../../shared/commands.ts';
 import { CaptionGenerator } from './CaptionGenerator.tsx';
+import { useT } from '../i18n.ts';
 import './claude.css';
 import './captions.css';
 
@@ -91,6 +92,7 @@ function StyleMini({ style }: { style: CaptionTrack['style'] }) {
 
 export function CaptionsWorkspace() {
   const { revision, mutate } = useProject();
+  const t = useT();
 
   const [track, setTrack] = useState<CaptionTrack | null>(null);
   const [docLoaded, setDocLoaded] = useState(false);
@@ -205,7 +207,7 @@ export function CaptionsWorkspace() {
         }),
       );
       if (!result.ok) {
-        setError('Caption edit failed — see history.');
+        setError(t('captions.editFailed'));
       } else {
         setEditing(null);
       }
@@ -236,7 +238,7 @@ export function CaptionsWorkspace() {
         <div className="panel">
           <div className="panel-header">
             <CaptionsIcon size={13} />
-            Generate captions
+            {t('captions.generate')}
           </div>
           <CaptionGenerator style={newStyle} onStyleChange={setNewStyle} styles={STYLES} />
         </div>
@@ -249,11 +251,11 @@ export function CaptionsWorkspace() {
     <div className="workspace-grid captions-ws">
       <div className="panel">
         <div className="panel-header">
-          Transcript
+          {t('captions.transcript')}
           <span className="captions-lang-pill">Hindi → Hinglish (Roman)</span>
           {track && (
             <span className="muted" style={{ marginLeft: 'auto', textTransform: 'none' }}>
-              {track.items.length} words · double-click to fix spelling
+              {t('captions.wordCount', { count: track.items.length })}
             </span>
           )}
         </div>
@@ -309,7 +311,7 @@ export function CaptionsWorkspace() {
 
       <div className="captions-right">
         <div className="panel" style={{ flex: 'none' }}>
-          <div className="panel-header">Style gallery</div>
+          <div className="panel-header">{t('captions.styleGallery')}</div>
           <div className="caption-style-grid">
             {STYLES.map((style) => (
               <button
@@ -330,7 +332,7 @@ export function CaptionsWorkspace() {
 
         <div className="panel captions-frame-panel">
           <div className="panel-header">
-            Styled frame
+            {t('captions.styledFrame')}
             {frame && (
               <span className="timecode" style={{ marginLeft: 'auto' }}>
                 {frame.atSeconds.toFixed(2)}s
@@ -340,9 +342,9 @@ export function CaptionsWorkspace() {
           <div className="captions-frame">
             {frameLoading && <Loader2 size={16} className="claude-spin" />}
             {!frameLoading && frame && (
-              <img src={frame.dataUrl} alt="Current caption style rendered on the timeline" />
+              <img src={frame.dataUrl} alt={t('captions.styledFrame.alt')} />
             )}
-            {!frameLoading && !frame && <span className="muted">No frame to preview yet.</span>}
+            {!frameLoading && !frame && <span className="muted">{t('captions.noFrame')}</span>}
           </div>
         </div>
       </div>
