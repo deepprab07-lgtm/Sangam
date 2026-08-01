@@ -70,10 +70,26 @@ Two ways, both driving the *same* command API as the UI:
 **In-app panel** — the Claude panel in the Edit workspace. Add an Anthropic API
 key in its settings, or use demo mode with no key.
 
-**Claude Desktop (no API key, uses your subscription)** — point Claude Desktop's
-MCP config at the server with `SANGAM_CONNECT_URL` set, and it shares the live
-timeline with your open app. See [`engineering/mcp.md`](engineering/mcp.md) for
-the exact config and the full tool list.
+**Claude Desktop (no API key, uses your subscription)** — build the bundle and
+install it:
+
+```bash
+pnpm -C mcp build && pnpm -C mcp bundle    # → mcp/dist-mcpb/sangam-<version>.mcpb
+```
+
+Open that `.mcpb` in Claude Desktop. It asks for two things, and which one you
+fill in decides the mode:
+
+- **Sangam app address** — `http://127.0.0.1:5175`, the running app. Claude and
+  you then share ONE timeline: its edits appear in your window within about two
+  seconds, and the app shows you which frames it is looking at.
+- **Project directory** — leave the address empty and point this at a project
+  folder instead. The server then owns its own session, which is what a
+  headless or scripted run wants.
+
+(The equivalent by hand is `SANGAM_CONNECT_URL` / `SANGAM_PROJECT_DIR` on
+`mcp/bin/sangam-mcp.js`.) See [`engineering/mcp.md`](engineering/mcp.md) for
+the full tool list and how the two modes differ.
 
 ## 5. AI features (optional)
 
