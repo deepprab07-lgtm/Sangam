@@ -14,6 +14,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { registerRecipePrompts } from './prompts.js';
+import { HOST_SCRIPT_COMMANDS } from './run-script.js';
 import { timeInput } from './time-input.js';
 
 type Envelope = { error: { code: string; message: string; issues?: unknown } };
@@ -68,18 +70,32 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
     return text(payload);
   }
 
-  /** Frame-shaped results become MCP image content so Claude can SEE them. */
-  async function callImage(cmd: string, args: unknown, caption: string): Promise<CallToolResult> {
+  /**
+   * Frame-shaped results become MCP image content so Claude can SEE them.
+   * `detail` gets the parsed payload so a tool can keep the numbers that came
+   * with the picture (a filmstrip is useless if the tile times are dropped).
+   */
+  async function callImage(
+    cmd: string,
+    args: unknown,
+    caption: string,
+    detail?: (payload: Record<string, unknown>) => string,
+  ): Promise<CallToolResult> {
     const result = await call(cmd, args);
     if (result.isError) return result;
     const first = result.content[0];
     if (first?.type !== 'text') return result;
-    const parsed = JSON.parse(first.text) as { pngBase64?: string; widthPx?: number; heightPx?: number };
+    const parsed = JSON.parse(first.text) as Record<string, unknown> & {
+      pngBase64?: string;
+      widthPx?: number;
+      heightPx?: number;
+    };
     if (!parsed.pngBase64) return result;
+    const extra = detail ? ` — ${detail(parsed)}` : '';
     return {
       content: [
         { type: 'image', data: parsed.pngBase64, mimeType: 'image/png' },
-        { type: 'text', text: `${caption} — ${parsed.widthPx}x${parsed.heightPx}px` },
+        { type: 'text', text: `${caption} — ${parsed.widthPx}x${parsed.heightPx}px${extra}` },
       ],
     };
   }
@@ -111,6 +127,21 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
     'list_media',
     { description: 'List imported media with ids, kinds, durations.', inputSchema: {} },
     () => call('list_media', {}),
+  );
+
+  server.registerTool(
+    'get_selection',
+    {
+      description:
+        'What the USER has selected in the app right now, and where their playhead is — the tool ' +
+        'that resolves "make THIS clip brighter" / "add a title HERE". Returns the selected ' +
+        'clip(s) with their track, times and effects, the playhead in seconds, the workspace they ' +
+        'are looking at, and how many seconds ago the app reported it. hasSelection:false means ' +
+        'nothing is selected (or the app has not reported yet) — ask which clip they mean rather ' +
+        'than guessing.',
+      inputSchema: {},
+    },
+    () => call('get_selection', {}),
   );
 
   server.registerTool(
@@ -220,6 +251,63 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
       },
     },
     async (args) => callImage('get_contact_sheet', args, 'contact sheet'),
+  );
+
+  server.registerTool(
+    'get_clip_thumbnails',
+    {
+      description:
+        "FILMSTRIP of one clip: several frames across it in ONE png, read from the clip's own " +
+        'SOURCE footage through its in-point and speed — so it shows what is IN the clip, which ' +
+        'the composited get_frame cannot ("did I trim the right shot?", "where does the action ' +
+        'start?"). Cheap by design: 5 tiles at 240px by default. Pass mediaId instead of clipId to ' +
+        'strip footage that is not on the timeline yet.',
+      inputSchema: {
+        clipId: z.string().optional().describe('Clip to strip (preferred).'),
+        mediaId: z.string().optional().describe('Media item instead of a clip.'),
+        count: z.number().int().min(1).max(8).optional().describe('Tiles (default 5).'),
+        tileWidth: z.number().int().min(64).max(480).optional().describe('Per-tile width px (default 240).'),
+        fromSeconds: z.number().min(0).optional().describe('With mediaId: source range start.'),
+        toSeconds: z.number().min(0).optional().describe('With mediaId: source range end.'),
+      },
+    },
+    async (args) =>
+      callImage(
+        'get_clip_thumbnails',
+        args,
+        `filmstrip of ${String(args.clipId ?? args.mediaId ?? '?')}`,
+        (p) =>
+          `${Array.isArray(p['tiles']) ? p['tiles'].length : 0} tiles left to right, source ` +
+          `${String(p['fromSeconds'])}s → ${String(p['toSeconds'])}s. Tile times: ${JSON.stringify(p['tiles'])}`,
+      ),
+  );
+
+  server.registerTool(
+    'get_waveform_image',
+    {
+      description:
+        "The SHAPE of a clip's audio as a png: where the speech is, where the silences are, " +
+        'whether a take clips or is barely there. Drawn from the source over the clip\'s own range. ' +
+        'Use it before a silence/filler pass or when a cut sounds wrong — it costs a fraction of a ' +
+        'frame.',
+      inputSchema: {
+        clipId: z.string().optional().describe('Clip whose audio to draw.'),
+        mediaId: z.string().optional().describe('Media item instead of a clip.'),
+        width: z.number().int().min(64).max(4096).optional().describe('Width px (default 640).'),
+        height: z.number().int().min(16).max(512).optional().describe('Height px (default 96).'),
+        fromSeconds: z.number().min(0).optional().describe('With mediaId: source range start.'),
+        toSeconds: z.number().min(0).optional().describe('With mediaId: source range end.'),
+      },
+    },
+    async (args) =>
+      callImage(
+        'get_waveform_image',
+        args,
+        `waveform of ${String(args.clipId ?? args.mediaId ?? '?')}`,
+        (p) =>
+          `source ${String(p['fromSeconds'])}s → ${String(p['toSeconds'])}s, time left to right, ` +
+          'height = amplitude',
+      ),
   );
 
   server.registerTool(
@@ -557,6 +645,41 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
         },
       }),
   );
+
+  server.registerTool(
+    'run_script',
+    {
+      description:
+        'ESCAPE HATCH, OFF BY DEFAULT PER PROJECT (Doc 02 §6.1). Runs an ordered list of ' +
+        'allow-listed COMMAND-API steps in one round trip — not shell, not JavaScript, nothing ' +
+        'that reaches the filesystem or the network. Each step is {cmd, args, as?}; a later step ' +
+        'may reference an earlier result with ${0.results.0.created.0} (or ${label.path} via ' +
+        '"as"), which is how add_track-then-add_clip fits in ONE call despite ids being minted at ' +
+        'apply time. For the long tail (dozens of imports, a per-clip pass over a long sequence), ' +
+        'never for something a single tool already does. It grants no capability the ordinary ' +
+        'tools lack — it only composes them — and no command it can run deletes or overwrites ' +
+        'source media. Allow-list: ' +
+        [...HOST_SCRIPT_COMMANDS].sort().join(', ') +
+        '. If the project has not enabled it, the refusal says exactly what a human must write; do ' +
+        'NOT try to write that file yourself. Stops at the first failing step and reports how far ' +
+        'it got.',
+      inputSchema: {
+        steps: z
+          .array(
+            z.object({
+              cmd: z.string().describe('Allow-listed command name.'),
+              args: z.record(z.string(), z.unknown()).optional().describe('JSON args; may contain ${ref} references.'),
+              as: z.string().optional().describe('Label this step for later ${label.path} references.'),
+            }),
+          )
+          .min(1),
+        description: z.string().optional().describe('Human-readable description for history.'),
+      },
+    },
+    (args) => call('run_script', args),
+  );
+
+  registerRecipePrompts(server, 'live');
 
   return server;
 }

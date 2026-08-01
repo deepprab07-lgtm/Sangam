@@ -76,6 +76,15 @@ one-click install (the manifest exposes the project directory as user config).
   it is installed the tool returns a structured error with install steps.
 - Safety: source media files are never deleted or overwritten; `start_export`
   refuses to overwrite unless `overwrite: true`.
+- `run_script` (the escape hatch) is **off by default per project**. It runs
+  allow-listed command-API steps — never shell — and only after a human has
+  written `<project>/sangam.permissions.json`:
+  `{"runScript": {"enabled": true}}`. Nothing in the tool surface can create
+  that file; the refusal tells the agent exactly what to ask for. Full
+  reasoning in `src/run-script.ts` and `docs/engineering/mcp.md`.
+- Four workflow prompts ship with the server (`/shorts_pass`, `/caption_pass`,
+  `/rough_cut`, `/verify_edit`) — they appear as slash commands in hosts that
+  support MCP prompts.
 
 ## Example session (abridged)
 

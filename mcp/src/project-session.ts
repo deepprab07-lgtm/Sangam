@@ -20,6 +20,7 @@ import {
   ProjectStore,
   importMedia,
   sequenceDuration,
+  sourceTimeAt,
   type ApplyError,
   type ApplyResult,
   type EditOp,
@@ -27,10 +28,14 @@ import {
   type ExportResult,
 } from '@sangam/engine';
 import {
+  add,
   lt,
   lte,
+  mul,
+  rt,
   sub,
   toSeconds,
+  type Clip,
   type MediaItem,
   type ProjectSettings,
   type RationalTime,
@@ -59,6 +64,70 @@ export interface PreviewResult {
   widthPx: number;
   heightPx: number;
 }
+
+/** One frame of a filmstrip, with both clocks so an agent can act on it. */
+export interface FilmstripTile {
+  /** Time in the SOURCE media. */
+  sourceSeconds: number;
+  /** Time on the timeline, when the strip came from a placed clip. */
+  timelineSeconds?: number;
+}
+
+export interface FilmstripResult {
+  png: Buffer;
+  widthPx: number;
+  heightPx: number;
+  tiles: FilmstripTile[];
+  mediaId: string;
+  clipId?: string;
+  /** Source range the strip covers, in seconds. */
+  fromSeconds: number;
+  toSeconds: number;
+}
+
+export interface WaveformResult {
+  png: Buffer;
+  widthPx: number;
+  heightPx: number;
+  mediaId: string;
+  clipId?: string;
+  fromSeconds: number;
+  toSeconds: number;
+}
+
+/** Addressing for the two source-level vision helpers. */
+export interface SourceRangeRequest {
+  clipId?: string | undefined;
+  mediaId?: string | undefined;
+  fromSeconds?: number | undefined;
+  toSeconds?: number | undefined;
+}
+
+export interface FilmstripRequest extends SourceRangeRequest {
+  count?: number | undefined;
+  tileWidth?: number | undefined;
+}
+
+export interface WaveformRequest extends SourceRangeRequest {
+  width?: number | undefined;
+  height?: number | undefined;
+}
+
+/** Thrown by the vision helpers with a machine-readable code. */
+export class MediaVisionError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+    this.name = 'MediaVisionError';
+  }
+}
+
+/** Layers with no file on disk: nothing to extract a poster frame from. */
+const SOURCELESS_KINDS = new Set(['adjustment', 'text', 'shape']);
+
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
 
 export class ProjectSession {
   readonly directory: string;
@@ -224,6 +293,186 @@ export class ProjectSession {
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
+  }
+
+  /**
+   * Resolve a clip-or-media request to one media item and a SOURCE range.
+   * Used by the two source-level vision helpers below (filmstrip, waveform):
+   * both look at the FOOTAGE, not at the composed sequence — that is what
+   * makes them different from get_frame / get_contact_sheet.
+   */
+  private resolveSourceRange(req: SourceRangeRequest): {
+    item: MediaItem;
+    mediaId: string;
+    clip?: Clip;
+    from: number;
+    to: number;
+  } {
+    const doc = this.store.doc;
+    let clip: Clip | undefined;
+    let mediaId: string;
+    if (req.clipId !== undefined) {
+      clip = doc.clips[req.clipId];
+      if (!clip) throw new MediaVisionError('not_found', `unknown clip ${req.clipId} — call get_timeline`);
+      mediaId = clip.media;
+    } else if (req.mediaId !== undefined) {
+      mediaId = req.mediaId;
+    } else {
+      throw new MediaVisionError('bad_args', 'pass clipId or mediaId');
+    }
+    const item = doc.media[mediaId];
+    if (!item) throw new MediaVisionError('not_found', `unknown media ${mediaId} — call list_media`);
+    if (SOURCELESS_KINDS.has(item.kind)) {
+      throw new MediaVisionError(
+        'virtual_media',
+        `${mediaId} is a ${item.kind} layer with no source footage — look at it composited with ` +
+          'get_contact_sheet at times inside the clip instead',
+      );
+    }
+    const mediaDur = toSeconds(item.dur);
+    let from: number;
+    let to: number;
+    if (clip) {
+      // Through the clip's in-point and speed: what this clip actually plays.
+      from = toSeconds(sourceTimeAt(clip, clip.start));
+      to = toSeconds(sourceTimeAt(clip, add(clip.start, clip.dur)));
+    } else {
+      from = req.fromSeconds ?? 0;
+      to = req.toSeconds ?? mediaDur;
+    }
+    from = clamp(from, 0, Math.max(0, mediaDur - 0.05));
+    to = clamp(to, from, mediaDur);
+    return { item, mediaId, from, to, ...(clip ? { clip } : {}) };
+  }
+
+  /**
+   * A filmstrip of a CLIP (or a media item): several frames sampled across it,
+   * tiled into ONE png — Doc 02 §6.1's get_clip_thumbnails. Frames come from
+   * the SOURCE file through the clip's in-point and speed, so this answers
+   * "what footage is in this clip / where does the shot change", which the
+   * sequence-composite tools cannot.
+   *
+   * Token budget (Doc 02 §6.2): defaults are 5 tiles at 240 px — far cheaper
+   * than one get_frame. Hard caps keep an over-eager call from blowing a host
+   * payload limit.
+   */
+  async filmstrip(req: FilmstripRequest): Promise<FilmstripResult> {
+    const { item, mediaId, clip, from, to } = this.resolveSourceRange(req);
+    if (item.kind === 'audio') {
+      throw new MediaVisionError(
+        'no_video',
+        `media ${mediaId} has no video stream — use get_waveform_image to see its audio`,
+      );
+    }
+    const count = Math.round(clamp(req.count ?? 5, 1, 8));
+    let tileWidth = Math.round(clamp(req.tileWidth ?? 240, 64, 480));
+    // Keep the whole strip inside a sane payload no matter what was asked for.
+    if (tileWidth * count > 1920) tileWidth = Math.max(64, 2 * Math.floor(1920 / count / 2));
+
+    const span = Math.max(0, to - from);
+    // Slice centres, the same convention renderContactSheet uses.
+    const times =
+      item.kind === 'image'
+        ? Array.from({ length: count }, () => 0)
+        : Array.from({ length: count }, (_, i) =>
+            round3(clamp(from + (span * (2 * i + 1)) / (2 * count), 0, Math.max(0, toSeconds(item.dur) - 0.05))),
+          );
+
+    const sourcePath = this.resolveMediaPath(item);
+    const cacheDir = join(this.directory, 'cache', 'filmstrips');
+    const key = `${mediaId}_${count}x${tileWidth}_${from.toFixed(3)}-${to.toFixed(3)}.png`;
+    const cachePath = join(cacheDir, key);
+    let png: Buffer;
+    try {
+      png = await readFile(cachePath);
+    } catch {
+      await mkdir(cacheDir, { recursive: true });
+      const args: string[] = [];
+      for (const t of times) {
+        // -ss BEFORE -i is the fast keyframe seek; a filmstrip does not need
+        // frame-exactness and a 60-item bin has to stay responsive.
+        if (item.kind !== 'image') args.push('-ss', t.toFixed(3));
+        args.push('-i', sourcePath);
+      }
+      const labels = times.map((_, i) => `[t${i}]`);
+      const chains = times.map((_, i) => `[${i}:v]scale=${tileWidth}:-2:flags=bicubic,setsar=1[t${i}]`);
+      const graph =
+        count === 1
+          ? `${chains[0]!};[t0]null[out]`
+          : `${chains.join(';')};${labels.join('')}hstack=inputs=${count}[out]`;
+      await runFfmpeg([...args, '-filter_complex', graph, '-map', '[out]', '-frames:v', '1', '-f', 'image2', '-c:v', 'png', cachePath]);
+      png = await readFile(cachePath);
+    }
+    // Read the real geometry out of the PNG header rather than guessing.
+    const widthPx = png.readUInt32BE(16);
+    const heightPx = png.readUInt32BE(20);
+    return {
+      png,
+      widthPx,
+      heightPx,
+      mediaId,
+      fromSeconds: round3(from),
+      toSeconds: round3(to),
+      ...(clip ? { clipId: clip.id } : {}),
+      tiles: times.map((sourceSeconds, i) => ({
+        sourceSeconds,
+        ...(clip
+          ? {
+              timelineSeconds: round3(
+                toSeconds(add(clip.start, mul(clip.dur, rt(2 * i + 1, 2 * count)))),
+              ),
+            }
+          : {}),
+      })),
+    };
+  }
+
+  /**
+   * Doc 02 §6.1's get_waveform_image: the SHAPE of a clip's (or media item's)
+   * audio as a png — where the speech is, where the silences are, whether a
+   * take clips. Rendered from the source file over the clip's source range and
+   * cached per media+range+size.
+   */
+  async waveformImage(req: WaveformRequest): Promise<WaveformResult> {
+    const { item, mediaId, clip, from, to } = this.resolveSourceRange(req);
+    if (!item.hasAudio) {
+      throw new MediaVisionError('no_audio', `media ${mediaId} has no audio stream`);
+    }
+    const width = Math.round(clamp(req.width ?? 640, 64, 4096));
+    const height = Math.round(clamp(req.height ?? 96, 16, 512));
+    const dur = Math.max(0.05, to - from);
+    const cacheDir = join(this.directory, 'cache', 'waveforms');
+    const cachePath = join(
+      cacheDir,
+      `${mediaId}_${width}x${height}_${from.toFixed(3)}-${to.toFixed(3)}.png`,
+    );
+    let png: Buffer;
+    try {
+      png = await readFile(cachePath);
+    } catch {
+      await mkdir(cacheDir, { recursive: true });
+      await runFfmpeg([
+        '-ss', from.toFixed(3),
+        '-t', dur.toFixed(3),
+        '-i', this.resolveMediaPath(item),
+        '-filter_complex',
+        `aformat=channel_layouts=mono,showwavespic=s=${width}x${height}:colors=#7BC67E`,
+        '-frames:v', '1',
+        '-f', 'image2',
+        '-c:v', 'png',
+        cachePath,
+      ]);
+      png = await readFile(cachePath);
+    }
+    return {
+      png,
+      widthPx: width,
+      heightPx: height,
+      mediaId,
+      fromSeconds: round3(from),
+      toSeconds: round3(to),
+      ...(clip ? { clipId: clip.id } : {}),
+    };
   }
 
   /**

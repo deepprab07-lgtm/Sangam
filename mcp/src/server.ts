@@ -39,7 +39,14 @@ import {
 import { commandFirstLine } from './ffmpeg.js';
 import type { Job } from './jobs.js';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from './ops-schema.js';
-import { ProjectSession } from './project-session.js';
+import { registerRecipePrompts } from './prompts.js';
+import { MediaVisionError, ProjectSession } from './project-session.js';
+import {
+  ScriptError,
+  disabledRefusal,
+  readScriptPermission,
+  runScriptSteps,
+} from './run-script.js';
 import { timeInput, toRational, type TimeInput } from './time-input.js';
 import { AI_WORKER_SRC, PYTHON, aiWorkerAvailable } from './transcribe.js';
 
@@ -83,6 +90,9 @@ function guarded<Args>(fn: (args: Args) => Promise<CallToolResult>): (args: Args
       }
       if (err instanceof AiJobError) {
         return errorResult({ code: err.code, message: err.message });
+      }
+      if (err instanceof MediaVisionError || err instanceof ScriptError) {
+        return errorResult({ code: err.code, message: err.message, ...('detail' in err ? err.detail : {}) });
       }
       return errorResult(err instanceof Error ? err.message : String(err));
     }
@@ -278,6 +288,32 @@ export function createServer(): McpServer {
     guarded(async () =>
       jsonResult(Object.values(requireSession().store.doc.media).map(mediaSummary)),
     ),
+  );
+
+  server.registerTool(
+    'get_selection',
+    {
+      description:
+        'What the USER currently has selected and where their playhead is — so "make THIS clip ' +
+        'brighter" can be resolved. IMPORTANT: this standalone server has no UI attached, so there ' +
+        'is no selection and no playhead here; it answers hasSelection:false and says why rather ' +
+        'than inventing one. Address clips by id from get_project_summary / get_timeline instead. ' +
+        '(Run the MCP server with SANGAM_CONNECT_URL pointed at a running Sangam app to read the ' +
+        "user's real selection.)",
+    },
+    guarded(async () => {
+      const s = requireSession();
+      return jsonResult({
+        hasSelection: false,
+        mode: 'standalone',
+        selectedClipIds: [],
+        playheadSeconds: null,
+        project: s.directory,
+        note:
+          'no UI is attached to this server (standalone mode), so there is nothing selected and no ' +
+          'playhead. Ask the user which clip they mean, or pick it from get_timeline.',
+      });
+    }),
   );
 
   server.registerTool(
@@ -659,6 +695,88 @@ export function createServer(): McpServer {
         return imageResult(
           scope.png,
           `${args.kind} at ${scope.atSeconds.toFixed(3)}s — ${scope.widthPx}x${scope.heightPx}px`,
+        );
+      },
+    ),
+  );
+
+  server.registerTool(
+    'get_clip_thumbnails',
+    {
+      description:
+        'FILMSTRIP of one clip: several frames sampled across it, tiled into ONE png. Unlike ' +
+        'get_frame/get_contact_sheet (which composite the whole sequence) this reads the clip\'s ' +
+        'own SOURCE footage through its in-point and speed — so it answers "what is actually in ' +
+        'this clip", "did I trim the right shot", "where does the action start". Cheap by design: ' +
+        'the default 5 tiles at 240px cost far less than one get_frame; keep it that way while ' +
+        'surveying and only raise tileWidth for a detail you must read. Pass mediaId instead of ' +
+        'clipId to strip un-placed footage from the bin.',
+      inputSchema: {
+        clipId: z.string().optional().describe('Clip to strip (preferred: uses its in-point, duration and speed).'),
+        mediaId: z.string().optional().describe('Media item to strip instead of a clip (whole file unless fromSeconds/toSeconds).'),
+        count: z.number().int().min(1).max(8).optional().describe('Tiles across the clip (default 5, max 8).'),
+        tileWidth: z.number().int().min(64).max(480).optional().describe('Per-tile width px (default 240).'),
+        fromSeconds: z.number().min(0).optional().describe('With mediaId: start of the source range.'),
+        toSeconds: z.number().min(0).optional().describe('With mediaId: end of the source range.'),
+      },
+    },
+    guarded(
+      async (args: {
+        clipId?: string | undefined;
+        mediaId?: string | undefined;
+        count?: number | undefined;
+        tileWidth?: number | undefined;
+        fromSeconds?: number | undefined;
+        toSeconds?: number | undefined;
+      }) => {
+        const s = requireSession();
+        const strip = await s.filmstrip(args);
+        const where = strip.clipId ? `clip ${strip.clipId}` : `media ${strip.mediaId}`;
+        return imageResult(
+          strip.png,
+          `filmstrip of ${where} — ${strip.tiles.length} tiles left to right, source ` +
+            `${strip.fromSeconds.toFixed(3)}s → ${strip.toSeconds.toFixed(3)}s, ` +
+            `${strip.widthPx}x${strip.heightPx}px. Tile times: ${JSON.stringify(strip.tiles)}`,
+        );
+      },
+    ),
+  );
+
+  server.registerTool(
+    'get_waveform_image',
+    {
+      description:
+        'The SHAPE of a clip\'s audio as a png: where the speech is, where the silences are, ' +
+        'whether a take is clipping or barely there. Rendered from the source over the clip\'s own ' +
+        'range. Use it before a silence/filler pass, when levels are in question, or when a cut ' +
+        'sounds wrong — a picture of the audio costs a fraction of a frame. For loudness numbers ' +
+        'use enhance_voice; this is the eyeball check.',
+      inputSchema: {
+        clipId: z.string().optional().describe('Clip whose audio to draw (uses its source range).'),
+        mediaId: z.string().optional().describe('Media item instead of a clip.'),
+        width: z.number().int().min(64).max(4096).optional().describe('Output width px (default 640).'),
+        height: z.number().int().min(16).max(512).optional().describe('Output height px (default 96).'),
+        fromSeconds: z.number().min(0).optional().describe('With mediaId: start of the source range.'),
+        toSeconds: z.number().min(0).optional().describe('With mediaId: end of the source range.'),
+      },
+    },
+    guarded(
+      async (args: {
+        clipId?: string | undefined;
+        mediaId?: string | undefined;
+        width?: number | undefined;
+        height?: number | undefined;
+        fromSeconds?: number | undefined;
+        toSeconds?: number | undefined;
+      }) => {
+        const s = requireSession();
+        const wave = await s.waveformImage(args);
+        const where = wave.clipId ? `clip ${wave.clipId}` : `media ${wave.mediaId}`;
+        return imageResult(
+          wave.png,
+          `audio waveform of ${where} — source ${wave.fromSeconds.toFixed(3)}s → ` +
+            `${wave.toSeconds.toFixed(3)}s, ${wave.widthPx}x${wave.heightPx}px (time left to right, ` +
+            'height = amplitude)',
         );
       },
     ),
@@ -1156,6 +1274,129 @@ export function createServer(): McpServer {
       },
     ),
   );
+
+  /**
+   * The run_script allow-list, standalone mode. Deliberately the SMALLEST set
+   * that covers the long tail — read the document, compose edits, import,
+   * snapshot. Everything on it is already an ordinary tool, so a script grants
+   * composition, never new reach. Excluded on purpose: create/open_project
+   * (switching the project out from under the user), every vision tool (a
+   * 30-step script returning 30 images is a token bomb — look afterwards with
+   * get_frame), every AI/export job (they are asynchronous; poll them as
+   * tools), undo/restore (a script that rewinds itself mid-run is unreadable),
+   * and run_script itself (no recursion).
+   */
+  const scriptCommands: Record<string, (args: Record<string, unknown>) => Promise<unknown>> = {
+    get_project_summary: async () => summarizeTimeline(requireSession().store.doc),
+    get_timeline: async () => timelineDetail(requireSession().store.doc),
+    get_clip: async (args) => {
+      const s = requireSession();
+      const clipId = String(args['clipId'] ?? '');
+      const clip = s.store.doc.clips[clipId];
+      if (!clip) throw new Error(`unknown clip ${clipId}`);
+      const media = s.store.doc.media[clip.media];
+      return { clip: clipDetail(clip), media: media ? mediaSummary(media) : null };
+    },
+    get_selection: async () => ({
+      hasSelection: false,
+      mode: 'standalone',
+      note: 'no UI is attached to this server, so there is nothing selected',
+    }),
+    list_media: async () => Object.values(requireSession().store.doc.media).map(mediaSummary),
+    import_media: async (args) => {
+      const s = requireSession();
+      const path = args['path'];
+      if (typeof path !== 'string') throw new Error('import_media needs a "path" string');
+      const { id, item } = await s.importMedia(path, args['copy'] === true);
+      return { ok: true, mediaId: id, media: mediaSummary(item) };
+    },
+    apply_edits: async (args) => {
+      const s = requireSession();
+      const rawOps = args['ops'];
+      if (!Array.isArray(rawOps) || rawOps.length === 0) {
+        throw new Error('apply_edits needs a non-empty "ops" array');
+      }
+      const ops: EditOpInput[] = [];
+      for (let i = 0; i < rawOps.length; i++) {
+        const check = editOpInput.safeParse(rawOps[i]);
+        if (!check.success) {
+          throw new Error(`invalid edit op at index ${i}: ${JSON.stringify(check.error.issues)}`);
+        }
+        ops.push(check.data);
+      }
+      const options: { description?: string; batchId?: string } = {};
+      if (typeof args['description'] === 'string') options.description = args['description'];
+      if (typeof args['batchId'] === 'string') options.batchId = args['batchId'];
+      const { snapshotId, outcome } = await s.applyEdits(ops.map(toEditOp), options);
+      if (!outcome.ok) {
+        return { ok: false, failedOpIndex: outcome.failedOpIndex, issues: outcome.issues, autoSnapshotId: snapshotId };
+      }
+      return { ok: true, results: outcome.results, autoSnapshotId: snapshotId };
+    },
+    snapshot_project: async (args) => ({
+      ok: true,
+      snapshotId: requireSession().store.snapshot(String(args['label'] ?? 'script snapshot')),
+    }),
+    get_history: async () => requireSession().store.history().slice(-100),
+  };
+  const SCRIPT_ALLOW: ReadonlySet<string> = new Set(Object.keys(scriptCommands));
+
+  server.registerTool(
+    'run_script',
+    {
+      description:
+        'ESCAPE HATCH, OFF BY DEFAULT PER PROJECT (Doc 02 §6.1). Runs an ordered list of ' +
+        'allow-listed COMMAND-API steps in one round trip — not shell, not JavaScript, nothing ' +
+        'that can reach the filesystem or the network. Each step is {cmd, args, as?}; a later step ' +
+        'may reference an earlier result with ${0.results.0.created.0} (or ${label.path} when you ' +
+        'set "as"), which is how you do add_track-then-add_clip in ONE call despite ids being ' +
+        'minted at apply time. Use it for the long tail — dozens of imports, a per-clip pass over ' +
+        'a long sequence — not for things a single tool already does. It grants no capability the ' +
+        'ordinary tools lack; it only composes them, and no command it can run deletes or ' +
+        'overwrites source media. Allow-list: ' +
+        [...SCRIPT_ALLOW].sort().join(', ') +
+        '. If the project has not enabled it, the refusal tells you exactly what a human must ' +
+        'write to turn it on — do NOT try to write that file yourself. Stops at the first failing ' +
+        'step and reports how far it got; snapshot first if the script mutates.',
+      inputSchema: {
+        steps: z
+          .array(
+            z.object({
+              cmd: z.string().describe('Allow-listed command name.'),
+              args: z.record(z.string(), z.unknown()).optional().describe('JSON args; may contain ${ref} references.'),
+              as: z.string().optional().describe('Label this step so later steps can say ${label.path}.'),
+            }),
+          )
+          .min(1)
+          .describe('Steps, run in order, stopping at the first failure.'),
+        description: z.string().optional().describe('Human-readable description for history.'),
+      },
+    },
+    guarded(
+      async (args: {
+        steps: Array<{ cmd: string; args?: Record<string, unknown> | undefined; as?: string | undefined }>;
+        description?: string | undefined;
+      }) => {
+        const s = requireSession();
+        const permission = await readScriptPermission(s.directory);
+        if (!permission.enabled) {
+          return errorResult(disabledRefusal(s.directory, permission));
+        }
+        const outcome = await runScriptSteps({
+          steps: args.steps,
+          allow: SCRIPT_ALLOW,
+          maxSteps: permission.maxSteps,
+          invoke: async (cmd, callArgs) => scriptCommands[cmd]!(callArgs),
+          isFailure: (result) =>
+            typeof result === 'object' && result !== null && (result as { ok?: boolean }).ok === false,
+        });
+        const body = { ...outcome, stepCount: args.steps.length, description: args.description ?? null };
+        return outcome.ok ? jsonResult(body) : errorResult(body);
+      },
+    ),
+  );
+
+  registerRecipePrompts(server, 'standalone');
 
   return server;
 }

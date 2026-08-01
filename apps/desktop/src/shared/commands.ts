@@ -176,6 +176,140 @@ export interface CommandMap {
     args: { mediaId: string; atSeconds?: number; width?: number };
     result: { pngBase64: string; widthPx: number; heightPx: number; atSeconds: number };
   };
+  /**
+   * Doc 02 §6.1's get_clip_thumbnails: a FILMSTRIP of one clip — several
+   * frames across it tiled into one png, read from the clip's SOURCE footage
+   * through its in-point and speed. Distinct from get_frame/get_contact_sheet,
+   * which composite the whole sequence, and from get_media_thumbnail, which is
+   * one poster frame for the bin.
+   *
+   * This one counts as AGENT VISION (it bumps visionSeq) — get_media_thumbnail
+   * and get_waveform do not, because the bin and the timeline call those on
+   * every render and the "Claude is viewing this frame" chip must mean what it
+   * says.
+   */
+  get_clip_thumbnails: {
+    args: {
+      clipId?: string;
+      mediaId?: string;
+      count?: number;
+      tileWidth?: number;
+      fromSeconds?: number;
+      toSeconds?: number;
+      source?: 'ui' | 'agent';
+    };
+    result: {
+      pngBase64: string;
+      widthPx: number;
+      heightPx: number;
+      mediaId: string;
+      clipId?: string;
+      fromSeconds: number;
+      toSeconds: number;
+      tiles: Array<{ sourceSeconds: number; timelineSeconds?: number }>;
+    };
+  };
+  /**
+   * Doc 02 §6.1's get_waveform_image: the shape of a clip's audio over its own
+   * source range. The agent-facing sibling of `get_waveform` (which draws a
+   * whole media item for the timeline strips and stays out of visionSeq).
+   */
+  get_waveform_image: {
+    args: {
+      clipId?: string;
+      mediaId?: string;
+      width?: number;
+      height?: number;
+      fromSeconds?: number;
+      toSeconds?: number;
+      source?: 'ui' | 'agent';
+    };
+    result: {
+      pngBase64: string;
+      widthPx: number;
+      heightPx: number;
+      mediaId: string;
+      clipId?: string;
+      fromSeconds: number;
+      toSeconds: number;
+    };
+  };
+  /**
+   * Doc 02 §6.1's get_selection — "what is the user looking at". SELECTION IS
+   * HOST STATE, not document state and not UI-only state: the document must
+   * not gain a dirty flag or an undo entry because someone clicked a clip, and
+   * an out-of-process MCP client cannot read React. The host process is the
+   * one thing every client already shares, and it already holds exactly this
+   * kind of ephemeral view state (seq, visionSeq).
+   *
+   * The UI REPORTS its selection with set_selection; nothing else writes it.
+   * If the app has never reported (fresh host, headless run), get_selection
+   * answers hasSelection:false and says so rather than inventing a selection.
+   */
+  get_selection: {
+    args: Record<string, never>;
+    result: {
+      hasSelection: boolean;
+      selectedClipIds: string[];
+      /** Full detail for the selected clips that still exist in the document. */
+      clips: Array<{
+        id: string;
+        track: string;
+        media: string;
+        startSeconds: number;
+        durationSeconds: number;
+        endSeconds: number;
+        inSeconds: number;
+        speed: string;
+        volume: number;
+        fx: string[];
+        label?: string;
+      }>;
+      /** Ids the app reported that no longer exist (deleted since). */
+      staleClipIds: string[];
+      playheadSeconds: number | null;
+      workspace: string | null;
+      sourceMediaId: string | null;
+      /** Seconds since the app last reported; null when it never has. */
+      reportedSecondsAgo: number | null;
+      note?: string;
+    };
+  };
+  /**
+   * The UI reporting its selection/playhead to the host so agents can read it
+   * (see get_selection). Not a document mutation: it does not bump seq, is not
+   * undoable, and is never saved to the .sangam file. Deliberately NOT exposed
+   * as an MCP tool — agents read the user's selection, they do not move it.
+   */
+  set_selection: {
+    args: {
+      selectedClipIds?: string[];
+      playheadSeconds?: number;
+      workspace?: string;
+      sourceMediaId?: string | null;
+    };
+    result: { ok: boolean };
+  };
+  /**
+   * Doc 02 §6.1's escape hatch, permission-gated per project (see
+   * mcp/src/run-script.ts for the full reasoning). Runs an ordered list of
+   * allow-listed command-API steps with ${ref} substitution between them —
+   * never shell, never eval. OFF unless <project>/sangam.permissions.json says
+   * `{"runScript": {"enabled": true}}`; no command can write that file.
+   */
+  run_script: {
+    args: {
+      steps: Array<{ cmd: string; args?: Record<string, unknown>; as?: string }>;
+      description?: string;
+    };
+    result: {
+      ok: boolean;
+      steps: Array<{ step: number; cmd: string; ok: boolean; result?: unknown; error?: unknown }>;
+      failedStep?: number;
+      /** Auto-snapshot taken before the script when any step could mutate. */
+      autoSnapshotId?: string;
+    };
+  };
   transcribe: {
     args: { mediaId: string; backend?: string; langMode?: string };
     result: {

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -414,4 +414,153 @@ describe('sangam MCP server', () => {
     expect(Buffer.from(image!.data!, 'base64').subarray(0, 8)).toEqual(PNG_MAGIC);
   }, 90_000);
 
+  /* ---------------------------------------------------------------- */
+  /* Doc 02 §6.1 gaps closed in the escape-hatch wave                  */
+  /* ---------------------------------------------------------------- */
+
+  it('get_selection admits it has no UI instead of inventing a selection', async () => {
+    const res = await call('get_selection');
+    expect(res.isError).toBeFalsy();
+    const body = json<{
+      hasSelection: boolean;
+      mode: string;
+      selectedClipIds: string[];
+      playheadSeconds: number | null;
+      note: string;
+    }>(res);
+    expect(body.hasSelection).toBe(false);
+    expect(body.mode).toBe('standalone');
+    expect(body.selectedClipIds).toEqual([]);
+    expect(body.playheadSeconds).toBeNull();
+    expect(body.note).toMatch(/no UI/);
+  }, 15_000);
+
+  it('get_clip_thumbnails returns a real filmstrip of the clip source', async () => {
+    const res = await call('get_clip_thumbnails', { clipId, count: 4, tileWidth: 96 });
+    expect(res.isError).toBeFalsy();
+    const image = res.content.find((c) => c.type === 'image');
+    expect(image?.mimeType).toBe('image/png');
+    const png = Buffer.from(image!.data!, 'base64');
+    expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    // 4 tiles side by side: the strip is wider than it is tall, and the
+    // caption carries both clocks so the agent can act on what it sees.
+    const width = png.readUInt32BE(16);
+    const height = png.readUInt32BE(20);
+    expect(width).toBe(4 * 96);
+    expect(width).toBeGreaterThan(height);
+    const caption = firstText(res);
+    expect(caption).toContain('4 tiles');
+    expect(caption).toContain('sourceSeconds');
+    expect(caption).toContain('timelineSeconds');
+  }, 60_000);
+
+  it('get_waveform_image draws the clip audio, and refuses a virtual layer honestly', async () => {
+    const res = await call('get_waveform_image', { clipId, width: 320, height: 64 });
+    expect(res.isError).toBeFalsy();
+    const png = Buffer.from(res.content.find((c) => c.type === 'image')!.data!, 'base64');
+    expect(png.readUInt32BE(16)).toBe(320);
+    expect(png.readUInt32BE(20)).toBe(64);
+
+    const nonsense = await call('get_waveform_image', { mediaId: 'm_nope' });
+    expect(nonsense.isError).toBe(true);
+    expect(firstText(nonsense)).toContain('not_found');
+  }, 60_000);
+
+  it('run_script is OFF until a human enables it for the project', async () => {
+    const res = await call('run_script', { steps: [{ cmd: 'get_project_summary' }] });
+    expect(res.isError).toBe(true);
+    const body = json<{
+      code: string;
+      enable: { file: string; contents: unknown };
+    }>(res);
+    expect(body.code).toBe('run_script.disabled');
+    expect(body.enable.file).toBe(join(projectDir, 'sangam.permissions.json'));
+    expect(body.enable.contents).toMatchObject({ runScript: { enabled: true } });
+  }, 15_000);
+
+  it('run_script composes commands with forward references once enabled', async () => {
+    const permission = join(projectDir, 'sangam.permissions.json');
+    await writeFile(permission, JSON.stringify({ runScript: { enabled: true, maxSteps: 10 } }));
+    try {
+      // The point of the escape hatch: add_track THEN add_clip on the id that
+      // track minted, in ONE call — which apply_edits alone cannot do.
+      const res = await call('run_script', {
+        description: 'lay a second copy on a new track',
+        steps: [
+          { cmd: 'apply_edits', as: 'track', args: { ops: [{ op: 'add_track', kind: 'video' }] } },
+          {
+            cmd: 'apply_edits',
+            args: {
+              ops: [
+                {
+                  op: 'add_clip',
+                  track: '${track.results.0.created.0}',
+                  media: mediaId,
+                  start: 0,
+                  dur: 1,
+                },
+              ],
+            },
+          },
+          { cmd: 'get_project_summary', as: 'after' },
+        ],
+      });
+      expect(res.isError).toBeFalsy();
+      const body = json<{
+        ok: boolean;
+        steps: Array<{ cmd: string; ok: boolean; result?: unknown }>;
+      }>(res);
+      expect(body.ok).toBe(true);
+      expect(body.steps).toHaveLength(3);
+      const summary = body.steps[2]!.result as { tracks: Array<{ id: string; clipCount: number }> };
+      const newTrack = (body.steps[0]!.result as { results: Array<{ created: string[] }> }).results[0]!
+        .created[0]!;
+      expect(summary.tracks.find((t) => t.id === newTrack)?.clipCount).toBe(1);
+
+      // A command outside the allow-list is refused BEFORE anything runs.
+      const denied = await call('run_script', {
+        steps: [{ cmd: 'get_project_summary' }, { cmd: 'start_export', args: { fileName: 'x.mp4' } }],
+      });
+      expect(denied.isError).toBe(true);
+      const deniedBody = json<{ code: string; allowed: string[] }>(denied);
+      expect(deniedBody.code).toBe('run_script.command_not_allowed');
+      expect(deniedBody.allowed).toContain('apply_edits');
+      expect(deniedBody.allowed).not.toContain('start_export');
+
+      // An unresolvable reference stops the script instead of sending
+      // "undefined" to the engine as a track id.
+      const badRef = await call('run_script', {
+        steps: [{ cmd: 'apply_edits', args: { ops: [{ op: 'add_clip', track: '${9.nope}', media: mediaId, start: 0 }] } }],
+      });
+      expect(badRef.isError).toBe(true);
+      expect(firstText(badRef)).toContain('run_script.bad_ref');
+    } finally {
+      await unlink(permission);
+    }
+  }, 60_000);
+
+  it('ships the four workflow recipes as MCP prompts', async () => {
+    const listed = await client.listPrompts();
+    expect(listed.prompts.map((p) => p.name).sort()).toEqual([
+      'caption_pass',
+      'rough_cut',
+      'shorts_pass',
+      'verify_edit',
+    ]);
+
+    const shorts = await client.getPrompt({ name: 'shorts_pass', arguments: { media_id: mediaId, count: '2' } });
+    const text = shorts.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
+    expect(text).toContain(mediaId);
+    expect(text).toContain('find_viral_clips');
+    // The recipe encodes the loops this codebase proved, not generic advice.
+    expect(text).toContain('snapshot_project');
+    expect(text).toContain('remapFromMedia');
+    expect(text).toContain('get_contact_sheet');
+
+    const verify = await client.getPrompt({ name: 'verify_edit', arguments: { snapshot_id: snapshotId } });
+    const verifyText = verify.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
+    // Standalone has diff_frames, so the recipe must reach for it by name.
+    expect(verifyText).toContain('diff_frames');
+    expect(verifyText).toContain(snapshotId);
+  }, 15_000);
 });

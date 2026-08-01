@@ -15,7 +15,7 @@
 
 import { execFile } from 'node:child_process';
 import { readFile, realpath } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import { basename, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
@@ -32,11 +32,41 @@ import {
 } from '@sangam/engine';
 import { fromSeconds, rt, toSeconds, type ProjectSettings, type RationalTime } from '@sangam/formats';
 import { AiJobError, runAiDoctor } from '@sangam/mcp/ai-jobs';
-import { ProjectSession } from '@sangam/mcp/session';
+import { MediaVisionError, ProjectSession } from '@sangam/mcp/session';
 import { captionStyleInput, captionWordInput, editOpInput, toEditOp, type EditOpInput } from '@sangam/mcp/ops-schema';
+import {
+  HOST_SCRIPT_COMMANDS,
+  ScriptError,
+  disabledRefusal,
+  readScriptPermission,
+  runScriptSteps,
+} from '@sangam/mcp/run-script';
 import { timeInput, toRational } from '@sangam/mcp/time-input';
 import { estimateAiJobCommand, isAiJobKind, runAiJobCommand } from './ai-jobs.ts';
 import type { CommandError, CommandMap, CommandName, CommandResponse } from '../shared/commands.ts';
+
+/**
+ * What the user has selected in the app, reported by the UI (set_selection)
+ * and read by agents (get_selection).
+ *
+ * WHY IT LIVES HERE. Selection is view state: putting it in the .sangam
+ * document would make clicking a clip a saved, undoable change, and the
+ * document rules (Doc 02 §4) reserve the file for the edit itself. But
+ * leaving it in the React store makes it unreadable to every client that is
+ * not the React app — including the MCP server, which is the whole point of
+ * get_selection. The host process is the one place BOTH sides already meet:
+ * it is per-app-instance, ephemeral, never saved, and already holds exactly
+ * this class of state (seq, visionSeq). So the UI reports here, and agents
+ * read from here.
+ */
+export interface HostSelection {
+  clipIds: string[];
+  playheadSeconds: number;
+  workspace: string | null;
+  sourceMediaId: string | null;
+  /** Date.now() when the app last reported — lets get_selection admit staleness. */
+  reportedAt: number;
+}
 
 /** Mutable host state: one active project session at a time. */
 export interface HostState {
@@ -45,6 +75,8 @@ export interface HostState {
   seq?: number;
   /** Bumped on every frame/contact-sheet render, by any client. */
   visionSeq?: number;
+  /** Last selection reported by the UI; undefined until it reports. */
+  selection?: HostSelection;
 }
 
 /** Commands whose success means the document (or active project) changed. */
@@ -60,10 +92,20 @@ const MUTATING_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'restore_snapshot',
 ]);
 
+/**
+ * Renders that count as somebody LOOKING at the project — they raise the
+ * "Claude is viewing this frame" chip unless tagged source:'ui'. The bin's
+ * poster frames (get_media_thumbnail) and the timeline's audio strips
+ * (get_waveform) are deliberately absent: the UI fires those constantly, and a
+ * transparency signal that is always on means nothing. The agent-facing
+ * filmstrip/waveform commands are separate names for exactly that reason.
+ */
 const VISION_COMMANDS: ReadonlySet<CommandName> = new Set<CommandName>([
   'get_frame',
   'get_contact_sheet',
   'get_scope',
+  'get_clip_thumbnails',
+  'get_waveform_image',
 ]);
 
 export type CommandHandlers = {
@@ -102,6 +144,8 @@ function guarded<A, R>(fn: (args: A) => Promise<R>): (args: A) => Promise<R | Co
       return await fn(args);
     } catch (err) {
       if (err instanceof HostError) return commandError(err.code, err.message);
+      if (err instanceof MediaVisionError) return commandError(err.code, err.message);
+      if (err instanceof ScriptError) return commandError(err.code, err.message, err.detail);
       if (err instanceof DocumentError) return commandError('invalid_document', err.message, err.issues);
       return commandError('engine_error', err instanceof Error ? err.message : String(err));
     }
@@ -309,34 +353,18 @@ export function createHandlers(state: HostState): CommandHandlers {
       return { jobId: job.id };
     }),
 
+    // The TIMELINE's audio strips: a whole media item, drawn by the same
+    // session helper the agent-facing get_waveform_image uses. It keeps its
+    // own name (and stays out of VISION_COMMANDS) because the UI calls it on
+    // every render and must not raise the "Claude is viewing" chip.
     get_waveform: guarded(async (args: Args<'get_waveform'>) => {
       const s = requireSession(state);
-      const media = s.store.doc.media[args.mediaId];
-      if (!media) throw new HostError('not_found', `no media ${args.mediaId}`);
-      if (!media.hasAudio) throw new HostError('no_audio', `media ${args.mediaId} has no audio stream`);
-      const width = Math.min(4096, Math.max(64, args.width ?? 1024));
-      const height = Math.min(512, Math.max(16, args.height ?? 64));
-      const cacheDir = resolve(s.directory, 'cache', 'waveforms');
-      const cachePath = resolve(cacheDir, `${args.mediaId}_${width}x${height}.png`);
-      let bytes: Buffer;
-      try {
-        bytes = await readFile(cachePath);
-      } catch {
-        const { mkdir } = await import('node:fs/promises');
-        await mkdir(cacheDir, { recursive: true });
-        await execFileAsync('ffmpeg', [
-          '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-          '-i', media.path,
-          '-filter_complex',
-          `aformat=channel_layouts=mono,showwavespic=s=${width}x${height}:colors=#7BC67E`,
-          '-frames:v', '1',
-          cachePath,
-        ]).catch((err: Error) => {
-          throw new HostError('waveform_failed', `could not render waveform: ${err.message}`);
-        });
-        bytes = await readFile(cachePath);
-      }
-      return { pngBase64: bytes.toString('base64'), widthPx: width, heightPx: height };
+      const wave = await s.waveformImage({
+        mediaId: args.mediaId,
+        ...(args.width !== undefined ? { width: args.width } : { width: 1024 }),
+        ...(args.height !== undefined ? { height: args.height } : { height: 64 }),
+      });
+      return { pngBase64: wave.png.toString('base64'), widthPx: wave.widthPx, heightPx: wave.heightPx };
     }),
 
     get_media_thumbnail: guarded(async (args: Args<'get_media_thumbnail'>) => {
@@ -379,6 +407,129 @@ export function createHandlers(state: HostState): CommandHandlers {
       // PNG actually says rather than guessing from the media's stored size.
       const heightPx = bytes.readUInt32BE(20);
       return { pngBase64: bytes.toString('base64'), widthPx: bytes.readUInt32BE(16), heightPx, atSeconds: at };
+    }),
+
+    get_clip_thumbnails: guarded(async (args: Args<'get_clip_thumbnails'>) => {
+      const s = requireSession(state);
+      const strip = await s.filmstrip(args);
+      return {
+        pngBase64: strip.png.toString('base64'),
+        widthPx: strip.widthPx,
+        heightPx: strip.heightPx,
+        mediaId: strip.mediaId,
+        fromSeconds: strip.fromSeconds,
+        toSeconds: strip.toSeconds,
+        tiles: strip.tiles,
+        ...(strip.clipId !== undefined ? { clipId: strip.clipId } : {}),
+      };
+    }),
+
+    get_waveform_image: guarded(async (args: Args<'get_waveform_image'>) => {
+      const s = requireSession(state);
+      const wave = await s.waveformImage(args);
+      return {
+        pngBase64: wave.png.toString('base64'),
+        widthPx: wave.widthPx,
+        heightPx: wave.heightPx,
+        mediaId: wave.mediaId,
+        fromSeconds: wave.fromSeconds,
+        toSeconds: wave.toSeconds,
+        ...(wave.clipId !== undefined ? { clipId: wave.clipId } : {}),
+      };
+    }),
+
+    set_selection: guarded(async (args: Args<'set_selection'>) => {
+      // View state only: no document write, no seq bump, nothing saved.
+      const ids = Array.isArray(args.selectedClipIds)
+        ? args.selectedClipIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      const previous = state.selection;
+      state.selection = {
+        clipIds: ids,
+        playheadSeconds:
+          typeof args.playheadSeconds === 'number' && Number.isFinite(args.playheadSeconds)
+            ? args.playheadSeconds
+            : (previous?.playheadSeconds ?? 0),
+        workspace: typeof args.workspace === 'string' ? args.workspace : (previous?.workspace ?? null),
+        sourceMediaId:
+          args.sourceMediaId !== undefined ? args.sourceMediaId : (previous?.sourceMediaId ?? null),
+        reportedAt: Date.now(),
+      };
+      return { ok: true };
+    }),
+
+    get_selection: guarded(async (_args: Args<'get_selection'>) => {
+      const s = requireSession(state);
+      const selection = state.selection;
+      if (!selection) {
+        return {
+          hasSelection: false,
+          selectedClipIds: [],
+          clips: [],
+          staleClipIds: [],
+          playheadSeconds: null,
+          workspace: null,
+          sourceMediaId: null,
+          reportedSecondsAgo: null,
+          note:
+            'the app has not reported a selection yet (no UI attached, or nothing clicked since it ' +
+            'started) — ask the user which clip they mean, or pick one from get_summary. Nothing ' +
+            'here is guessed.',
+        };
+      }
+      const doc = s.store.doc;
+      const clips = [];
+      const staleClipIds: string[] = [];
+      for (const id of selection.clipIds) {
+        const clip = doc.clips[id];
+        if (!clip) {
+          // Deleted since the app reported it: say so instead of silently dropping.
+          staleClipIds.push(id);
+          continue;
+        }
+        const media = doc.media[clip.media];
+        const label =
+          media === undefined
+            ? undefined
+            : media.kind === 'text'
+              ? 'Text layer'
+              : media.kind === 'shape'
+                ? 'Shape layer'
+                : media.kind === 'adjustment'
+                  ? 'Adjustment layer'
+                  : basename(media.path);
+        clips.push({
+          id: clip.id,
+          track: clip.track,
+          media: clip.media,
+          startSeconds: round3(toSeconds(clip.start)),
+          durationSeconds: round3(toSeconds(clip.dur)),
+          endSeconds: round3(toSeconds(clip.start) + toSeconds(clip.dur)),
+          inSeconds: round3(toSeconds(clip.in)),
+          speed: `${clip.speed.num}/${clip.speed.den}`,
+          volume: clip.volume,
+          fx: clip.fx,
+          ...(label !== undefined ? { label } : {}),
+        });
+      }
+      return {
+        hasSelection: clips.length > 0,
+        selectedClipIds: selection.clipIds,
+        clips,
+        staleClipIds,
+        playheadSeconds: round3(selection.playheadSeconds),
+        workspace: selection.workspace,
+        sourceMediaId: selection.sourceMediaId,
+        reportedSecondsAgo: round3((Date.now() - selection.reportedAt) / 1000),
+        ...(clips.length === 0
+          ? {
+              note:
+                staleClipIds.length > 0
+                  ? 'the clips the app reported no longer exist (deleted since) — the playhead is still good'
+                  : 'nothing is selected in the app; the playhead position is still good',
+            }
+          : {}),
+      };
     }),
 
     get_contact_sheet: guarded(async (args: Args<'get_contact_sheet'>) => {
@@ -698,6 +849,52 @@ export function createHandlers(state: HostState): CommandHandlers {
       }
       const bytes = await readFile(realTarget);
       return { base64: bytes.toString('base64'), mimeType: mimeForPath(target) };
+    }),
+
+    /**
+     * The escape hatch (Doc 02 §6.1), gated per project. See
+     * mcp/src/run-script.ts for the design and its guarantees; the short
+     * version is: allow-listed COMMANDS ONLY (never shell, never eval), off
+     * unless a human wrote <project>/sangam.permissions.json, and no command
+     * it can run deletes or overwrites source media.
+     */
+    run_script: guarded(async (args: Args<'run_script'>) => {
+      const s = requireSession(state);
+      const permission = await readScriptPermission(s.directory);
+      if (!permission.enabled) {
+        const refusal = disabledRefusal(s.directory, permission);
+        return commandError('run_script.disabled', String(refusal['message']), refusal);
+      }
+      const allow: ReadonlySet<string> = new Set(HOST_SCRIPT_COMMANDS);
+      // One snapshot for the whole script: individual apply_edits batches are
+      // transactional, the SCRIPT is not, so a single rollback point matters.
+      const mutates =
+        Array.isArray(args.steps) &&
+        args.steps.some(
+          (step) =>
+            typeof step === 'object' &&
+            step !== null &&
+            MUTATING_COMMANDS.has((step as { cmd?: CommandName }).cmd as CommandName),
+        );
+      const autoSnapshotId = mutates
+        ? s.store.snapshot(`before script: ${args.description ?? `${args.steps?.length ?? 0} step(s)`}`)
+        : undefined;
+      const outcome = await runScriptSteps({
+        steps: args.steps,
+        allow,
+        maxSteps: permission.maxSteps,
+        // Steps run through the WRAPPED handlers, so a mutating step bumps seq
+        // and the user's timeline refreshes exactly as it would for a tool.
+        invoke: async (cmd, callArgs) => dispatchCommand(wrapped, cmd, callArgs),
+        isFailure: (result) =>
+          typeof result === 'object' &&
+          result !== null &&
+          ('error' in result || (result as { ok?: boolean }).ok === false),
+      });
+      return {
+        ...outcome,
+        ...(autoSnapshotId !== undefined ? { autoSnapshotId } : {}),
+      };
     }),
 
     set_effect_params: guarded(async (args: Args<'set_effect_params'>) => {

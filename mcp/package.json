@@ -42,6 +42,9 @@
     },
     "./ai-jobs": {
       "default": "./dist/ai-jobs.js"
+    },
+    "./run-script": {
+      "default": "./dist/run-script.js"
     }
   }
 }

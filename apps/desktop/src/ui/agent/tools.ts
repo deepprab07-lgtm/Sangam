@@ -148,6 +148,51 @@ export function createAgentTools(): AgentTool[] {
       run: guardedRun(async () => textResult(await invoke('get_summary', {}))),
     },
     {
+      name: 'get_selection',
+      description:
+        'What the user has selected right now and where their playhead is — use this the moment ' +
+        'they say "this clip", "here", or "the one I have selected", instead of guessing from the ' +
+        'summary. Returns the selected clip(s) with track, times, speed and effects, plus the ' +
+        'playhead in seconds and which workspace they are in. hasSelection:false means nothing is ' +
+        'selected (or the app has not reported yet) — ask, do not guess.',
+      inputSchema: objectSchema({}),
+      mutating: false,
+      summarize: () => 'check what the user has selected',
+      run: guardedRun(async () => textResult(await invoke('get_selection', {}))),
+    },
+    {
+      name: 'get_clip_thumbnails',
+      description:
+        "FILMSTRIP of one clip: several frames across it in one image, from the clip's own SOURCE " +
+        'footage — what is IN the clip, which the composited get_frame cannot show. Use it for ' +
+        '"did I trim the right shot" and "where does the action start". Cheap: 5 tiles at 240px by ' +
+        'default.',
+      inputSchema: objectSchema({
+        clipId: { type: 'string', description: 'Clip to strip (preferred).' },
+        mediaId: { type: 'string', description: 'Media item instead of a clip.' },
+        count: { type: 'integer', minimum: 1, maximum: 8, description: 'Tiles (default 5).' },
+        tileWidth: { type: 'integer', minimum: 64, maximum: 480, description: 'Per-tile width px (default 240).' },
+      }),
+      mutating: false,
+      summarize: (input) =>
+        `look at a filmstrip of ${String(input['clipId'] ?? input['mediaId'] ?? 'a clip')}`,
+      run: guardedRun(async (input) => {
+        const strip = await invoke('get_clip_thumbnails', args<'get_clip_thumbnails'>(input));
+        return {
+          isError: false,
+          content: [
+            { type: 'image', mediaType: 'image/png', base64: strip.pngBase64 },
+            {
+              type: 'text',
+              text:
+                `filmstrip of ${strip.clipId ?? strip.mediaId} — source ${strip.fromSeconds}s → ` +
+                `${strip.toSeconds}s, tiles ${JSON.stringify(strip.tiles)}`,
+            },
+          ],
+        };
+      }),
+    },
+    {
       name: 'apply_edits',
       description:
         'Apply a transactional batch of edit ops addressed by stable IDs (never index). Op kinds: ' +

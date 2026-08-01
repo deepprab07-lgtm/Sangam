@@ -1,6 +1,6 @@
 /**
  * Timeline waveform strips: get_waveform is cached host-side per media+size
- * (docs: cache/waveforms/<mediaId>_<w>x<h>.png), and this hook adds a
+ * (cache/waveforms/<mediaId>_<w>x<h>_<from>-<to>.png), and this hook adds a
  * module-level cache on top so repeated ClipChip mounts (re-renders, drag,
  * zoom) never re-issue the same request. Errors (e.g. "no_audio" for media
  * with no audio stream) resolve to `null` — a silent fallback, not a thrown

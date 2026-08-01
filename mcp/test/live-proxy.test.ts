@@ -34,6 +34,34 @@ beforeAll(async () => {
         res.end(JSON.stringify({ projectId: 'proj_x', name: 'Fake', durationSeconds: 8 }));
       } else if (cmd === 'get_frame') {
         res.end(JSON.stringify({ pngBase64: TINY_PNG, widthPx: 1, heightPx: 1, atSeconds: 1 }));
+      } else if (cmd === 'get_clip_thumbnails') {
+        res.end(
+          JSON.stringify({
+            pngBase64: TINY_PNG,
+            widthPx: 4,
+            heightPx: 1,
+            mediaId: 'm_1',
+            clipId: 'c_1',
+            fromSeconds: 2,
+            toSeconds: 6,
+            tiles: [
+              { sourceSeconds: 2.5, timelineSeconds: 0.5 },
+              { sourceSeconds: 5.5, timelineSeconds: 3.5 },
+            ],
+          }),
+        );
+      } else if (cmd === 'get_waveform_image') {
+        res.end(
+          JSON.stringify({
+            pngBase64: TINY_PNG,
+            widthPx: 1,
+            heightPx: 1,
+            mediaId: 'm_1',
+            clipId: 'c_1',
+            fromSeconds: 2,
+            toSeconds: 6,
+          }),
+        );
       } else if (cmd === 'apply_edits') {
         res.end(JSON.stringify({ error: { code: 'bad_op', message: 'nope', issues: [] } }));
       } else {
@@ -135,6 +163,65 @@ describe('live-connect MCP proxy', () => {
     })) as unknown as ToolResult;
     expect(res.isError).toBeFalsy();
     expect(received.at(-1)).toMatchObject({ cmd: 'estimate_ai_job', args: { kind: 'tts' } });
+  });
+
+  it('reads the USER selection from the app (live mode is the only place it exists)', async () => {
+    const res = (await client.callTool({ name: 'get_selection', arguments: {} })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    expect(received.at(-1)).toMatchObject({ cmd: 'get_selection', args: {} });
+  });
+
+  it('proxies the two source-level vision tools as image content', async () => {
+    const strip = (await client.callTool({
+      name: 'get_clip_thumbnails',
+      arguments: { clipId: 'c_1', count: 4 },
+    })) as unknown as ToolResult;
+    expect(strip.isError).toBeFalsy();
+    expect(received.at(-1)).toMatchObject({ cmd: 'get_clip_thumbnails', args: { clipId: 'c_1', count: 4 } });
+    expect(strip.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png', data: TINY_PNG });
+    // The numbers that came with the picture must survive the proxy: a
+    // filmstrip whose tile times were dropped is a picture you cannot act on.
+    expect(strip.content[1]!.text).toContain('2 tiles');
+    expect(strip.content[1]!.text).toContain('"sourceSeconds":5.5');
+    expect(strip.content[1]!.text).toContain('"timelineSeconds":0.5');
+
+    const wave = (await client.callTool({
+      name: 'get_waveform_image',
+      arguments: { clipId: 'c_1' },
+    })) as unknown as ToolResult;
+    expect(wave.isError).toBeFalsy();
+    expect(received.at(-1)).toMatchObject({ cmd: 'get_waveform_image', args: { clipId: 'c_1' } });
+    expect(wave.content[0]).toMatchObject({ type: 'image', mimeType: 'image/png' });
+    expect(wave.content[1]!.text).toContain('source 2s → 6s');
+  });
+
+  it('forwards run_script to the app, which owns the per-project gate', async () => {
+    const res = (await client.callTool({
+      name: 'run_script',
+      arguments: { steps: [{ cmd: 'get_summary' }], description: 'peek' },
+    })) as unknown as ToolResult;
+    expect(res.isError).toBeFalsy();
+    // The proxy does NOT decide: the host reads the project's permission file.
+    expect(received.at(-1)).toMatchObject({
+      cmd: 'run_script',
+      args: { steps: [{ cmd: 'get_summary' }], description: 'peek' },
+    });
+  });
+
+  it('ships the four workflow recipes, worded for a shared live timeline', async () => {
+    const listed = await client.listPrompts();
+    expect(listed.prompts.map((p) => p.name).sort()).toEqual([
+      'caption_pass',
+      'rough_cut',
+      'shorts_pass',
+      'verify_edit',
+    ]);
+    const got = await client.getPrompt({ name: 'verify_edit', arguments: {} });
+    const text = got.messages.map((m) => (m.content.type === 'text' ? m.content.text : '')).join('\n');
+    expect(text).toContain('sharing ONE live timeline');
+    // Live mode has no diff_frames, so the recipe must not send Claude at it.
+    expect(text).not.toContain('diff_frames at');
+    expect(text).toContain('get_frame');
   });
 
   it('reports the app as unreachable with actionable guidance', async () => {

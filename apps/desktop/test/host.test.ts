@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -220,6 +220,161 @@ describe('engine host handlers', () => {
     expect(isCommandError(res)).toBe(true);
     if (isCommandError(res)) expect(res.error.code).toBe('not_found');
   });
+
+  /* ------------------------------------------------------------------ */
+  /* Doc 02 §6.1 gaps: selection, source-level vision, the escape hatch   */
+  /* ------------------------------------------------------------------ */
+
+  it('holds the selection the UI reports, and never invents one', async () => {
+    // Fresh host, nothing reported yet.
+    const empty = await call('get_selection', {});
+    expect(empty.hasSelection).toBe(false);
+    expect(empty.playheadSeconds).toBeNull();
+    expect(empty.reportedSecondsAgo).toBeNull();
+    expect(empty.note).toMatch(/has not reported/);
+
+    await call('set_selection', {
+      selectedClipIds: [clipId],
+      playheadSeconds: 1.25,
+      workspace: 'edit',
+      sourceMediaId: mediaId,
+    });
+    const selected = await call('get_selection', {});
+    expect(selected.hasSelection).toBe(true);
+    expect(selected.selectedClipIds).toEqual([clipId]);
+    expect(selected.clips[0]).toMatchObject({ id: clipId, track: trackId, media: mediaId });
+    expect(selected.clips[0]!.label).toBe(basename(sourceMp4));
+    expect(selected.playheadSeconds).toBe(1.25);
+    expect(selected.workspace).toBe('edit');
+    expect(selected.sourceMediaId).toBe(mediaId);
+    expect(selected.reportedSecondsAgo).not.toBeNull();
+
+    // Selection is VIEW state: reporting it is not a document mutation.
+    const before = state.seq ?? 0;
+    await call('set_selection', { selectedClipIds: [], playheadSeconds: 2 });
+    expect(state.seq ?? 0).toBe(before);
+    const cleared = await call('get_selection', {});
+    expect(cleared.hasSelection).toBe(false);
+    expect(cleared.playheadSeconds).toBe(2);
+
+    // A clip that no longer exists is reported stale, not silently dropped.
+    await call('set_selection', { selectedClipIds: ['c_ghost'], playheadSeconds: 0 });
+    const stale = await call('get_selection', {});
+    expect(stale.hasSelection).toBe(false);
+    expect(stale.staleClipIds).toEqual(['c_ghost']);
+    expect(stale.note).toMatch(/no longer exist/);
+
+    await call('set_selection', { selectedClipIds: [clipId], playheadSeconds: 1 });
+  });
+
+  it('renders a clip filmstrip and a clip waveform, and counts them as agent vision', async () => {
+    const beforeVision = state.visionSeq ?? 0;
+    const strip = await call('get_clip_thumbnails', { clipId, count: 3, tileWidth: 96 });
+    const png = Buffer.from(strip.pngBase64, 'base64');
+    expect(png.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(strip.widthPx).toBe(3 * 96);
+    expect(strip.tiles).toHaveLength(3);
+    // Both clocks, ascending, inside the clip.
+    expect(strip.tiles[0]!.sourceSeconds).toBeLessThan(strip.tiles[2]!.sourceSeconds);
+    expect(strip.tiles[0]!.timelineSeconds).toBeGreaterThanOrEqual(0);
+    expect(strip.clipId).toBe(clipId);
+
+    const wave = await call('get_waveform_image', { clipId, width: 320, height: 48 });
+    expect(Buffer.from(wave.pngBase64, 'base64').subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
+    expect(wave.widthPx).toBe(320);
+
+    // Both raise the "Claude is viewing this" signal…
+    expect(state.visionSeq ?? 0).toBe(beforeVision + 2);
+
+    // …while the UI's own bin/timeline pictures deliberately do not.
+    const quiet = state.visionSeq ?? 0;
+    await call('get_media_thumbnail', { mediaId, width: 120 });
+    await call('get_waveform', { mediaId, width: 200, height: 32 });
+    expect(state.visionSeq ?? 0).toBe(quiet);
+  }, 60_000);
+
+  it('refuses a filmstrip of something with no footage, with a code', async () => {
+    const missing = await dispatchCommand(handlers, 'get_clip_thumbnails', { clipId: 'c_ghost' });
+    expect(isCommandError(missing)).toBe(true);
+    if (isCommandError(missing)) expect(missing.error.code).toBe('not_found');
+
+    const neither = await dispatchCommand(handlers, 'get_clip_thumbnails', {});
+    expect(isCommandError(neither)).toBe(true);
+    if (isCommandError(neither)) expect(neither.error.code).toBe('bad_args');
+  });
+
+  it('run_script is off per project until a human writes the permission file', async () => {
+    const refused = await dispatchCommand(handlers, 'run_script', {
+      steps: [{ cmd: 'get_summary' }],
+    });
+    expect(isCommandError(refused)).toBe(true);
+    if (isCommandError(refused)) {
+      expect(refused.error.code).toBe('run_script.disabled');
+      const detail = refused.error.issues as { enable: { file: string } };
+      expect(detail.enable.file).toBe(join(projectDir, 'sangam.permissions.json'));
+    }
+  });
+
+  it('run_script composes allow-listed commands with forward references', async () => {
+    const permission = join(projectDir, 'sangam.permissions.json');
+    await writeFile(permission, JSON.stringify({ runScript: { enabled: true } }));
+    try {
+      const beforeSeq = state.seq ?? 0;
+      const outcome = await call('run_script', {
+        description: 'a track and a clip on it, in one call',
+        steps: [
+          { cmd: 'apply_edits', as: 'track', args: { ops: [{ op: 'add_track', kind: 'video' }] } },
+          {
+            cmd: 'apply_edits',
+            args: {
+              ops: [
+                { op: 'add_clip', track: '${track.results.0.created.0}', media: mediaId, start: 0, dur: 1 },
+              ],
+            },
+          },
+        ],
+      });
+      expect(outcome.ok).toBe(true);
+      expect(outcome.steps).toHaveLength(2);
+      // One rollback point for the whole script, on top of each batch's own.
+      expect(outcome.autoSnapshotId).toMatch(/^snap_/);
+      // Mutating steps run through the WRAPPED handlers, so the user's UI
+      // refreshes exactly as it would for a tool call: two mutations, two bumps.
+      expect(state.seq ?? 0).toBe(beforeSeq + 2);
+
+      const summary = await call('get_summary', {});
+      const created = (outcome.steps[0]!.result as { results: Array<{ created: string[] }> }).results[0]!
+        .created[0]!;
+      expect(summary.tracks.find((t) => t.id === created)?.clipCount).toBe(1);
+
+      // Off the allow-list = refused before anything runs.
+      const denied = await dispatchCommand(handlers, 'run_script', {
+        steps: [{ cmd: 'read_preview_file', args: { path: 'project.sangam' } }],
+      });
+      expect(isCommandError(denied)).toBe(true);
+      if (isCommandError(denied)) expect(denied.error.code).toBe('run_script.command_not_allowed');
+
+      // No recursion: the escape hatch cannot call itself.
+      const recursive = await dispatchCommand(handlers, 'run_script', {
+        steps: [{ cmd: 'run_script', args: { steps: [{ cmd: 'get_summary' }] } }],
+      });
+      expect(isCommandError(recursive)).toBe(true);
+
+      // A failing step stops the script and says which one.
+      const stopped = await call('run_script', {
+        steps: [
+          { cmd: 'get_summary' },
+          { cmd: 'apply_edits', args: { ops: [{ op: 'add_clip', track: 't_nope', media: mediaId, start: 0 }] } },
+          { cmd: 'get_summary' },
+        ],
+      });
+      expect(stopped.ok).toBe(false);
+      expect(stopped.failedStep).toBe(1);
+      expect(stopped.steps).toHaveLength(2);
+    } finally {
+      await rm(permission, { force: true });
+    }
+  }, 60_000);
 
   it('reports health', async () => {
     const health = await call('check_health', {});

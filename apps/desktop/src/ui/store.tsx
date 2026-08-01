@@ -107,6 +107,28 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  /**
+   * Report what the user has selected to the host, so `get_selection` can
+   * answer "make THIS clip brighter" (see HostSelection in host/handlers.ts
+   * for why selection lives there rather than in the document or here).
+   *
+   * Debounced because the playhead moves on every frame of a scrub, and the
+   * report is best-effort: a host that is down or has no project open must
+   * never turn a click into a visible error.
+   */
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void invoke('set_selection', {
+        selectedClipIds: selectedClipId === null ? [] : [selectedClipId],
+        playheadSeconds: playhead,
+        sourceMediaId,
+      }).catch(() => {
+        /* best-effort: get_selection truthfully reports "not reported yet" */
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [selectedClipId, playhead, sourceMediaId]);
+
   // Watch for changes made by OTHER clients of the engine host — Claude
   // Desktop over MCP, scripts, a second window. seq bumps mean the document
   // changed (refresh the summary); visionSeq bumps mean someone rendered a
