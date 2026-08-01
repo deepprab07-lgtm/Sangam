@@ -1,11 +1,20 @@
-# Interchange — OpenTimelineIO export
+# Interchange — OpenTimelineIO and subtitles
 
 Doc 01 §6: *"OTIO / SRT / ASS interchange — export timelines to OpenTimelineIO
 for DaVinci Resolve / Premiere handoff. Pros will not adopt a walled garden;
 this de-risks trying us."*
 
-Implementation: `engine/src/interchange/otio.ts`. Tests:
-`engine/test/otio.test.ts`. Reference-implementation check:
+Two halves, and they are not symmetric — the reasons are below.
+
+| | out | in |
+|---|---|---|
+| Timelines | `.otio` (`export_otio`) | **no**, and never will be — see below |
+| Subtitles | `.srt` / `.ass` (`export_captions`) | `.srt` / `.vtt` / `.ass` (`import_captions`) |
+
+Implementations: `engine/src/interchange/otio.ts`,
+`engine/src/interchange/subtitles.ts`. Tests: `engine/test/otio.test.ts`,
+`engine/test/subtitles.test.ts`, `apps/desktop/test/import-captions.test.ts`.
+Reference-implementation check for OTIO:
 `node engine/scripts/verify-otio.mjs --python <a python with opentimelineio>`.
 
 ## Export only. There is no importer, and this is not a round trip.
@@ -164,3 +173,95 @@ from `writeOtio`'s single `writeFile`; neither touches the document.
 Verified over the real running host: an 8 s dev project exported with
 `dropped = [effects(1), animations(2), captions(1)]`, each with its own
 sentence, and a second call landed on `e2e-handoff_2.otio`.
+
+---
+
+# Subtitles — in and out
+
+Where OTIO is export-only, subtitles go **both ways**, because a subtitle file
+is a small, complete, lossless-enough description of what it carries. The
+asymmetry is not a shortcut: a timeline has effects, keyframes and grades that
+OTIO has no schema for, while a `.srt` has words and times and that is all
+there is to lose.
+
+## Reading: content over extension
+
+`detectSubtitleFormat` reads the bytes, not the file name. A file's name is a
+claim; mislabelled `.txt` subtitle files are common, and failing an import
+because someone renamed a file would be a refusal with no cause. The name only
+breaks a tie when the content says nothing at all.
+
+Times parse to **exact rationals over their own precision** — 1000 for
+SRT/WebVTT, 100 for ASS — and never round-trip through float seconds, the same
+rule the rest of the format follows.
+
+Per-format notes worth keeping:
+
+- **ASS reads its own `[Events] Format:` line** rather than assuming a column
+  order, because the order is per-file by design and the two libraries that
+  write these do not agree. Text is last by definition, so its own commas
+  survive: the line is split only as many times as there are columns before it.
+  A file with no `Format:` line gets the standard V4+ order, and is told so.
+- **WebVTT `NOTE`/`STYLE`/`REGION` blocks are not cues**, and the line above a
+  timing line is a cue id, never text.
+- **Inline styling is dropped** — `<i>`, `<font>`, `{\an8}`, `{\pos(…)}`. In
+  Sangam the caption STYLE owns the look (Doc 01 §4.11: a style is a preset,
+  not a per-cue decision), so half-honouring a per-cue colour would produce
+  something neither the file nor the style asked for. Reported, not silent.
+- **Overlapping cues shorten the earlier one.** Overlap is legal in ASS (two
+  speakers at once) and meaningless for a track that shows one line at a time.
+  Truncating keeps every word and loses only the overlap.
+
+## The one approximation, and why it is not hidden
+
+A `CaptionTrack` stores one item **per word** — that is what Karaoke Fill, Word
+Pop and Typewriter animate. A subtitle file stores one time **per line**.
+Nothing in the file says when each word inside a line is spoken.
+
+So `cuesToWords` estimates: each cue's span is divided among its words in
+proportion to their length, over the cue's own denominator so nothing is
+rounded through float seconds, with boundaries shared exactly (word N ends
+where word N+1 begins) so no gap can open inside a line. Every word gets at
+least one unit of duration, because a zero-length word renders nothing.
+
+**Every import says so**, in a warning that names which styles will be
+approximate and tells the user to transcribe the audio if per-word timing
+matters. A one-word cue makes no such claim, because its timing is exact.
+
+Refusing the import instead was considered and rejected: line-level captions
+render exactly in Minimal and Bold Chunk, and that is precisely what a
+migrating user is asking for. Inventing per-word times *silently* is the thing
+this project refuses; inventing them and saying so is an editor being useful.
+
+## Writing
+
+`export_captions { captionTrackId?, format?, fileName?, sequence? }` writes one
+track as `.srt` or `.ass` into `exports/`, uniquified rather than overwritten.
+
+- **SRT** is words and line timings, which is what every platform's upload form
+  wants.
+- **ASS** carries the style — font, colour, outline, position, per-word karaoke
+  timing — and is generated from the SEQUENCE, because that is what holds the
+  frame size the style positions against, narrowed to the one requested track.
+
+It is **synchronous**, for the reason `export_otio` is: a document walk takes
+milliseconds. `start_export { writeSrt: true }` already writes a sidecar, but
+it re-encodes the whole programme to do it — minutes of work for a few
+kilobytes of text.
+
+## Wired
+
+- **`import_captions`** — a host command and an **MCP tool in both modes**. It
+  accepts either `path` (a file on the machine running the host) or `text` (the
+  content, for a browser-picked file, the way `import_lut` takes base64).
+  Deliberately **no `remapFromMedia`**: a subtitle file is already in TIMELINE
+  time, because it was authored against a finished cut. A transcript is in
+  source-media time; remapping a subtitle file would move every word.
+- **`export_captions`** — host command only. An agent already has the sidecar
+  through `start_export`; a human who wants the text alone needs a button.
+  Reasoning in `docs/engineering/mcp.md`.
+
+Verified by rendering, not only by tests: an imported `.srt` on a 1080x1920
+timeline renders Karaoke Fill sweeping mid-word at 2.2 s — exactly what
+estimated word times produce — and the frame was inspected. Both writers
+round-trip through our own parser.
