@@ -6,7 +6,8 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { Keyboard, RotateCcw, Scaling, Sparkle, SquareChevronRight } from 'lucide-react';
+import { Globe, Keyboard, RotateCcw, Scaling, Sparkle, SquareChevronRight } from 'lucide-react';
+import { UI_LANGUAGES, useT, type UiLanguage } from '../i18n.ts';
 import {
   LANG_PAIRS,
   UI_SCALES,
@@ -19,6 +20,8 @@ import {
   setReducedMotion,
   setShortcutsEnabled,
   setUiScale,
+  setUiLanguage,
+  getUiLanguage,
   uiScaleAvailable,
 } from '../prefs.ts';
 
@@ -35,6 +38,8 @@ export function Settings({
   const [motion, setMotion] = useState(() => getReducedMotion());
   const [lang, setLang] = useState(() => getLangMode());
   const [scale, setScale] = useState(() => getUiScale());
+  const [uiLang, setUiLang] = useState<UiLanguage>(() => getUiLanguage());
+  const t = useT();
   const scalable = uiScaleAvailable();
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -58,13 +63,13 @@ export function Settings({
       <label className="settings-row">
         <Keyboard size={14} />
         <span>
-          Editor keyboard shortcuts
-          <span className="muted">JKL, I/O, C/V, razor, zoom (Doc 04 §5)</span>
+          {t('settings.shortcuts')}
+          <span className="muted">{t('settings.shortcuts.hint')}</span>
         </span>
         <input
           type="checkbox"
           checked={shortcuts}
-          aria-label="Editor keyboard shortcuts"
+          aria-label={t('settings.shortcuts')}
           onChange={(e) => {
             setShortcuts(e.target.checked);
             setShortcutsEnabled(e.target.checked);
@@ -75,13 +80,13 @@ export function Settings({
       <label className="settings-row">
         <Sparkle size={14} />
         <span>
-          Reduced motion
-          <span className="muted">Stops every UI animation except the playhead</span>
+          {t('settings.reducedMotion')}
+          <span className="muted">{t('settings.reducedMotion.hint')}</span>
         </span>
         <input
           type="checkbox"
           checked={motion}
-          aria-label="Reduced motion"
+          aria-label={t('settings.reducedMotion')}
           onChange={(e) => {
             setMotion(e.target.checked);
             setReducedMotion(e.target.checked);
@@ -92,15 +97,13 @@ export function Settings({
       <div className="settings-row">
         <Scaling size={14} />
         <span>
-          UI scale
+          {t('settings.uiScale')}
           <span className="muted">
-            {scalable
-              ? 'Scales the whole window'
-              : 'Desktop app only — in a browser, use its own zoom (Ctrl and +/-)'}
+            {scalable ? t('settings.uiScale.hint') : t('settings.uiScale.browserHint')}
           </span>
         </span>
         <select
-          aria-label="UI scale"
+          aria-label={t('settings.uiScale')}
           value={scale}
           disabled={!scalable}
           onChange={(e) => {
@@ -118,12 +121,35 @@ export function Settings({
       </div>
 
       <div className="settings-row">
+        <Globe size={14} />
         <span>
-          Caption language
-          <span className="muted">Default for new transcriptions</span>
+          {t('settings.language')}
+          <span className="muted">{t('settings.language.hint')}</span>
         </span>
         <select
-          aria-label="Default caption language"
+          aria-label={t('settings.language')}
+          value={uiLang}
+          onChange={(e) => {
+            const next = e.target.value as UiLanguage;
+            setUiLang(next);
+            setUiLanguage(next);
+          }}
+        >
+          {UI_LANGUAGES.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="settings-row">
+        <span>
+          {t('settings.captionLanguage')}
+          <span className="muted">{t('settings.captionLanguage.hint')}</span>
+        </span>
+        <select
+          aria-label={t('settings.captionLanguage')}
           value={lang}
           onChange={(e) => {
             setLang(e.target.value);
@@ -146,7 +172,7 @@ export function Settings({
         }}
       >
         <SquareChevronRight size={13} />
-        Keyboard shortcut card
+        {t('settings.keymapCard')}
       </button>
 
       <button
@@ -158,7 +184,7 @@ export function Settings({
         }}
       >
         <RotateCcw size={13} />
-        Run the setup check again
+        {t('settings.rerunSetup')}
       </button>
     </div>
   );

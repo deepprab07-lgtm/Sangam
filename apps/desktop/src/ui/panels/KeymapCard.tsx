@@ -8,24 +8,22 @@
  */
 
 import { KEYMAP, type KeymapGroup } from '../keymap.ts';
+import { useT } from '../i18n.ts';
 import './onboarding.css';
 
 export function KeymapCard({ enabled, onClose }: { enabled: boolean; onClose: () => void }) {
+  const t = useT();
   return (
     <div className="onboarding-scrim" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
       <div className="onboarding-card keymap-card">
         <div className="onboarding-head">
-          <h2>Keyboard</h2>
+          <h2>{t('keymap.title')}</h2>
         </div>
-        {!enabled && (
-          <p className="keymap-off">
-            The editor keymap is switched off in Settings, so none of these are live right now.
-          </p>
-        )}
+        {!enabled && <p className="keymap-off">{t('keymap.disabled')}</p>}
         <div className="keymap-groups">
           {KEYMAP.map((group: KeymapGroup) => (
-            <div key={group.title} className="keymap-group">
-              <h3>{group.title}</h3>
+            <div key={group.titleKey} className="keymap-group">
+              <h3>{t(group.titleKey)}</h3>
               <dl>
                 {group.keys.map(([combo, what]) => (
                   <div key={combo} className="keymap-row">
@@ -41,7 +39,7 @@ export function KeymapCard({ enabled, onClose }: { enabled: boolean; onClose: ()
         </div>
         <div className="onboarding-actions">
           <button className="primary" style={{ marginLeft: 'auto' }} onClick={onClose}>
-            Close
+            {t('keymap.close')}
           </button>
         </div>
       </div>

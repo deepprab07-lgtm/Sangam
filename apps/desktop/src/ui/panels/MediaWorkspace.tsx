@@ -32,6 +32,7 @@ import { useMediaThumbnail } from '../hooks/useMediaThumbnail.ts';
 import { useAiJob } from '../hooks/useAiJob.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
+import { useT, type StringKey } from '../i18n.ts';
 import './media.css';
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
@@ -39,11 +40,11 @@ const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 type KindFilter = 'all' | 'video' | 'audio' | 'image';
 type SortKey = 'name' | 'duration' | 'kind' | 'usage';
 
-const KIND_FILTERS: Array<{ id: KindFilter; label: string }> = [
-  { id: 'all', label: 'All' },
-  { id: 'video', label: 'Video' },
-  { id: 'audio', label: 'Audio' },
-  { id: 'image', label: 'Stills' },
+const KIND_FILTERS: Array<{ id: KindFilter; labelKey: StringKey }> = [
+  { id: 'all', labelKey: 'media.filter.all' },
+  { id: 'video', labelKey: 'media.filter.video' },
+  { id: 'audio', labelKey: 'media.filter.audio' },
+  { id: 'image', labelKey: 'media.filter.image' },
 ];
 
 function KindIcon({ kind, size = 14 }: { kind: string; size?: number }) {
@@ -76,6 +77,7 @@ function dragPayload(item: MediaListItem): {
 export function MediaWorkspace() {
   const { summary, playhead, mutate, refresh } = useProject();
   const { items, error: listError } = useMediaList();
+  const t = useT();
   const fps = parseFps(summary?.settings.fps);
 
   const [query, setQuery] = useState('');
@@ -252,13 +254,13 @@ export function MediaWorkspace() {
     <div className="workspace-grid" style={{ gridTemplateColumns: '1fr 300px' }}>
       <div className="panel media-shell">
         <div className="panel-header media-toolbar">
-          <span>Media</span>
+          <span>{t('media.title')}</span>
           <div className="media-search">
             <Search size={13} aria-hidden="true" />
             <input
               value={query}
-              placeholder="Search footage"
-              aria-label="Search media"
+              placeholder={t('media.search')}
+              aria-label={t('media.search')}
               disabled={disabled}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -272,7 +274,7 @@ export function MediaWorkspace() {
                 disabled={disabled}
                 onClick={() => setKindFilter(f.id)}
               >
-                {f.label}
+                {t(f.labelKey)}
               </button>
             ))}
           </div>
@@ -282,10 +284,10 @@ export function MediaWorkspace() {
             disabled={disabled}
             onChange={(e) => setSortKey(e.target.value as SortKey)}
           >
-            <option value="name">Name</option>
-            <option value="duration">Longest first</option>
-            <option value="kind">Kind</option>
-            <option value="usage">Most used</option>
+            <option value="name">{t('media.sort.name')}</option>
+            <option value="duration">{t('media.sort.duration')}</option>
+            <option value="kind">{t('media.sort.kind')}</option>
+            <option value="usage">{t('media.sort.usage')}</option>
           </select>
           <button
             className="ghost media-view-btn"
@@ -310,7 +312,7 @@ export function MediaWorkspace() {
           />
           <button disabled={disabled || busy || importPath.trim() === ''} onClick={() => void doImport()}>
             <Import size={14} />
-            Import
+            {t('media.import')}
           </button>
           <button
             className="ghost"
@@ -323,7 +325,7 @@ export function MediaWorkspace() {
             ) : (
               <Zap size={13} />
             )}
-            Proxy all ({needProxy.length})
+            {t('media.proxyAll', { count: needProxy.length })}
           </button>
         </div>
 
@@ -346,14 +348,12 @@ export function MediaWorkspace() {
         >
           {disabled ? (
             <div className="empty-state">
-              <span>No project open.</span>
+              <span>{t('media.noProject')}</span>
             </div>
           ) : visible.length === 0 ? (
             <div className="empty-state">
               <span>
-                {pool.length === 0
-                  ? 'Drop footage anywhere in this panel to import it — or type a path above, or ask Claude to pull it in.'
-                  : 'Nothing matches that search.'}
+                {pool.length === 0 ? t('media.empty') : t('media.noMatch')}
               </span>
             </div>
           ) : (
@@ -419,14 +419,14 @@ export function MediaWorkspace() {
 
       <div className="panel media-inspector">
         <div className="panel-header">
-          Inspector
+          {t('media.inspector')}
           <span className="muted" style={{ marginLeft: 'auto', fontWeight: 400, textTransform: 'none' }}>
             {visible.length} of {pool.length}
           </span>
         </div>
         {selected === null ? (
           <div className="empty-state">
-            <span>Select a file to see its details. Double-click any card to drop it at the playhead.</span>
+            <span>{t('media.selectPrompt')}</span>
           </div>
         ) : (
           <div className="media-inspector-body">
@@ -459,7 +459,7 @@ export function MediaWorkspace() {
             <div className="media-inspector-actions">
               <button disabled={busy} onClick={() => void addAtPlayhead(selected)}>
                 <ListPlus size={14} />
-                Add at playhead
+                {t('media.addAtPlayhead')}
               </button>
               {selected.kind === 'video' && (
                 <button
@@ -468,7 +468,7 @@ export function MediaWorkspace() {
                   onClick={() => setProxyQueue([selected.id])}
                 >
                   {selected.hasProxy ? <Check size={13} /> : <Zap size={13} />}
-                  {selected.hasProxy ? 'Proxy ready' : 'Make proxy'}
+                  {selected.hasProxy ? t('media.proxyReady') : t('media.makeProxy')}
                 </button>
               )}
             </div>

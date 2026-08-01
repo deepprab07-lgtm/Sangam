@@ -32,6 +32,7 @@ const KEYS = {
   shortcuts: 'sangam.shortcuts',
   reducedMotion: 'sangam.reducedMotion',
   uiScale: 'sangam.uiScale',
+  uiLanguage: 'sangam.uiLanguage',
 } as const;
 
 /** Fired when any preference changes, so live UI can react without a reload. */
@@ -162,4 +163,39 @@ export function applyUiScale(): void {
   const root = globalThis.document?.documentElement;
   if (root !== undefined) root.dataset.uiScale = String(scale);
   zoomBridge()?.setZoomFactor?.(scale / 100);
+}
+
+
+/**
+ * The language of the interface itself — distinct from the caption language,
+ * which is about the footage. Doc 04 §8 commits to Hindi and Hinglish UI at
+ * 1.0; the catalogue lives in i18n.ts.
+ *
+ * Defaults from the browser/OS locale so a Hindi-locale machine opens in
+ * Hindi without anyone hunting through Settings.
+ */
+export function getUiLanguage(): 'en' | 'hi' | 'hi-Latn' {
+  const stored = read(KEYS.uiLanguage);
+  if (stored === 'en' || stored === 'hi' || stored === 'hi-Latn') return stored;
+  const locale = globalThis.navigator?.language ?? 'en';
+  return locale.toLowerCase().startsWith('hi') ? 'hi' : 'en';
+}
+
+export function setUiLanguage(lang: 'en' | 'hi' | 'hi-Latn'): void {
+  write(KEYS.uiLanguage, lang);
+  const root = globalThis.document?.documentElement;
+  // Keep <html lang> truthful: screen readers pick pronunciation from it,
+  // and Hinglish is Hindi written in Latin script, not English.
+  if (root !== undefined) root.lang = lang === 'hi-Latn' ? 'hi-Latn' : lang;
+  announce();
+}
+
+/** Reflect the stored language onto <html lang> at startup. */
+export function applyUiLanguage(): void {
+  setUiLanguageAttributeOnly(getUiLanguage());
+}
+
+function setUiLanguageAttributeOnly(lang: 'en' | 'hi' | 'hi-Latn'): void {
+  const root = globalThis.document?.documentElement;
+  if (root !== undefined) root.lang = lang === 'hi-Latn' ? 'hi-Latn' : lang;
 }

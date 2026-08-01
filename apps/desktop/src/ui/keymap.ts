@@ -9,15 +9,17 @@
  * both.
  */
 
+import type { StringKey } from './i18n.ts';
+
 export interface KeymapGroup {
-  title: string;
+  titleKey: StringKey;
   /** [combo, what it does] */
   keys: Array<[string, string]>;
 }
 
 export const KEYMAP: KeymapGroup[] = [
   {
-    title: 'Playback',
+    titleKey: 'keymap.group.playback',
     keys: [
       ['Space', 'Play / pause the program monitor'],
       ['Home', 'Playhead to the start of the sequence'],
@@ -25,18 +27,21 @@ export const KEYMAP: KeymapGroup[] = [
     ],
   },
   {
-    title: 'Marks and tools',
+    titleKey: 'keymap.group.marks',
     keys: [
       ['I', 'Set the in point at the playhead'],
       ['O', 'Set the out point'],
+      ['M', 'Add a marker at the playhead'],
       ['V', 'Selection tool'],
       ['C', 'Razor tool'],
       ['S', 'Snapping on / off'],
     ],
   },
   {
-    title: 'Editing',
+    titleKey: 'keymap.group.editing',
     keys: [
+      [',', 'Insert edit: source clip in at the in point, rest ripples right'],
+      ['.', 'Overwrite edit: source clip replaces the marked range'],
       ['Cmd/Ctrl + K', 'Razor the selected clip at the playhead'],
       ['Delete', 'Lift the selected clip (leaves a gap)'],
       ['Shift + Delete', 'Ripple delete (closes the gap)'],
@@ -44,7 +49,7 @@ export const KEYMAP: KeymapGroup[] = [
     ],
   },
   {
-    title: 'View',
+    titleKey: 'keymap.group.view',
     keys: [
       ['=', 'Zoom in'],
       ['-', 'Zoom out'],

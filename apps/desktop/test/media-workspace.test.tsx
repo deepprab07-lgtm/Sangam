@@ -123,11 +123,11 @@ describe('MediaWorkspace', () => {
     renderWorkspace();
     await screen.findByText('wedding baraat.mp4');
 
-    fireEvent.change(screen.getByLabelText('Search media'), { target: { value: 'drone' } });
+    fireEvent.change(screen.getByLabelText('Search footage'), { target: { value: 'drone' } });
     await waitFor(() => expect(screen.queryByText('wedding baraat.mp4')).toBeNull());
     expect(screen.getByText('temple drone.mp4')).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText('Search media'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Search footage'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Audio' }));
     await waitFor(() => expect(screen.queryByText('temple drone.mp4')).toBeNull());
     expect(screen.getByText('dhol loop.wav')).toBeTruthy();
