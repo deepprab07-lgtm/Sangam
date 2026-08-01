@@ -85,6 +85,17 @@ jobs:
           name: electron-screenshots
           path: apps/desktop/dist/smoke-electron*.png
           if-no-files-found: warn
+      # The .mcpb Claude Desktop installs. The build script does not just zip:
+      # it resolves the runtime dependency closure, hoists it npm-style, then
+      # STARTS the packed server over stdio and asks for its tools. A bundle
+      # that unzips but cannot start is the failure this catches.
+      - name: Build the .mcpb and start the packed server
+        run: pnpm -C mcp bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sangam-mcpb
+          path: mcp/dist-mcpb/*.mcpb
+          if-no-files-found: error
 
   python:
     name: Python (ai-worker)

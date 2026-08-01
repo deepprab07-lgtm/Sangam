@@ -8,6 +8,7 @@
  * MCPB user_config).
  */
 
+import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -1599,10 +1600,45 @@ async function openFromEnv(): Promise<void> {
   }
 }
 
+/**
+ * The live-mode URL, or null for standalone. Exported for the test that pins
+ * the packaged-manifest cases.
+ */
+export function liveUrlFromEnv(raw: string | undefined): string | null {
+  const value = (raw ?? '').trim();
+  if (value === '') return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    console.error(
+      `sangam-mcp: SANGAM_CONNECT_URL is not a URL (${JSON.stringify(value)}) — starting in ` +
+        'standalone mode. Live mode wants the running app\'s command API, normally ' +
+        'http://127.0.0.1:5175/api/command.',
+    );
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    console.error(
+      `sangam-mcp: SANGAM_CONNECT_URL must be http or https (got ${parsed.protocol}) — starting ` +
+        'in standalone mode.',
+    );
+    return null;
+  }
+  return value;
+}
+
 export async function main(): Promise<void> {
   // Live-connect mode: forward every tool to a running Sangam app so Claude
   // Desktop and the user share one timeline. Standalone mode otherwise.
-  const connectUrl = process.env['SANGAM_CONNECT_URL'];
+  //
+  // The value is checked rather than merely tested for truthiness because in a
+  // packaged `.mcpb` it comes from `${user_config.connect_url}` — a template
+  // the host substitutes. An unset optional field can arrive as an empty
+  // string or, if a host ever leaves the placeholder in, as literal text. Both
+  // must land in standalone mode with a reason printed, not in live mode
+  // pointed at nonsense.
+  const connectUrl = liveUrlFromEnv(process.env['SANGAM_CONNECT_URL']);
   if (connectUrl) {
     const { createLiveProxyServer } = await import('./live-proxy.js');
     const proxy = createLiveProxyServer(connectUrl);
@@ -1616,7 +1652,18 @@ export async function main(): Promise<void> {
   console.error('sangam-mcp: server ready on stdio (standalone mode)');
 }
 
-void main().catch((err: unknown) => {
-  console.error('sangam-mcp: fatal:', err);
-  process.exit(1);
-});
+/** Start, and turn any failure into one line plus a non-zero exit. */
+export function start(): void {
+  void main().catch((err: unknown) => {
+    console.error('sangam-mcp: fatal:', err);
+    process.exit(1);
+  });
+}
+
+// Self-start ONLY when this module is what node was pointed at. Importing a
+// module must not open a stdio transport: `bin/sangam-mcp.js` calls start()
+// explicitly, and every test that imports a helper from here used to spin up
+// a real server as a side effect of the import.
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  start();
+}

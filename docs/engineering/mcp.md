@@ -41,6 +41,64 @@ Both the HTTP dev host and the Electron shell serve the command API on
 loopback 5175 (Electron: same handler map as its IPC bridge; `SANGAM_NO_HTTP=1`
 disables).
 
+## Shipping it: the `.mcpb`
+
+`pnpm -C mcp build && pnpm -C mcp bundle` writes
+`mcp/dist-mcpb/sangam-<version>.mcpb` — **4.4 MB zipped, 14.3 MB unpacked,
+95 runtime packages** — and it is a CI artifact.
+
+**Why `mcp/scripts/build-mcpb.mjs` exists rather than a generic pack step.** An
+`.mcpb` is a zip with `manifest.json` at the root and a **self-contained**
+server beside it, and self-contained is the hard part in a pnpm workspace:
+`node_modules` is a forest of symlinks into a content-addressed store, and
+`@sangam/engine` / `@sangam/formats` are `workspace:*` links to sibling
+directories. A naive `zip -r` either follows nothing (a bundle that cannot
+resolve its own imports) or follows everything (the whole store). So the
+script resolves the runtime dependency closure by reading each package's own
+`dependencies` — never by globbing `node_modules`, so a devDependency cannot
+sneak in — and hoists it npm-style.
+
+**Three real bugs it found, in the order it found them.**
+
+1. *A package's root is not `require.resolve('<name>/package.json')`.* Many
+   packages publish an inner `dist/cjs/package.json` holding nothing but
+   `{"type":"commonjs"}`, and Node's exports resolution happily returns THAT.
+   The MCP SDK does exactly this, so the first bundle read a package with zero
+   dependencies, shipped without `zod-to-json-schema` and died on its first
+   `require`. The fix is to walk up to a `package.json` whose `name` matches.
+2. *A flat `node_modules` is not always possible.* Express needs
+   `content-type` 2.0.0 and the SDK needs 1.0.5. Hence npm-style hoisting:
+   first version seen takes the top slot, a conflicting version is nested
+   under the dependency that needs it, and the script prints which packages
+   were nested rather than silently choosing.
+3. *A copy filter must test the RELATIVE path.* pnpm stores every package
+   under a `node_modules` directory, so an absolute test for "node_modules"
+   rejects the copy root itself and produces an empty package — with no error
+   until the server cannot resolve `ajv`.
+
+**The check is that it starts.** After zipping, the script spawns the packed
+server as a real child process, speaks MCP over stdio (`initialize` →
+`tools/list` → `prompts/list`) and fails unless it lists tools. A bundle that
+unzips but cannot run is the entire risk; all three bugs above were caught by
+this and none by a unit test.
+
+**The manifest offers both modes.** `connect_url` (live) and
+`project_directory` (standalone) are `user_config` fields mapped onto
+`SANGAM_CONNECT_URL` and `SANGAM_PROJECT_DIR`. Live is listed first because
+it is the mode that needs no API key.
+
+That template substitution is why `liveUrlFromEnv()` **validates** rather than
+testing truthiness: an optional field the user left blank arrives as an empty
+string, and a host that failed to substitute would leave the literal
+`${user_config.connect_url}`. Both must mean standalone, with the reason
+printed — pointing live mode at nonsense makes every tool fail with a network
+error, which reads like a broken install rather than an unset field.
+
+Related: importing `mcp/src/server.ts` no longer starts a server. The
+`void main()` at module scope meant every test that imported a helper opened a
+stdio transport as a side effect. It self-starts only when it is what node was
+pointed at; `bin/sangam-mcp.js` calls the exported `start()`.
+
 ## Liveness protocol (extension beyond the plan)
 
 The command API carries a `poll_state` command returning `{seq, visionSeq,

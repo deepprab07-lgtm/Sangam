@@ -4,9 +4,11 @@
   "display_name": "Sangam",
   "version": "0.0.1",
   "description": "AI-native video editor: edit a .sangam timeline through validated tools and verify visually via rendered frames.",
+  "long_description": "Sangam is a professional video editor whose engine is driven by the same validated command API from the UI and from Claude. Every tool that changes the picture can hand the picture back, so an edit is checked by looking at it rather than assumed.\n\nTwo ways to run this server:\n\n- Live — set 'Sangam app address' to the running desktop app's command API (http://127.0.0.1:5175/api/command). You and Claude then share ONE timeline: edits appear in the app within about two seconds, and the app shows which frames Claude is looking at. No API key is involved.\n- Standalone — leave the address empty and set 'Project directory'. The server owns its own session, which is what a headless or scripted run wants.\n\nffmpeg must be installed for anything that renders. Captions and the AI tools additionally need the Python worker; without it they report a mock backend rather than pretending to be real.",
   "author": {
     "name": "Sangam"
   },
+  "keywords": ["video", "editor", "timeline", "captions", "hinglish", "ffmpeg"],
   "server": {
     "type": "node",
     "entry_point": "bin/sangam-mcp.js",
@@ -14,15 +16,28 @@
       "command": "node",
       "args": ["${__dirname}/bin/sangam-mcp.js"],
       "env": {
-        "SANGAM_PROJECT_DIR": "${user_config.project_directory}"
+        "SANGAM_PROJECT_DIR": "${user_config.project_directory}",
+        "SANGAM_CONNECT_URL": "${user_config.connect_url}"
       }
     }
   },
+  "compatibility": {
+    "runtimes": {
+      "node": ">=22.0.0"
+    }
+  },
   "user_config": {
+    "connect_url": {
+      "type": "string",
+      "title": "Sangam app address (live mode)",
+      "description": "Command API of a running Sangam desktop app, normally http://127.0.0.1:5175/api/command. Set this to share one timeline with the app. Leave empty to run standalone against a project directory instead.",
+      "required": false,
+      "default": ""
+    },
     "project_directory": {
       "type": "directory",
-      "title": "Project directory",
-      "description": "Sangam project directory to open on launch (contains project.sangam). Leave empty to start without an active project and use create_project/open_project.",
+      "title": "Project directory (standalone mode)",
+      "description": "Sangam project directory to open on launch (the folder containing project.sangam). Ignored in live mode, where the app decides what is open. Leave empty to start with no project and use create_project / open_project.",
       "required": false
     }
   }

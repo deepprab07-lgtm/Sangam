@@ -25,3 +25,7 @@ apps/desktop/vendor/ffmpeg/*
 # electron-builder output (apps/desktop/release/): a 280 MB unpacked app and
 # its archives, rebuilt from source by `pnpm -C apps/desktop package`.
 apps/desktop/release/
+
+# .mcpb build output (mcp/dist-mcpb/): a staged copy of the server plus its
+# runtime dependency closure, and the zip built from it.
+mcp/dist-mcpb/
