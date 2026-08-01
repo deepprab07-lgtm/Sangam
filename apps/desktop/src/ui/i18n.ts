@@ -136,6 +136,35 @@ const en = {
     'Drop footage anywhere in this panel to import it — or type a path above, or ask Claude to pull it in.',
   'media.noMatch': 'Nothing matches that search.',
   'media.selectPrompt': 'Select a file to see its details. Double-click any card to drop it at the playhead.',
+
+  // Project bin (Edit workspace)
+  'bin.title': 'Project',
+  'bin.count': '{count} items',
+  'bin.pathLabel': 'Media file path to import',
+  'bin.importLabel': 'Import media',
+  'bin.dropZone': 'Media bin (drop files here to import)',
+  'bin.empty': 'Drop video files here — or type a file path above, or ask Claude to pull footage in.',
+  'bin.addAtPlayhead': 'Add to timeline at playhead',
+  'bin.proxyBadge': 'Scrubbing proxy generated',
+
+  // Caption generation
+  'captions.generate': 'Generate captions',
+  'captions.clip': 'Clip',
+  'captions.noAudioClips': 'No footage with audio yet',
+  'captions.language': 'Language',
+  'captions.style': 'Style',
+  'captions.engine': 'Engine',
+  'captions.engine.auto': 'Auto',
+  'captions.engine.auto.hint': 'Real model if installed, mock otherwise',
+  'captions.engine.whisper': 'Whisper (local)',
+  'captions.engine.whisper.hint': 'Oriserve Hinglish model on your GPU',
+  'captions.engine.mock': 'Mock',
+  'captions.engine.mock.hint': 'Deterministic placeholder words — for testing the look',
+  'captions.transcribing': 'Transcribing… (first run downloads the model — this can take a few minutes)',
+  'captions.placing': 'Placing {count} words…',
+  'captions.done': '{count} words captioned with the {backend} backend',
+  'captions.dropped': '{count} fell in trimmed-out regions',
+  'captions.noSpeech': 'No speech found in that clip.',
 } as const;
 
 export type StringKey = keyof typeof en;
@@ -238,6 +267,33 @@ const hi: Catalogue = {
     'फ़ुटेज इस पैनल में कहीं भी ड्रॉप कीजिए — या ऊपर पाथ लिखिए, या Claude से मँगवाइए।',
   'media.noMatch': 'इस खोज से कुछ नहीं मिला।',
   'media.selectPrompt': 'जानकारी देखने के लिए कोई फ़ाइल चुनिए। किसी भी कार्ड पर डबल-क्लिक करने से वह प्लेहेड पर आ जाएगी।',
+
+  'bin.title': 'प्रोजेक्ट',
+  'bin.count': '{count} आइटम',
+  'bin.pathLabel': 'इम्पोर्ट करने के लिए मीडिया फ़ाइल का पाथ',
+  'bin.importLabel': 'मीडिया इम्पोर्ट करें',
+  'bin.dropZone': 'मीडिया बिन (इम्पोर्ट के लिए फ़ाइलें यहाँ छोड़िए)',
+  'bin.empty': 'वीडियो फ़ाइलें यहाँ छोड़िए — या ऊपर पाथ लिखिए, या Claude से फ़ुटेज मँगवाइए।',
+  'bin.addAtPlayhead': 'प्लेहेड पर टाइमलाइन में जोड़ें',
+  'bin.proxyBadge': 'स्क्रबिंग प्रॉक्सी बन चुकी है',
+
+  'captions.generate': 'कैप्शन बनाइए',
+  'captions.clip': 'क्लिप',
+  'captions.noAudioClips': 'अभी ऑडियो वाला कोई फ़ुटेज नहीं',
+  'captions.language': 'भाषा',
+  'captions.style': 'स्टाइल',
+  'captions.engine': 'इंजन',
+  'captions.engine.auto': 'ऑटो',
+  'captions.engine.auto.hint': 'मॉडल इंस्टॉल हो तो असली, वरना मॉक',
+  'captions.engine.whisper': 'Whisper (लोकल)',
+  'captions.engine.whisper.hint': 'आपके GPU पर Oriserve Hinglish मॉडल',
+  'captions.engine.mock': 'मॉक',
+  'captions.engine.mock.hint': 'तय शब्द — सिर्फ़ लुक जाँचने के लिए',
+  'captions.transcribing': 'ट्रांसक्राइब हो रहा है… (पहली बार मॉडल डाउनलोड होगा — कुछ मिनट लग सकते हैं)',
+  'captions.placing': '{count} शब्द लगाए जा रहे हैं…',
+  'captions.done': '{backend} बैकएंड से {count} शब्दों के कैप्शन बने',
+  'captions.dropped': '{count} शब्द कटे हुए हिस्सों में पड़ गए',
+  'captions.noSpeech': 'इस क्लिप में कोई आवाज़ नहीं मिली।',
 };
 
 /**
@@ -336,6 +392,33 @@ const hiLatn: Catalogue = {
     'Footage is panel mein kahin bhi drop kijiye — ya upar path likhiye, ya Claude se mangwaiye.',
   'media.noMatch': 'Is search se kuch nahi mila.',
   'media.selectPrompt': 'Details dekhne ke liye koi file chuniye. Kisi bhi card par double-click karne se woh playhead par aa jayegi.',
+
+  'bin.title': 'Project',
+  'bin.count': '{count} items',
+  'bin.pathLabel': 'Import karne ke liye media file ka path',
+  'bin.importLabel': 'Media import karein',
+  'bin.dropZone': 'Media bin (import ke liye files yahan chhodiye)',
+  'bin.empty': 'Video files yahan chhodiye — ya upar path likhiye, ya Claude se footage mangwaiye.',
+  'bin.addAtPlayhead': 'Playhead par timeline mein daalein',
+  'bin.proxyBadge': 'Scrubbing proxy ban chuki hai',
+
+  'captions.generate': 'Captions banaiye',
+  'captions.clip': 'Clip',
+  'captions.noAudioClips': 'Abhi audio wala koi footage nahi',
+  'captions.language': 'Bhasha',
+  'captions.style': 'Style',
+  'captions.engine': 'Engine',
+  'captions.engine.auto': 'Auto',
+  'captions.engine.auto.hint': 'Model install ho to asli, warna mock',
+  'captions.engine.whisper': 'Whisper (local)',
+  'captions.engine.whisper.hint': 'Aapke GPU par Oriserve Hinglish model',
+  'captions.engine.mock': 'Mock',
+  'captions.engine.mock.hint': 'Tay shabd — sirf look jaanchne ke liye',
+  'captions.transcribing': 'Transcribe ho raha hai… (pehli baar model download hoga — kuch minute lag sakte hain)',
+  'captions.placing': '{count} shabd lagaye ja rahe hain…',
+  'captions.done': '{backend} backend se {count} shabdon ke captions bane',
+  'captions.dropped': '{count} shabd kate hue hisson mein pad gaye',
+  'captions.noSpeech': 'Is clip mein koi awaaz nahi mili.',
 };
 
 const CATALOGUES: Record<UiLanguage, Catalogue> = { en, hi, 'hi-Latn': hiLatn };

@@ -14,6 +14,7 @@ import { baseName, useMediaList, type MediaListItem } from '../hooks/useMediaLis
 import { useAiJob } from '../hooks/useAiJob.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
+import { useT } from '../i18n.ts';
 import './panels.css';
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
@@ -30,6 +31,7 @@ function KindBadge({ kind }: { kind: string }) {
 export function MediaBin() {
   const { summary, playhead, mutate, refresh, setSourceMediaId } = useProject();
   const { items, error: listError } = useMediaList();
+  const t = useT();
   const fps = parseFps(summary?.settings.fps);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [importPath, setImportPath] = useState('');
@@ -172,10 +174,10 @@ export function MediaBin() {
   return (
     <>
       <div className="panel-header">
-        Project
+        {t('bin.title')}
         {summary !== null && (
           <span className="muted" style={{ marginLeft: 'auto', fontWeight: 400, textTransform: 'none' }}>
-            {binItems.length} item{binItems.length === 1 ? '' : 's'}
+            {t('bin.count', { count: binItems.length })}
           </span>
         )}
       </div>
@@ -183,7 +185,7 @@ export function MediaBin() {
         <input
           value={importPath}
           placeholder="/path/to/footage.mp4"
-          aria-label="Media file path to import"
+          aria-label={t('bin.pathLabel')}
           disabled={summary === null}
           onChange={(e) => setImportPath(e.target.value)}
           onKeyDown={(e) => {
@@ -191,17 +193,17 @@ export function MediaBin() {
           }}
         />
         <button
-          aria-label="Import media"
+          aria-label={t('bin.importLabel')}
           disabled={summary === null || busy || importPath.trim() === ''}
           onClick={() => void doImport()}
         >
           <Import size={14} />
-          Import
+          {t('media.import')}
         </button>
       </div>
       <div
         className={`bin-list ${dragOver ? 'drag-over' : ''}`}
-        aria-label="Media bin (drop files here to import)"
+        aria-label={t('bin.dropZone')}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) {
             e.preventDefault();
@@ -218,11 +220,11 @@ export function MediaBin() {
       >
         {summary === null ? (
           <div className="empty-state">
-            <span>No project open.</span>
+            <span>{t('media.noProject')}</span>
           </div>
         ) : binItems.length === 0 ? (
           <div className="empty-state">
-            <span>Drop video files here — or type a file path above, or ask Claude to pull footage in.</span>
+            <span>{t('bin.empty')}</span>
           </div>
         ) : (
           binItems.map((item) => (
@@ -265,7 +267,7 @@ export function MediaBin() {
                     </span>
                   )}
                   {item.hasProxy && (
-                    <span className="bin-proxy-badge" title="Scrubbing proxy generated">
+                    <span className="bin-proxy-badge" title={t('bin.proxyBadge')}>
                       PROXY
                     </span>
                   )}
@@ -300,7 +302,7 @@ export function MediaBin() {
           onClick={() => void addAtPlayhead()}
         >
           <ListPlus size={14} />
-          Add to timeline at playhead
+          {t('bin.addAtPlayhead')}
         </button>
       </div>
       {(status !== null || listError !== null) && (
