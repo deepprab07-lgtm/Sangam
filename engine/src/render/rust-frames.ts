@@ -6,7 +6,9 @@
  * Protocol (engine-rs/README.md): newline-delimited JSON requests on stdin;
  * per request one JSON response line on stdout — success
  * {"id","ok":true,"width","height","bytes"} followed by exactly `bytes` of
- * raw RGB24, failure {"id","ok":false,"error"} with no payload.
+ * raw RGB24, failure {"id","ok":false,"error"} with no payload. The
+ * `capabilities` request rides the same framing with `bytes: 0` and carries
+ * its answer in the header line.
  *
  * Enabled by SANGAM_RUST_FRAMES=1 (the renderer falls back to the ffmpeg
  * path when the binary is missing, the request shape is unsupported, or the
@@ -18,10 +20,29 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/** One effect on a layer, shaped like `.sangam`'s Effect minus its id. */
+export interface ComposeEffect {
+  type: string;
+  params: Record<string, unknown>;
+}
+
 export interface ComposeLayer {
   path: string;
-  /** Source time in seconds. */
+  /**
+   * Source time in seconds. Ignored for `kind: 'still'` (a still has no time
+   * axis) — callers send 0 there to keep the wire shape uniform.
+   */
   at: number;
+  /** `'video'` (default) or `'still'` (an RGBA PNG read without a decoder). */
+  kind?: 'video' | 'still';
+  /**
+   * `'contain'` (default: fit inside the frame preserving aspect) or `'none'`
+   * (no resample — the layer keeps its authored pixel size and is placed by
+   * `transform`). Cannot be inferred from the source dimensions, which is why
+   * it is on the wire: a shape raster authored at 320x200 would otherwise be
+   * blown up to the whole frame.
+   */
+  fit?: 'contain' | 'none';
   crop?: {
     left?: number;
     top?: number;
@@ -32,6 +53,16 @@ export interface ComposeLayer {
     /** Edge feather in OUTPUT pixels. */
     feather?: number;
   };
+  /** Ordered; applied at SOURCE resolution between the crop and the fit. */
+  effects?: ComposeEffect[];
+  /** x/y in output pixels from centre, scale/opacity percent, rotation degrees. */
+  transform?: {
+    x?: number;
+    y?: number;
+    scale?: number;
+    rotation?: number;
+    opacity?: number;
+  };
 }
 
 export interface ComposeSpec {
@@ -41,9 +72,81 @@ export interface ComposeSpec {
   layers: ComposeLayer[];
 }
 
+/**
+ * What one build of the service renders, as it reports itself.
+ *
+ * WHY THIS EXISTS AT ALL. The protocol ignores unknown OBJECT fields, which is
+ * the right rule for an envelope and a trap for anything that changes the
+ * picture: a client that sends `effects` to a service built before effects
+ * existed gets a composited but UNGRADED frame back with `ok: true` on it, and
+ * neither side can tell. The service cannot fix that — the field it must not
+ * ignore is the one it has never heard of. The only fix is on this side: ask
+ * once per process what the binary understands, and route on the answer rather
+ * than on a list compiled into this file, which would drift the first time the
+ * two are built from different commits.
+ */
+export interface RustCapabilities {
+  protocol: number;
+  requests: string[];
+  layerKinds: string[];
+  stillFormats: string[];
+  fit: string[];
+  blendModes: string[];
+  effects: string[];
+  cropReveal: boolean;
+}
+
+/**
+ * What a service that cannot answer `capabilities` must be assumed to render:
+ * milestone 2, the last build before the handshake existed. It errors on the
+ * request (there is no `path` to parse it as a frame request), so a REFUSAL is
+ * the signal — never a crash, and never an optimistic guess.
+ *
+ * `effects: []` and `layerKinds: ['video']` are what make that assumption safe:
+ * every milestone-3 feature routes off a list this object leaves empty, so an
+ * old binary can only ever be sent the requests it was built to serve.
+ */
+export const MILESTONE_2_CAPABILITIES: RustCapabilities = {
+  protocol: 1,
+  requests: ['frame', 'compose'],
+  layerKinds: ['video'],
+  stillFormats: [],
+  fit: ['contain'],
+  blendModes: [],
+  effects: [],
+  cropReveal: false,
+};
+
+interface Response {
+  width: number;
+  height: number;
+  rgb: Buffer;
+  /** Present only on a `capabilities` response. */
+  capabilities?: RustCapabilities;
+}
+
 interface Pending {
-  resolve: (frame: { width: number; height: number; rgb: Buffer }) => void;
+  resolve: (res: Response) => void;
   reject: (err: Error) => void;
+}
+
+/**
+ * The service answered, and the answer was "no" — an `ok: false` line.
+ *
+ * A distinct type rather than a message prefix, because the caller has to tell
+ * "this build refuses that composition" (a designed answer: fall back for this
+ * frame, keep the service) from "the child is gone" (nothing was answered).
+ * Sniffing the message would make that distinction depend on Rust's wording.
+ */
+export class RustServiceRefusal extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RustServiceRefusal';
+  }
+}
+
+function isServiceRefusal(err: unknown): boolean {
+  return err instanceof RustServiceRefusal;
 }
 
 function defaultBinaryPath(): string {
@@ -58,8 +161,16 @@ export class RustFrameService {
   private readonly pending = new Map<number, Pending>();
   private buffer: Buffer = Buffer.alloc(0);
   /** When set, a binary payload of this size follows for this response. */
-  private awaiting: { id: number; width: number; height: number; bytes: number } | null = null;
+  private awaiting: {
+    id: number;
+    width: number;
+    height: number;
+    bytes: number;
+    capabilities?: RustCapabilities;
+  } | null = null;
   private readonly binaryPath: string;
+  /** Asked once per process and cached; see RustCapabilities for why. */
+  private caps: RustCapabilities | null = null;
 
   constructor(binaryPath?: string) {
     this.binaryPath = binaryPath ?? process.env['SANGAM_RUST_FRAMES_BIN'] ?? defaultBinaryPath();
@@ -98,20 +209,33 @@ export class RustFrameService {
     for (;;) {
       if (this.awaiting !== null) {
         if (this.buffer.length < this.awaiting.bytes) return;
-        const { id, width, height, bytes } = this.awaiting;
+        const { id, width, height, bytes, capabilities } = this.awaiting;
         const rgb = this.buffer.subarray(0, bytes);
         this.buffer = this.buffer.subarray(bytes);
         this.awaiting = null;
         const p = this.pending.get(id);
         this.pending.delete(id);
-        p?.resolve({ width, height, rgb: Buffer.from(rgb) });
+        p?.resolve({
+          width,
+          height,
+          rgb: Buffer.from(rgb),
+          ...(capabilities !== undefined ? { capabilities } : {}),
+        });
         continue;
       }
       const nl = this.buffer.indexOf(0x0a);
       if (nl === -1) return;
       const line = this.buffer.subarray(0, nl).toString('utf8');
       this.buffer = this.buffer.subarray(nl + 1);
-      let header: { id?: number; ok?: boolean; width?: number; height?: number; bytes?: number; error?: string };
+      let header: {
+        id?: number;
+        ok?: boolean;
+        width?: number;
+        height?: number;
+        bytes?: number;
+        error?: string;
+        capabilities?: RustCapabilities;
+      };
       try {
         header = JSON.parse(line) as typeof header;
       } catch {
@@ -119,22 +243,30 @@ export class RustFrameService {
       }
       const id = header.id ?? 0;
       if (header.ok === true && header.bytes !== undefined) {
-        this.awaiting = { id, width: header.width ?? 0, height: header.height ?? 0, bytes: header.bytes };
+        // A capabilities response is ordinary success framing with bytes: 0,
+        // so it needs no new state here — only the payload carried alongside.
+        this.awaiting = {
+          id,
+          width: header.width ?? 0,
+          height: header.height ?? 0,
+          bytes: header.bytes,
+          ...(header.capabilities !== undefined ? { capabilities: header.capabilities } : {}),
+        };
         continue;
       }
       const p = this.pending.get(id);
       this.pending.delete(id);
-      p?.reject(new Error(header.error ?? 'sangam-frames error'));
+      p?.reject(new RustServiceRefusal(header.error ?? 'sangam-frames error'));
     }
   }
 
-  /** Compose a stack of layers; resolves to raw RGB24 at the requested size. */
-  compose(spec: ComposeSpec): Promise<{ width: number; height: number; rgb: Buffer }> {
+  /** One request line out, one response in; `id` correlates them. */
+  private request(body: Record<string, unknown>): Promise<Response> {
     const child = this.ensureChild();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      child.stdin.write(`${JSON.stringify({ id, compose: spec })}\n`, (err) => {
+      child.stdin.write(`${JSON.stringify({ id, ...body })}\n`, (err) => {
         if (err) {
           this.pending.delete(id);
           reject(err);
@@ -143,9 +275,51 @@ export class RustFrameService {
     });
   }
 
+  /** Compose a stack of layers; resolves to raw RGB24 at the requested size. */
+  async compose(spec: ComposeSpec): Promise<{ width: number; height: number; rgb: Buffer }> {
+    const { width, height, rgb } = await this.request({ compose: spec });
+    return { width, height, rgb };
+  }
+
+  /**
+   * What this binary renders, asked once and cached for the process.
+   *
+   * Three outcomes, and the difference between the last two is the whole point:
+   *
+   *  - a `capabilities` object → that build, cached.
+   *  - a REFUSAL (`ok: false`) → a service that has never heard of the
+   *    request, i.e. milestone 2 or older. That is an ANSWER, not a failure:
+   *    MILESTONE_2_CAPABILITIES is cached and the caller keeps using the fast
+   *    path for the compositions that build does serve.
+   *  - the child died, or the write failed → we do not know, so return null
+   *    and cache NOTHING. The caller falls back to ffmpeg for this frame and
+   *    asks again on the next one, instead of pinning a transient crash into
+   *    a permanent downgrade.
+   */
+  async capabilities(): Promise<RustCapabilities | null> {
+    if (this.caps !== null) return this.caps;
+    let res: Response;
+    try {
+      res = await this.request({ capabilities: true });
+    } catch (err) {
+      // An `ok: false` line rejects with the service's own error text; a dead
+      // child rejects with ours. Only the former is an answer about the build.
+      if (isServiceRefusal(err)) {
+        this.caps = MILESTONE_2_CAPABILITIES;
+        return this.caps;
+      }
+      return null;
+    }
+    // ok:true with no capabilities payload should not happen; treat it the way
+    // a refusal is treated rather than inventing a capability set.
+    this.caps = res.capabilities ?? MILESTONE_2_CAPABILITIES;
+    return this.caps;
+  }
+
   close(): void {
     this.child?.kill();
     this.child = null;
+    this.caps = null;
   }
 }
 

@@ -11,6 +11,7 @@
 import { useEffect, useState } from 'react';
 import { Gauge } from 'lucide-react';
 import type { WireEditOp } from '../../shared/commands.ts';
+import { useT } from '../i18n.ts';
 
 export interface SpeedControlsProps {
   clipId: string;
@@ -28,6 +29,7 @@ export function parseSpeedFactor(speed: string): number {
 }
 
 export function SpeedControls({ clipId, speed, durationSeconds, onApply }: SpeedControlsProps) {
+  const t = useT();
   const committedPct = Math.round(parseSpeedFactor(speed) * 100);
   const [open, setOpen] = useState(false);
   const [pct, setPct] = useState(committedPct);
@@ -59,41 +61,41 @@ export function SpeedControls({ clipId, speed, durationSeconds, onApply }: Speed
     <span className="crop-controls">
       <button
         className={`ghost ${open || committedPct !== 100 ? 'toggled' : ''}`}
-        aria-label="Speed controls"
+        aria-label={t('speed.controls')}
         aria-pressed={open}
-        title="Clip speed (Premiere Speed/Duration)"
+        title={t('speed.controls.title')}
         onClick={() => setOpen(!open)}
       >
         <Gauge size={14} />
         {committedPct !== 100 && <span className="crop-active-dot" />}
       </button>
       {open && (
-        <span className="crop-popover" role="group" aria-label="Speed parameters">
+        <span className="crop-popover" role="group" aria-label={t('speed.params')}>
           <label className="crop-field">
-            <span className="muted">Speed</span>
+            <span className="muted">{t('speed.label')}</span>
             <input
               type="number"
               min={10}
               max={400}
               step={5}
               value={pct}
-              aria-label="Clip speed percent"
+              aria-label={t('speed.percent')}
               style={{ width: 56 }}
               onChange={(e) => setPct(Number(e.target.value))}
             />
             <span className="timecode">%</span>
           </label>
-          <label className="crop-field" title="Recalculate the clip's length so the same footage plays (ripples later clips)">
+          <label className="crop-field" title={t('speed.adjustDuration.title')}>
             <input
               type="checkbox"
               checked={adjustDuration}
-              aria-label="Adjust clip duration"
+              aria-label={t('speed.adjustDuration.aria')}
               onChange={(e) => setAdjustDuration(e.target.checked)}
             />
-            <span className="muted">adjust duration</span>
+            <span className="muted">{t('speed.adjustDuration')}</span>
           </label>
-          <button aria-label="Apply speed" onClick={apply}>
-            Apply
+          <button aria-label={t('speed.apply.aria')} onClick={apply}>
+            {t('speed.apply')}
           </button>
         </span>
       )}

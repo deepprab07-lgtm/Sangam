@@ -239,7 +239,11 @@ export function defaultMockRules(): MockRule[] {
   ];
   return [
     {
-      matches: (message) => /caption/i.test(message),
+      // The word in all three UI languages: the starter chips are sent in
+      // whatever language the interface is in (ClaudePanel), so an English-only
+      // matcher would silently drop a Hindi user into the generic reply and
+      // make demo mode look broken in exactly the market this ships for.
+      matches: (message) => /caption|कैप्शन/i.test(message),
       turns: [
         {
           text:

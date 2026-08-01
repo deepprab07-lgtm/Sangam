@@ -31,7 +31,9 @@
  */
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -82,12 +84,13 @@ import {
   fixedDraw,
   filterPath,
   shapeFiltersAnimated,
+  shapeRasterParams,
   textFiltersAnimated,
   type EffectBuildOptions,
   type TextUnitDraw,
 } from './effects.js';
 import type { GeneratedLut } from './luts.js';
-import type { GeneratedAsset } from './shapes.js';
+import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './shapes.js';
 import { ffmpegBin } from './bin.js';
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
@@ -102,8 +105,8 @@ import {
   type TextBaseState,
 } from './textanim.js';
 import { FFMPEG_BLEND_BY_MODE, XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
-import { encodePngRgb24 } from './png.js';
-import { sharedRustFrames, type ComposeLayer } from './rust-frames.js';
+import { encodePngRgb24, encodePngRgba } from './png.js';
+import { sharedRustFrames, type ComposeEffect, type ComposeLayer, type RustCapabilities } from './rust-frames.js';
 import { generateAss } from './ass.js';
 import { generateSrt } from './srt.js';
 import type {
@@ -1132,13 +1135,208 @@ function srtPathFor(outputPath: string, cap: CaptionTrack, multiple: boolean): s
   return multiple ? `${base}.${cap.id}.srt` : `${base}.srt`;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Rust fast path: routing, tracing, and the shape-raster store              */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Why the fast path did or did not serve the last frames. Exported so a test
+ * can prove routing actually HAPPENS rather than silently falling back every
+ * time — the failure mode of a fallback-by-default design is that it looks
+ * exactly like success from the outside, since both paths return a picture.
+ *
+ * `SANGAM_RUST_FRAMES_LOG=1` prints the same decisions to stderr, which is how
+ * you watch a real scrub choose paths without attaching a debugger.
+ */
+export interface RustPathTrace {
+  served: number;
+  declined: number;
+  /** Decline reason → count, e.g. `{ 'effect color.wheels not rendered': 3 }`. */
+  reasons: Record<string, number>;
+  /** The most recent decision, for a single-frame assertion. */
+  last: { served: boolean; reason?: string; layers?: number } | null;
+}
+
+const RUST_TRACE: RustPathTrace = { served: 0, declined: 0, reasons: {}, last: null };
+
+export function rustPathTrace(): RustPathTrace {
+  return { ...RUST_TRACE, reasons: { ...RUST_TRACE.reasons }, last: RUST_TRACE.last };
+}
+
+export function resetRustPathTrace(): void {
+  RUST_TRACE.served = 0;
+  RUST_TRACE.declined = 0;
+  RUST_TRACE.reasons = {};
+  RUST_TRACE.last = null;
+}
+
+function traceLog(line: string): void {
+  if (process.env['SANGAM_RUST_FRAMES_LOG'] === '1') process.stderr.write(`sangam: ${line}\n`);
+}
+
+/** Record a decline and return null — the shape every bail in tryRustFrame has. */
+function declineRust(reason: string): null {
+  RUST_TRACE.declined++;
+  RUST_TRACE.reasons[reason] = (RUST_TRACE.reasons[reason] ?? 0) + 1;
+  RUST_TRACE.last = { served: false, reason };
+  traceLog(`rust frame declined — ${reason}`);
+  return null;
+}
+
+function traceServed(layers: number): void {
+  RUST_TRACE.served++;
+  RUST_TRACE.last = { served: true, layers };
+  traceLog(`rust frame served (${layers} layer${layers === 1 ? '' : 's'})`);
+}
+
+/**
+ * Shape-layer rasters for the Rust compositor.
+ *
+ * The ffmpeg path writes a shape's raster into the per-render scratch
+ * directory it is about to delete, which is right for a process that is
+ * spawned once and dies. The Rust service is the opposite: it lives across
+ * frames and caches stills by path + mtime + size, so a scrub over a static
+ * shape should re-read NOTHING. That only works if the same shape lands on the
+ * same path every frame — hence one process-lifetime directory keyed by the
+ * raster's own parameters, not a fresh mkdtemp per frame.
+ *
+ * The key is a hash of the rasterizer input, so an animated size or colour
+ * (which re-rasterizes anyway) gets its own file and the cache stays honest.
+ * Bounded, because a keyframed shape mints a new raster per frame.
+ */
+const SHAPE_DIR_CAP = 64;
+let shapeDir: string | null = null;
+const shapeFiles = new Map<string, string>();
+
+function shapeScratchDir(): string {
+  if (shapeDir !== null) return shapeDir;
+  const dir = mkdtempSync(join(tmpdir(), 'sangam-rust-shapes-'));
+  process.once('exit', () => {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // best effort: a leftover temp dir is the OS's problem, not a crash
+    }
+  });
+  shapeDir = dir;
+  return dir;
+}
+
+/**
+ * Write (once) the PNG for these raster params and return its path.
+ *
+ * Written to a unique name and RENAMED into place: two concurrent renders of
+ * the same shape would otherwise race, and the loser could hand the service a
+ * half-written PNG. Rename is atomic within a directory, and skipping the
+ * write when the file already exists keeps the mtime — and therefore the
+ * service-side cache entry — stable.
+ */
+async function shapeRasterFile(params: ShapeRasterParams): Promise<string> {
+  const key = createHash('sha1').update(JSON.stringify(params)).digest('hex').slice(0, 16);
+  const cached = shapeFiles.get(key);
+  if (cached !== undefined && existsSync(cached)) return cached;
+
+  const dir = shapeScratchDir();
+  const path = join(dir, `shape_${key}.png`);
+  if (!existsSync(path)) {
+    const raster = rasterizeShape(params);
+    const tmpPath = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    await writeFile(tmpPath, encodePngRgba(raster.rgba, raster.width, raster.height));
+    await rename(tmpPath, path);
+  }
+  shapeFiles.set(key, path);
+  if (shapeFiles.size > SHAPE_DIR_CAP) {
+    const oldest = shapeFiles.keys().next();
+    if (!oldest.done) {
+      const stale = shapeFiles.get(oldest.value)!;
+      shapeFiles.delete(oldest.value);
+      await rm(stale, { force: true });
+    }
+  }
+  return path;
+}
+
 export class FfmpegRenderer implements Renderer {
   /**
-   * Rust frame-service fast path: returns a composed frame when every
-   * visible element at req.at is a plain video clip (rect/rounded crop OK;
-   * no fx, no transitions, no stills/adjustment layers, no caption burn) —
-   * null otherwise, or on any service failure (ffmpeg remains the fallback
-   * and the correctness reference).
+   * A SHAPE clip as a still layer for the Rust compositor.
+   *
+   * The two paths agree here without reconciling anything, and it is worth
+   * being precise about why. On the ffmpeg path a shape clip is a transparent
+   * canvas the size of the SEQUENCE; `shape.basic` overlays the raster onto it
+   * at `(W-w)/2 + x`, rotated about its own centre; the fit scale is then an
+   * identity (canvas already at sequence size) and the composite is scaled to
+   * the output at the very end. So in sequence pixels the shape sits at
+   * centre + (x, y) at its authored size — which is exactly a `fit: "none"`
+   * layer placed by `transform`, with everything multiplied by out ÷ seq.
+   *
+   * That is also why this does NOT depend on the transform-order divergence
+   * (engine-rs/README.md, "Two divergences"): the divergence is about the
+   * `transform` EFFECT interacting with the fit scale, and a shape clip has no
+   * meaningful fit. A clip carrying a real `transform` effect falls back on
+   * the ordinary capabilities check, because `transform` is not an effect the
+   * service renders.
+   *
+   * Anything beyond one plain `shape.basic` falls back, deliberately: a second
+   * effect would have to be ordered against the raster (the ffmpeg chain
+   * composites the shape onto the canvas mid-chain, the service applies
+   * effects to the layer's own pixels), and a crop would cut the raster here
+   * but the whole canvas there.
+   */
+  private async rustShapeLayer(
+    doc: SangamDocument,
+    clip: Clip,
+    caps: RustCapabilities,
+    maskScale: number,
+    tInClip: number,
+  ): Promise<ComposeLayer | null> {
+    if (!caps.layerKinds.includes('still') || !caps.fit.includes('none')) {
+      return declineRust('service composites video layers only');
+    }
+    if (!caps.stillFormats.includes('png')) return declineRust('service reads no PNG stills');
+    if (clip.crop !== undefined) return declineRust('crop on a shape clip');
+
+    const fx = clipEffects(doc, clip);
+    if (fx.length !== 1 || fx[0]!.type !== 'shape.basic') {
+      return declineRust('shape clip carries more than a single shape.basic');
+    }
+    const effect = effectAt(doc, fx[0]!, tInClip);
+    const path = await shapeRasterFile(shapeRasterParams(effect));
+    return {
+      path,
+      // A still has no time axis; the service ignores this (README §Layer
+      // additions). Sent anyway so every layer on the wire has one shape.
+      at: 0,
+      kind: 'still',
+      fit: 'none',
+      transform: {
+        x: pnum(effect.params, 'x', 0) * maskScale,
+        y: pnum(effect.params, 'y', 0) * maskScale,
+        // `fit: "none"` keeps the raster's authored pixel size, which is in
+        // SEQUENCE pixels — so rendering smaller needs the same out ÷ seq
+        // factor the crop radius and feather get.
+        scale: 100 * maskScale,
+        rotation: pnum(effect.params, 'rotation', 0),
+        opacity: Math.min(100, Math.max(0, pnum(effect.params, 'opacity', 100))),
+      },
+    };
+  }
+
+  /**
+   * Rust frame-service fast path: a composed frame when the service reports it
+   * renders every element visible at req.at, null otherwise (ffmpeg remains
+   * the fallback and the correctness reference).
+   *
+   * ROUTING IS ON THE SERVICE'S OWN ANSWER, not on a list written here. The
+   * `capabilities` handshake is asked once per process and every decision
+   * below reads it, so a binary built from a different commit than this file
+   * cannot be sent something it silently ignores. Where a check still has to
+   * be local — captions, transitions, masks, blends — it is because the
+   * feature has no capability flag at all, which means "no" by construction.
+   *
+   * A REFUSAL FROM THE SERVICE IS A DESIGNED ANSWER, not an error: params are
+   * sent through unfiltered precisely so that an unknown one comes back as a
+   * refusal and this frame goes to ffmpeg. Filtering them here to "what it
+   * probably supports" is how a wrong picture gets rendered quickly.
    */
   private async tryRustFrame(
     doc: SangamDocument,
@@ -1147,11 +1345,20 @@ export class FfmpegRenderer implements Renderer {
     outW: number,
     outH: number,
   ): Promise<FrameResult | null> {
+    // Off by default and not traced: "the fast path is disabled" is not a
+    // decision about a document, and counting it would drown the trace.
     if (process.env['SANGAM_RUST_FRAMES'] !== '1') return null;
     const service = sharedRustFrames();
     if (!service.available()) return null;
+
+    const caps = await service.capabilities();
+    if (caps === null) return declineRust('service did not answer capabilities');
+    if (!caps.requests.includes('compose')) return declineRust('service has no compose request');
+
     const wantCaptions = req.includeCaptions !== false;
-    if (wantCaptions && seq.captionTracks.some((t) => t.items.length > 0)) return null;
+    if (wantCaptions && seq.captionTracks.some((t) => t.items.length > 0)) {
+      return declineRust('caption burn-in (libass)');
+    }
 
     const { width: seqW } = seq.settings;
     // Crop radius/feather are authored in sequence pixels; this compose
@@ -1160,19 +1367,61 @@ export class FfmpegRenderer implements Renderer {
     const layers: ComposeLayer[] = [];
     for (const track of videoTracksBottomUp(seq)) {
       if (!trackVisible(seq, track)) continue;
-      if (transitionAt(doc, track, req.at)) return null;
+      if (transitionAt(doc, track, req.at)) return declineRust('transition window');
       const clip = clipAt(doc, track, req.at);
       if (!clip) continue;
-      if (clip.fx.length > 0) return null;
-      // The Rust compositor crops BEFORE the fit (zoom-to-fill). That is the
-      // opt-in path here, so a default revealing crop falls back to ffmpeg
-      // until engine-rs learns the reveal order (milestone 3).
-      if (clip.crop && clip.crop.zoom !== true && cropCutsEdges(clip.crop)) return null;
       const media = doc.media[clip.media];
       if (!media) continue;
       // No picture here: audio media, or the sound half of a split A/V pair.
       if (!clipHasPicture(clip, media)) continue;
-      if (media.kind !== 'video') return null; // stills/adjustment: ffmpeg path
+
+      // Shape masks are their own alpha machinery (maskSteps) and are not
+      // ported. There is no capability flag for them because the service has
+      // no notion of them at all — sending one would be ignored, which is the
+      // exact silent-wrong-picture case the handshake exists to prevent.
+      if (clip.mask !== undefined) return declineRust('shape mask on a clip');
+      // Likewise blend modes: the service DOES implement ten of them, but the
+      // graph here pads and gates differently, and nothing measures the pair
+      // yet. Coverage is cheap to add later; a mode that reads inverted is not
+      // cheap to notice.
+      if (clip.blend !== undefined && clip.blend !== 'normal') {
+        return declineRust(`blend mode ${clip.blend}`);
+      }
+      // The service crops BEFORE the fit (zoom-to-fill) and says so with
+      // cropReveal:false. A default revealing crop therefore falls back.
+      if (clip.crop && clip.crop.zoom !== true && cropCutsEdges(clip.crop) && !caps.cropReveal) {
+        return declineRust('revealing crop (crop.zoom !== true)');
+      }
+
+      // Keyframes are clip-relative, so animation survives moves and trims —
+      // the same instant the ffmpeg chain resolves its params at.
+      const tInClip = toSeconds(req.at) - toSeconds(clip.start);
+
+      if (media.kind === 'shape') {
+        const layer = await this.rustShapeLayer(doc, clip, caps, maskScale, tInClip);
+        if (layer === null) return null; // rustShapeLayer already traced why
+        layers.push(layer);
+        continue;
+      }
+      if (media.kind !== 'video') {
+        // Text layers (glyph layout), adjustment layers (they grade the
+        // composite BELOW them, not themselves), nests and image stills.
+        return declineRust(`${media.kind} media`);
+      }
+
+      const effects: ComposeEffect[] = [];
+      for (const fxId of clip.fx) {
+        const effect = doc.effects[fxId];
+        if (effect === undefined) continue; // dangling id: clipEffects skips these too
+        if (!caps.effects.includes(effect.type)) {
+          return declineRust(`effect ${effect.type} not rendered by the service`);
+        }
+        // effectAt resolves animated params to this instant, so the wire
+        // carries plain numbers and the service needs no notion of time.
+        const at = effectAt(doc, effect, tInClip);
+        effects.push({ type: at.type, params: at.params });
+      }
+
       const path = req.quality === 'draft' && media.proxy ? media.proxy : media.path;
       const layer: ComposeLayer = { path, at: toSeconds(sourceTimeAt(clip, req.at)) };
       if (clip.crop) {
@@ -1185,21 +1434,25 @@ export class FfmpegRenderer implements Renderer {
           feather: (clip.crop.feather ?? 0) * maskScale,
         };
       }
+      if (effects.length > 0) layer.effects = effects;
       layers.push(layer);
     }
-    if (layers.length === 0) return null;
+    if (layers.length === 0) return declineRust('nothing visible at this time');
 
     try {
       const composed = await service.compose({ width: outW, height: outH, layers });
+      traceServed(layers.length);
       return {
         png: encodePngRgb24(composed.rgb, composed.width, composed.height),
         widthPx: composed.width,
         heightPx: composed.height,
         atSeconds: toSeconds(req.at),
       };
-    } catch {
-      // Service hiccup (crash, protocol mismatch) — ffmpeg path takes over.
-      return null;
+    } catch (err) {
+      // A refusal is the designed answer for a composition this build cannot
+      // render exactly (an unknown effect param is the common case); a crash
+      // or a protocol mismatch lands here too. Either way ffmpeg takes over.
+      return declineRust(`service refused: ${(err as Error).message.split('\n')[0] ?? 'unknown'}`);
     }
   }
 

@@ -111,6 +111,24 @@ async function runSmoke(win, shotPath) {
     if (mounted.text < 20) fail('render', `the window shows ${mounted.text} characters of text`);
     checks.push(`UI mounted (#root has ${mounted.children} children, ${mounted.text} chars of text)`);
 
+    // 4b. The bundled Devanagari face resolves over file://.
+    //
+    //     This is the one thing that can only break HERE. Under the dev server
+    //     any URL shape works, so a `/fonts/...` or a stale hash would look
+    //     perfect in `pnpm dev` and hand the Hindi UI a system fallback (or
+    //     tofu) in the shipped app. Loading it on demand is also what proves
+    //     the `unicode-range` guard is doing its job: the face is deliberately
+    //     NOT fetched until something Devanagari needs it.
+    const font = await win.webContents.executeJavaScript(
+      'document.fonts.load(\'13px "Noto Sans Devanagari"\', "\\u0928")' +
+        '.then((f) => ({ loaded: f.length, ok: document.fonts.check(\'13px "Noto Sans Devanagari"\') }))',
+      true,
+    );
+    if (font.loaded < 1) {
+      fail('fonts', 'Noto Sans Devanagari did not load over file:// — the Hindi UI has no font');
+    }
+    checks.push(`Devanagari UI face loads over file:// (${font.loaded} face(s))`);
+
     // 5. And it PAINTED, which is a separate question from "the DOM exists":
     //    a stylesheet that failed to load leaves a mounted tree drawing
     //    nothing. Count distinct colours in the raw bitmap — a blank window is

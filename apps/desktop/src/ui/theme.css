@@ -4,6 +4,44 @@
  * recording states, and Claude's presence. Nothing else is red.
  */
 
+/*
+ * The Devanagari UI face, bundled rather than hoped for.
+ *
+ * Doc 04 commits to a Hindi UI at 1.0, and `--font-ui` used to name only
+ * Latin faces — so Hindi rendered in whatever the OS happened to have:
+ * Nirmala UI on Windows, something generic elsewhere, and on a machine with
+ * no Devanagari font at all, boxes. The app already ships Noto Sans
+ * Devanagari for the RENDERER (assets/fonts/, OFL, engine/src/render/fonts.ts);
+ * this hands the same file to the interface.
+ *
+ * The url is a real relative path so VITE resolves and emits it — a `/fonts/…`
+ * public-dir URL would 404 under `file://`, which is exactly how Electron
+ * loads the built UI (see `base: './'` in vite.config.ts).
+ *
+ * `unicode-range` is what keeps Latin on Inter: the browser only reaches for
+ * this face when the text actually contains Devanagari, so an English or
+ * Hinglish UI never even downloads it. The ranges are the Devanagari block,
+ * Devanagari Extended, Vedic Extensions, ZWJ/ZWNJ (which drive conjunct
+ * formation) and the dotted circle used to show an orphaned matra.
+ */
+@font-face {
+  font-family: 'Noto Sans Devanagari';
+  src: url('../../../../assets/fonts/NotoSansDevanagari-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0900-097F, U+1CD0-1CFF, U+A8E0-A8FF, U+200C-200D, U+25CC;
+}
+
+@font-face {
+  font-family: 'Noto Sans Devanagari';
+  src: url('../../../../assets/fonts/NotoSansDevanagari-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0900-097F, U+1CD0-1CFF, U+A8E0-A8FF, U+200C-200D, U+25CC;
+}
+
 :root {
   --bg-base: #0e0f12;
   --bg-panel: #111318;
@@ -22,8 +60,10 @@
 
   --radius: 6px;
   --radius-card: 8px;
+  /* Devanagari sits AFTER Inter and is unicode-range-limited, so Latin never
+   * leaves Inter and only Hindi falls through to the bundled face. */
   --font-ui:
-    'Inter', -apple-system, 'Segoe UI', system-ui, sans-serif;
+    'Inter', 'Noto Sans Devanagari', -apple-system, 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', monospace;
   --ease: cubic-bezier(0.25, 0.9, 0.3, 1);
 }

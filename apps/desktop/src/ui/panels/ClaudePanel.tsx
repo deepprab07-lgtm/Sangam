@@ -53,7 +53,7 @@ import {
 import { buildSystemPrompt, run, type ApprovalMode, type PendingApproval } from '../agent/loop.ts';
 import { useShortcutsEnabled } from '../keyboardShortcuts.ts';
 import { createAgentTools } from '../agent/tools.ts';
-import { useT } from '../i18n.ts';
+import { useT, type StringKey } from '../i18n.ts';
 import './claude.css';
 
 const APPROVAL_STORAGE = 'sangam.claude_approval';
@@ -212,7 +212,7 @@ export function ClaudePanel({
         append({
           kind: 'error',
           key: nextKey('err'),
-          text: 'No API key set — add one in settings (gear), or turn on Demo mode.',
+          text: t('claude.noKey'),
         });
         setShowSettings(true);
         return;
@@ -292,19 +292,27 @@ export function ClaudePanel({
         void refresh();
       }
     },
-    [working, demoMode, apiKey, model, approvalMode, tools, summary, append, nextKey, refresh],
+    [working, demoMode, apiKey, model, approvalMode, tools, summary, append, nextKey, refresh, t],
   );
 
-  const suggestions = useMemo(() => {
-    const out: string[] = [];
-    const hasClips = summary?.tracks.some((t) => t.clipCount > 0) ?? false;
+  /**
+   * The starter chips. Their text is what gets SENT, in the UI language —
+   * asking Claude in Hindi or Hinglish is the product (Doc 01 §1), not a
+   * degraded path, and a chip that says one thing and sends another would be
+   * the only place in the app where those differ.
+   *
+   * Note the callback parameter is `track`, not `t`: `t` is the translator.
+   */
+  const suggestions = useMemo<string[]>(() => {
+    const keys: StringKey[] = [];
+    const hasClips = summary?.tracks.some((track) => track.clipCount > 0) ?? false;
     const hasCaptions = (summary?.captionTracks.length ?? 0) > 0;
-    if (hasClips) out.push('Tighten the intro');
-    if (hasCaptions) out.push('Restyle captions');
-    if (!hasCaptions && (summary?.mediaCount ?? 0) > 0) out.push('Add Hinglish captions');
-    if (out.length === 0) out.push('Add captions to a demo clip');
-    return out;
-  }, [summary]);
+    if (hasClips) keys.push('claude.suggest.tighten');
+    if (hasCaptions) keys.push('claude.suggest.restyle');
+    if (!hasCaptions && (summary?.mediaCount ?? 0) > 0) keys.push('claude.suggest.hinglish');
+    if (keys.length === 0) keys.push('claude.suggest.demo');
+    return keys.map((key) => t(key));
+  }, [summary, t]);
 
   const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -316,7 +324,7 @@ export function ClaudePanel({
   if (collapsed) {
     return (
       <div className="claude-rail">
-        <span className="presence-dot" title="Claude" />
+        <span className="presence-dot" title={t('claude.title')} />
         <button className="ghost" aria-label={t('claude.expand')} onClick={onToggleCollapsed}>
           <ChevronLeft size={14} />
         </button>
@@ -328,8 +336,8 @@ export function ClaudePanel({
     <>
       <div className="panel-header">
         <span className="presence-dot" />
-        Claude
-        {working && <span className="muted claude-working-note">working…</span>}
+        {t('claude.title')}
+        {working && <span className="muted claude-working-note">{t('claude.working')}</span>}
         <div className="claude-header-actions">
           <button
             className="ghost"
@@ -348,7 +356,7 @@ export function ClaudePanel({
         {showSettings && (
           <div className="claude-settings">
             <label>
-              Anthropic API key (stored locally)
+              {t('claude.apiKey')}
               <input
                 type="password"
                 value={apiKey}
@@ -357,7 +365,7 @@ export function ClaudePanel({
               />
             </label>
             <label>
-              Model
+              {t('claude.model')}
               <select value={model} onChange={(e) => persistModel(e.target.value)}>
                 {ANTHROPIC_MODELS.map((m) => (
                   <option key={m} value={m}>
@@ -386,7 +394,7 @@ export function ClaudePanel({
                 checked={demoMode}
                 onChange={(e) => persistDemo(e.target.checked)}
               />
-              Demo mode (no key needed — scripted captions pass)
+              {t('claude.demoMode')}
             </label>
           </div>
         )}
@@ -394,7 +402,7 @@ export function ClaudePanel({
         <div className="claude-feed" ref={feedRef}>
           {feed.length === 0 && (
             <div className="empty-state">
-              <span>Ask Claude to edit, fix, or explain…</span>
+              <span>{t('claude.placeholder')}</span>
               <div className="claude-suggestions">
                 {suggestions.map((s) => (
                   <button key={s} onClick={() => void send(s)}>
@@ -447,7 +455,7 @@ export function ClaudePanel({
               case 'skipped':
                 return (
                   <div key={item.key} className="claude-skip-row">
-                    skipped: {item.name} · {item.summary}
+                    {t('claude.skipped', { name: item.name, summary: item.summary })}
                   </div>
                 );
               case 'frame-check':
@@ -457,7 +465,7 @@ export function ClaudePanel({
                     className="claude-frame-check"
                     onClick={() => setLightbox({ src: item.dataUrl, caption: item.caption })}
                   >
-                    <img src={item.dataUrl} alt={`Frame Claude checked: ${item.caption}`} />
+                    <img src={item.dataUrl} alt={t('claude.frameAlt', { caption: item.caption })} />
                     <figcaption>
                       <Eye size={11} />
                       <span>{item.caption}</span>
@@ -482,16 +490,16 @@ export function ClaudePanel({
           <div className="claude-approval">
             <span className="approval-title">
               <span className="presence-dot" />
-              Claude wants to {pending.toolName}
+              {t('claude.wantsTo', { tool: pending.toolName })}
             </span>
             <span className="approval-summary">{pending.summary}</span>
             {pending.planText !== null && <span className="approval-plan">{pending.planText}</span>}
             <div className="approval-actions">
               <button className="primary" onClick={() => pending.resolve(true)}>
                 <Check size={13} />
-                Approve
+                {t('claude.approve')}
               </button>
-              <button onClick={() => pending.resolve(false)}>Skip</button>
+              <button onClick={() => pending.resolve(false)}>{t('claude.skip')}</button>
             </div>
           </div>
         )}
@@ -500,7 +508,7 @@ export function ClaudePanel({
           <input
             ref={inputRef}
             value={input}
-            placeholder="Ask Claude to edit, fix, or explain…  (Cmd/Ctrl+J)"
+            placeholder={t('claude.sendPlaceholder')}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onInputKeyDown}
             disabled={working}
@@ -518,7 +526,7 @@ export function ClaudePanel({
 
       {lightbox && (
         <div className="claude-lightbox" onClick={() => setLightbox(null)}>
-          <img src={lightbox.src} alt="Frame check, enlarged" />
+          <img src={lightbox.src} alt={t('claude.lightboxAlt')} />
           <span className="lightbox-caption">{lightbox.caption}</span>
         </div>
       )}

@@ -36,6 +36,7 @@
  */
 
 import type { WireEditOp } from '../../shared/commands.ts';
+import { tNow } from '../i18n.ts';
 import { planSilenceRemoval, type SilenceInterval, type TimelineClipLite } from './silenceOps.ts';
 
 export interface TimelineClipForCuts extends TimelineClipLite {
@@ -128,7 +129,7 @@ export function planCutRemoval(
       if (kept.length > 1 && clip.speed !== 1) {
         skipped.push({
           clipId: clip.id,
-          reason: `speed is ${clip.speed}x — cutting inside a retimed clip needs the split path`,
+          reason: tNow('fillers.skip.speed', { speed: clip.speed }),
         });
         cutCount -= plan.deleteSegments.length;
         if (shift > EPS) ops.push({ op: 'move_clip', clip: clip.id, start: round6(clip.start - shift) });
@@ -185,14 +186,23 @@ export function planCutRemoval(
     }
   }
 
+  // Warnings are shown to the user before anything is cut, so they are UI
+  // chrome and get translated. The reasons inside them are translated at the
+  // point they are produced, above.
   if (lostEffects > 0) {
     warnings.push(
-      `${lostEffects} clip(s) carry effects: those stay on the first surviving segment — ` +
-        'the later segments are new clips and start clean.',
+      tNow(lostEffects === 1 ? 'fillers.warn.effectsOne' : 'fillers.warn.effectsMany', {
+        count: lostEffects,
+      }),
     );
   }
   if (skipped.length > 0) {
-    warnings.push(`${skipped.length} clip(s) skipped: ${skipped.map((s) => s.reason).join('; ')}`);
+    warnings.push(
+      tNow(skipped.length === 1 ? 'fillers.warn.skippedOne' : 'fillers.warn.skippedMany', {
+        count: skipped.length,
+        reasons: skipped.map((s) => s.reason).join('; '),
+      }),
+    );
   }
 
   return {

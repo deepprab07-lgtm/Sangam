@@ -25,6 +25,7 @@
  */
 
 import { ChevronsUpDown, Eye, EyeOff, Lock, LockOpen, Volume2, VolumeX } from 'lucide-react';
+import { useT } from '../i18n.ts';
 
 export interface TrackHeaderProps {
   name: string;
@@ -60,36 +61,35 @@ export function TrackHeader({
   onCycleHeight,
   heightLabel,
 }: TrackHeaderProps) {
+  const t = useT();
   const isAudio = kind === 'audio';
   const OnIcon = isAudio ? Volume2 : Eye;
   const OffIcon = isAudio ? VolumeX : EyeOff;
-  const label = muted
-    ? isAudio
-      ? `Unmute ${name}`
-      : `Show ${name}`
-    : isAudio
-      ? `Mute ${name}`
-      : `Hide ${name}`;
-  const tip = isAudio
-    ? muted
-      ? 'Unmute track'
-      : 'Mute track'
-    : muted
-      ? 'Show track'
-      : 'Hide track (no picture from this track)';
+  // One flag, four sentences: a speaker that blanks your picture is a
+  // mislabelled control (see the header note), and the wording has to survive
+  // translation as whole sentences, never "Mute" + name glued together.
+  const label = t(
+    muted ? (isAudio ? 'track.unmute' : 'track.show') : isAudio ? 'track.mute' : 'track.hide',
+    { name },
+  );
+  const tip = t(
+    muted
+      ? isAudio
+        ? 'track.unmute.title'
+        : 'track.show.title'
+      : isAudio
+        ? 'track.mute.title'
+        : 'track.hide.title',
+  );
 
   return (
     <div className="tl-head">
       {onToggleTarget ? (
         <button
           className={`tl-head-kind tl-head-target ${targeted === true ? 'targeted' : ''}`}
-          aria-label={targeted === true ? `Untarget ${name}` : `Target ${name}`}
+          aria-label={t(targeted === true ? 'track.untarget' : 'track.target', { name })}
           aria-pressed={targeted === true}
-          title={
-            targeted === true
-              ? 'Targeted: this track rides inserts and ripple deletes made elsewhere. Click to untarget.'
-              : 'Not targeted: an insert elsewhere will leave this track where it is (and out of sync). Click to target.'
-          }
+          title={t(targeted === true ? 'track.untarget.title' : 'track.target.title')}
           onClick={onToggleTarget}
         >
           {kindLabel}
@@ -102,8 +102,12 @@ export function TrackHeader({
         {onCycleHeight && (
           <button
             className="ghost tl-head-btn"
-            aria-label={`Track height for ${name}${heightLabel === undefined ? '' : ` (${heightLabel})`}`}
-            title={`Track height: ${heightLabel ?? 'medium'} — click to cycle small / medium / large`}
+            aria-label={
+              heightLabel === undefined
+                ? t('track.height', { name })
+                : t('track.heightSized', { name, size: heightLabel })
+            }
+            title={t('track.height.title', { size: heightLabel ?? t('track.height.medium') })}
             onClick={onCycleHeight}
           >
             <ChevronsUpDown size={12} />
@@ -112,13 +116,9 @@ export function TrackHeader({
         {onToggleSolo && (
           <button
             className={`ghost tl-head-btn tl-head-solo ${solo === true ? 'on' : ''}`}
-            aria-label={solo === true ? `Unsolo ${name}` : `Solo ${name}`}
+            aria-label={t(solo === true ? 'track.unsolo' : 'track.solo', { name })}
             aria-pressed={solo === true}
-            title={
-              solo === true
-                ? 'Soloed — click to hear (and see) everything again'
-                : 'Solo this track. Other tracks keep their own mute state.'
-            }
+            title={t(solo === true ? 'track.unsolo.title' : 'track.solo.title')}
             onClick={onToggleSolo}
           >
             S
@@ -127,9 +127,9 @@ export function TrackHeader({
         {onToggleLock && (
           <button
             className="ghost tl-head-btn"
-            aria-label={locked ? `Unlock ${name}` : `Lock ${name}`}
+            aria-label={t(locked === true ? 'track.unlock' : 'track.lock', { name })}
             aria-pressed={locked === true}
-            title={locked ? 'Unlock track' : 'Lock track'}
+            title={t(locked === true ? 'track.unlock.title' : 'track.lock.title')}
             onClick={onToggleLock}
             style={locked ? { color: 'var(--text-bright)' } : undefined}
           >

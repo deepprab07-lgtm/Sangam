@@ -155,7 +155,7 @@ export function MediaWorkspace() {
     if (next === undefined) return;
     setProxyQueue(rest);
     setProxyingMediaId(next);
-    setStatus(`Building proxy for ${pool.find((m) => m.id === next)?.name ?? next}…`);
+    setStatus(t('media.buildingProxy', { name: pool.find((m) => m.id === next)?.name ?? next }));
     invoke('make_proxy', { mediaId: next })
       .then((res) => startProxyJob(res.jobId))
       .catch((err: unknown) => {
@@ -170,7 +170,13 @@ export function MediaWorkspace() {
     const electronPath = (file as File & { path?: string }).path;
     if (typeof electronPath === 'string' && electronPath.length > 0) {
       const res = await mutate(() => invoke('import_media', { path: electronPath }));
-      setStatus(`Imported ${file.name} (${res.kind}, ${res.durationSeconds.toFixed(1)}s)`);
+      setStatus(
+        t('bin.imported', {
+          name: file.name,
+          kind: res.kind,
+          duration: res.durationSeconds.toFixed(1),
+        }),
+      );
       return;
     }
     const res = await fetch(`/api/upload-media?name=${encodeURIComponent(file.name)}`, {
@@ -182,7 +188,13 @@ export function MediaWorkspace() {
       | { error: { message: string } };
     if ('error' in payload) throw new Error(payload.error.message);
     await refresh();
-    setStatus(`Imported ${file.name} (${payload.kind}, ${payload.durationSeconds.toFixed(1)}s)`);
+    setStatus(
+      t('bin.imported', {
+        name: file.name,
+        kind: payload.kind,
+        duration: payload.durationSeconds.toFixed(1),
+      }),
+    );
   };
 
   const onDrop = async (e: DragEvent): Promise<void> => {
@@ -194,7 +206,7 @@ export function MediaWorkspace() {
     setBusy(true);
     try {
       for (const file of files) {
-        setStatus(`Importing ${file.name}…`);
+        setStatus(t('bin.importing', { name: file.name }));
         await importDroppedFile(file);
       }
     } catch (err) {
@@ -212,7 +224,13 @@ export function MediaWorkspace() {
     try {
       const res = await mutate(() => invoke('import_media', { path }));
       setImportPath('');
-      setStatus(`Imported ${baseName(path)} (${res.kind}, ${res.durationSeconds.toFixed(1)}s)`);
+      setStatus(
+        t('bin.imported', {
+          name: baseName(path),
+          kind: res.kind,
+          duration: res.durationSeconds.toFixed(1),
+        }),
+      );
     } catch (err) {
       setStatus(describeError(err));
     } finally {
@@ -237,16 +255,21 @@ export function MediaWorkspace() {
     const url = importUrl.trim();
     if (url === '' || busy || summary === null) return;
     setBusy(true);
-    setStatus(`Downloading ${url}…`);
+    setStatus(t('media.downloading', { url }));
     try {
       const res = await mutate(() => invoke('import_media_from_url', { url }));
       setImportUrl('');
       const kb = res.bytes >= 1024 * 1024
         ? `${(res.bytes / 1024 / 1024).toFixed(1)} MB`
         : `${Math.max(1, Math.round(res.bytes / 1024))} KB`;
-      const via = res.redirects.length > 0 ? ` via ${res.redirects.length} redirect(s)` : '';
       setStatus(
-        `Imported ${res.fileName} (${res.kind}, ${res.durationSeconds.toFixed(1)}s, ${kb})${via}`,
+        t(res.redirects.length > 0 ? 'media.importedUrlVia' : 'media.importedUrl', {
+          name: res.fileName,
+          kind: res.kind,
+          duration: res.durationSeconds.toFixed(1),
+          size: kb,
+          redirects: res.redirects.length,
+        }),
       );
     } catch (err) {
       setStatus(describeError(err));
@@ -261,7 +284,7 @@ export function MediaWorkspace() {
     setStatus(null);
     const wantKind = item.kind === 'audio' ? 'audio' : 'video';
     try {
-      let trackId = summary.tracks.find((t) => t.kind === wantKind)?.id;
+      let trackId = summary.tracks.find((track) => track.kind === wantKind)?.id;
       if (trackId === undefined) {
         const created = await invoke('apply_edits', {
           ops: [{ op: 'add_track', kind: wantKind }],
@@ -269,14 +292,14 @@ export function MediaWorkspace() {
         });
         if (!created.ok) throw new Error(describeIssues(created.issues));
         trackId = created.results?.[0]?.created[0];
-        if (trackId === undefined) throw new Error('add_track reported no new track id');
+        if (trackId === undefined) throw new Error(t('error.noTrackId'));
       }
       const res = await invoke('apply_edits', {
         ops: [{ op: 'add_clip', track: trackId, media: item.id, start: round3(playhead) }],
         description: `add ${item.name} at playhead`,
       });
       if (!res.ok) throw new Error(describeIssues(res.issues));
-      setStatus(`Added ${item.name} at ${formatTimecode(playhead, fps)}`);
+      setStatus(t('bin.added', { name: item.name, time: formatTimecode(playhead, fps) }));
     } catch (err) {
       setStatus(describeError(err));
     } finally {
@@ -302,7 +325,7 @@ export function MediaWorkspace() {
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
-          <div className="media-chips" role="group" aria-label="Filter by kind">
+          <div className="media-chips" role="group" aria-label={t('media.filterGroup')}>
             {KIND_FILTERS.map((f) => (
               <button
                 key={f.id}
@@ -316,7 +339,7 @@ export function MediaWorkspace() {
             ))}
           </div>
           <select
-            aria-label="Sort media"
+            aria-label={t('media.sortLabel')}
             value={sortKey}
             disabled={disabled}
             onChange={(e) => setSortKey(e.target.value as SortKey)}
@@ -328,7 +351,7 @@ export function MediaWorkspace() {
           </select>
           <button
             className="ghost media-view-btn"
-            aria-label={view === 'grid' ? 'Switch to list view' : 'Switch to grid view'}
+            aria-label={t(view === 'grid' ? 'media.listView' : 'media.gridView')}
             disabled={disabled}
             onClick={() => setView(view === 'grid' ? 'list' : 'grid')}
           >
@@ -340,7 +363,7 @@ export function MediaWorkspace() {
           <input
             value={importPath}
             placeholder="/path/to/footage.mp4"
-            aria-label="Media file path to import"
+            aria-label={t('bin.pathLabel')}
             disabled={disabled}
             onChange={(e) => setImportPath(e.target.value)}
             onKeyDown={(e) => {
@@ -353,7 +376,7 @@ export function MediaWorkspace() {
           </button>
           <button
             className="ghost"
-            title="Generate 720p scrubbing proxies for every video that does not have one yet"
+            title={t('media.proxyAll.title')}
             disabled={disabled || needProxy.length === 0 || proxyQueue.length > 0 || proxyingMediaId !== null}
             onClick={() => setProxyQueue(needProxy.map((m) => m.id))}
           >
@@ -388,7 +411,7 @@ export function MediaWorkspace() {
 
         <div
           className={`media-body ${view} ${dragOver ? 'drag-over' : ''}`}
-          aria-label="Media browser (drop files here to import)"
+          aria-label={t('media.browser')}
           onDragOver={(e) => {
             if (e.dataTransfer.types.includes('Files')) {
               e.preventDefault();
@@ -451,12 +474,12 @@ export function MediaWorkspace() {
                       </span>
                     )}
                     {(usage.get(item.id) ?? 0) > 0 && (
-                      <span className="media-usage" title="Clips on the timeline using this file">
+                      <span className="media-usage" title={t('media.usage.title')}>
                         ×{usage.get(item.id)}
                       </span>
                     )}
                     {item.hasProxy && (
-                      <span className="bin-proxy-badge" title="Scrubbing proxy generated">
+                      <span className="bin-proxy-badge" title={t('bin.proxyBadge')}>
                         PROXY
                       </span>
                     )}
@@ -478,7 +501,7 @@ export function MediaWorkspace() {
         <div className="panel-header">
           {t('media.inspector')}
           <span className="muted" style={{ marginLeft: 'auto', fontWeight: 400, textTransform: 'none' }}>
-            {visible.length} of {pool.length}
+            {t('media.shown', { shown: visible.length, total: pool.length })}
           </span>
         </div>
         {selected === null ? (
@@ -490,27 +513,32 @@ export function MediaWorkspace() {
             <Thumb item={selected} />
             <div className="media-inspector-name">{selected.name}</div>
             <dl className="media-facts">
-              <dt>Kind</dt>
+              <dt>{t('media.fact.kind')}</dt>
               <dd>{selected.kind}</dd>
-              <dt>Duration</dt>
+              <dt>{t('media.fact.duration')}</dt>
               <dd className="timecode">{formatTimecode(selected.durationSeconds, fps)}</dd>
               {selected.width !== undefined && selected.height !== undefined && (
                 <>
-                  <dt>Resolution</dt>
+                  <dt>{t('media.fact.resolution')}</dt>
                   <dd>
                     {selected.width}×{selected.height}
                   </dd>
                 </>
               )}
-              <dt>Audio</dt>
-              <dd>{selected.hasAudio ? 'yes' : 'none'}</dd>
-              <dt>Proxy</dt>
-              <dd>{selected.hasProxy ? 'ready' : 'not built'}</dd>
-              <dt>Used by</dt>
+              <dt>{t('media.fact.audio')}</dt>
+              <dd>{t(selected.hasAudio ? 'media.fact.audio.yes' : 'media.fact.audio.none')}</dd>
+              <dt>{t('media.fact.proxy')}</dt>
+              <dd>{t(selected.hasProxy ? 'media.fact.proxy.ready' : 'media.fact.proxy.none')}</dd>
+              <dt>{t('media.fact.usedBy')}</dt>
               <dd>
-                {usage.get(selected.id) ?? 0} clip{(usage.get(selected.id) ?? 0) === 1 ? '' : 's'}
+                {t(
+                  (usage.get(selected.id) ?? 0) === 1
+                    ? 'media.fact.usedByOne'
+                    : 'media.fact.usedByMany',
+                  { count: usage.get(selected.id) ?? 0 },
+                )}
               </dd>
-              <dt>Path</dt>
+              <dt>{t('media.fact.path')}</dt>
               <dd className="media-path">{selected.path}</dd>
             </dl>
             <div className="media-inspector-actions">

@@ -20,7 +20,7 @@ import { Check, CircleAlert, Download, Play, Share2 } from 'lucide-react';
 import { invoke } from '../api.ts';
 import type { CommandMap } from '../../shared/commands.ts';
 import { useProject } from '../store.tsx';
-import { useT } from '../i18n.ts';
+import { useT, type StringKey } from '../i18n.ts';
 import { useAiJob } from '../hooks/useAiJob.ts';
 import { describeError } from '../hooks/errors.ts';
 import { baseName } from '../hooks/useMediaList.ts';
@@ -85,25 +85,25 @@ const AUDIO_BITRATES = [128, 192, 256, 320] as const;
  * Named by WHERE they are the standard, not by their number — nobody picks
  * "-14" on purpose, they pick "YouTube". `null` = leave the mix alone.
  */
-const LOUDNESS_TARGETS: Array<{ id: string; lufs: number | null; label: string; hint: string }> = [
-  { id: 'off', lufs: null, label: 'Off', hint: 'Export the mix at the level you made it.' },
+const LOUDNESS_TARGETS: Array<{ id: string; lufs: number | null; label: string; hint: StringKey }> = [
+  { id: 'off', lufs: null, label: 'Off', hint: 'export.loudness.off' },
   {
     id: 'youtube',
     lufs: -14,
     label: 'YouTube / Spotify (-14 LUFS)',
-    hint: 'What the big platforms normalize to — hand them a mix that is already there.',
+    hint: 'export.loudness.yt',
   },
   {
     id: 'podcast',
     lufs: -16,
     label: 'Apple Podcasts (-16 LUFS)',
-    hint: 'The podcast delivery standard, a little quieter than the video platforms.',
+    hint: 'export.loudness.apple',
   },
   {
     id: 'broadcast',
     lufs: -23,
     label: 'Broadcast / EBU R128 (-23 LUFS)',
-    hint: 'What a broadcaster or a festival will reject a louder mix for.',
+    hint: 'export.loudness.ebu',
   },
 ];
 
@@ -165,6 +165,7 @@ function FileRow({
   onPreview?: (path: string) => void;
   saving: boolean;
 }) {
+  const t = useT();
   return (
     <div className="export-file-row">
       <span className="export-file-path timecode" title={path}>
@@ -172,14 +173,14 @@ function FileRow({
       </span>
       <span className="export-file-actions">
         {kind === 'video' && onPreview && (
-          <button onClick={() => onPreview(path)} title="Preview this export">
+          <button onClick={() => onPreview(path)} title={t('export.preview.title')}>
             <Play size={13} />
-            Preview
+            {t('export.preview')}
           </button>
         )}
-        <button disabled={saving} onClick={() => onSave(path)} title="Download to this computer">
+        <button disabled={saving} onClick={() => onSave(path)} title={t('export.save.title')}>
           <Download size={13} />
-          {saving ? 'Saving…' : 'Save to this computer'}
+          {t(saving ? 'export.saving' : 'export.save')}
         </button>
       </span>
     </div>
@@ -229,7 +230,7 @@ export function ExportWorkspace() {
   const wantsHigherFps = fpsChoice !== 'match' && fpsChoice > fps;
   const activeCrf = (QUALITY_OPTIONS.find((opt) => opt.id === quality) ?? QUALITY_OPTIONS[1]!).crf;
   const effectiveSampleRate = format === 'webm' ? 48000 : audioSampleRate;
-  const loudness = LOUDNESS_TARGETS.find((t) => t.id === loudnessId) ?? LOUDNESS_TARGETS[0]!;
+  const loudness = LOUDNESS_TARGETS.find((target) => target.id === loudnessId) ?? LOUDNESS_TARGETS[0]!;
 
   const presets: Array<{ id: PresetId; label: string; w: number; h: number }> = [
     { id: 'reels', label: 'Reels / Shorts 9:16', w: 1080, h: 1920 },
@@ -396,7 +397,7 @@ export function ExportWorkspace() {
   return (
     <div className="workspace-grid" style={{ gridTemplateColumns: '1fr' }}>
       <div className="panel export-shell">
-        <div className="panel-header">Export</div>
+        <div className="panel-header">{t('export.title')}</div>
         {summary === null ? (
           <div className="empty-state">
             <span>{t('media.noProject')}</span>
@@ -406,7 +407,7 @@ export function ExportWorkspace() {
             {emptyTimeline && (
               <p className="muted export-empty-note">
                 <CircleAlert size={12} />
-                Timeline is empty — add clips in the Edit workspace before exporting.
+                {t('export.emptyTimeline')}
               </p>
             )}
             <div className="export-presets" role="radiogroup" aria-label={t('export.preset')}>
@@ -429,8 +430,7 @@ export function ExportWorkspace() {
             {presetDiffersFromSequence && (
               <p className="muted export-preset-note">
                 <CircleAlert size={12} />
-                Sequence is {seqW}×{seqH} — this preset exports as-is at sequence size (Sangam does not
-                resample resolution on export yet).
+                {t('export.presetNote', { width: seqW, height: seqH })}
               </p>
             )}
 
@@ -439,7 +439,7 @@ export function ExportWorkspace() {
                 <h3>{t('export.file')}</h3>
                 <div className="export-fields">
                   <label>
-                    File name
+                    {t('export.fileName')}
                     <input
                       type="text"
                       value={fileName}
@@ -449,7 +449,7 @@ export function ExportWorkspace() {
                     />
                   </label>
                   <label>
-                    Format
+                    {t('export.format')}
                     <select
                       value={format}
                       disabled={busy}
@@ -477,7 +477,7 @@ export function ExportWorkspace() {
                         aria-checked={encoder === id}
                         className={`export-segment ${encoder === id ? 'active' : ''}`}
                         disabled={busy || unavailable}
-                        title={unavailable ? 'not available in this ffmpeg build' : undefined}
+                        title={unavailable ? t('export.encoderUnavailable') : undefined}
                         onClick={() => setEncoder(id)}
                       >
                         {ENCODER_LABELS[id]}
@@ -486,16 +486,13 @@ export function ExportWorkspace() {
                   })}
                 </div>
                 {format === 'webm' && (
-                  <p className="muted export-hint">WebM requires VP9 — other encoders do not fit this container.</p>
+                  <p className="muted export-hint">{t('export.webmVp9')}</p>
                 )}
                 {anyEncoderMissing && (
-                  <p className="muted export-hint">Grayed encoders are not available in this ffmpeg build.</p>
+                  <p className="muted export-hint">{t('export.encoderHint')}</p>
                 )}
                 {(encoder === 'h264_nvenc' || encoder === 'hevc_nvenc') && (
-                  <p className="muted export-hint">
-                    NVENC needs an NVIDIA GPU with a working driver — the export reports an honest error if
-                    encoding fails.
-                  </p>
+                  <p className="muted export-hint">{t('export.nvencNote')}</p>
                 )}
               </section>
 
@@ -510,7 +507,7 @@ export function ExportWorkspace() {
                       disabled={busy}
                       onChange={() => setRateMode('crf')}
                     />
-                    Quality (CRF)
+                    {t('export.rate.crf')}
                   </label>
                   <label className="export-toggle">
                     <input
@@ -520,12 +517,12 @@ export function ExportWorkspace() {
                       disabled={busy}
                       onChange={() => setRateMode('bitrate')}
                     />
-                    Bitrate
+                    {t('export.rate.bitrate')}
                   </label>
                 </div>
                 {rateMode === 'crf' ? (
                   <label>
-                    Quality tier
+                    {t('export.qualityTier')}
                     <select
                       value={quality}
                       disabled={busy}
@@ -541,7 +538,7 @@ export function ExportWorkspace() {
                 ) : (
                   <>
                     <label>
-                      Video bitrate (kbps)
+                      {t('export.videoBitrate')}
                       <input
                         type="number"
                         min={100}
@@ -566,7 +563,7 @@ export function ExportWorkspace() {
                         </button>
                       ))}
                     </div>
-                    <p className="muted export-hint">VBR — the encoder may peak up to 1.5× this rate.</p>
+                    <p className="muted export-hint">{t('export.vbrNote')}</p>
                   </>
                 )}
               </section>
@@ -574,7 +571,7 @@ export function ExportWorkspace() {
               <section className="export-option-group">
                 <h3>{t('export.frameRate')}</h3>
                 <label>
-                  Frame rate
+                  {t('export.frameRate')}
                   <select
                     value={fpsChoice === 'match' ? 'match' : String(fpsChoice)}
                     disabled={busy}
@@ -583,7 +580,7 @@ export function ExportWorkspace() {
                       setFpsChoice(v === 'match' ? 'match' : Number(v));
                     }}
                   >
-                    <option value="match">Match sequence ({fps} fps)</option>
+                    <option value="match">{t('export.fps.match', { fps })}</option>
                     {FPS_CHOICES.map((f) => (
                       <option key={f} value={String(f)}>
                         {f} fps
@@ -600,12 +597,10 @@ export function ExportWorkspace() {
                         disabled={busy}
                         onChange={(e) => setInterpolate(e.target.checked)}
                       />
-                      Time interpolation
+                      {t('export.interpolate')}
                     </label>
                     <p className="muted export-hint">
-                      {interpolate
-                        ? 'Optical-flow interpolation synthesizes in-between frames — MUCH slower to export.'
-                        : 'Off: frames are duplicated to reach the target rate (fast).'}
+                      {t(interpolate ? 'export.interpolate.on' : 'export.interpolate.off')}
                     </p>
                   </>
                 )}
@@ -621,16 +616,14 @@ export function ExportWorkspace() {
                     HDR
                   </button>
                 </div>
-                <p className="muted export-hint">
-                  HDR delivery needs an HDR grading pipeline — planned with the GPU compositor. Exports are SDR.
-                </p>
+                <p className="muted export-hint">{t('export.hdrNote')}</p>
               </section>
 
               <section className="export-option-group">
                 <h3>{t('export.audio')}</h3>
                 <div className="export-fields">
                   <label>
-                    Audio bitrate
+                    {t('export.audioBitrate')}
                     <select
                       value={String(audioBitrateKbps)}
                       disabled={busy}
@@ -644,7 +637,7 @@ export function ExportWorkspace() {
                     </select>
                   </label>
                   <label>
-                    Sample rate
+                    {t('export.sampleRate')}
                     {format === 'webm' ? (
                       <select value="48000" disabled>
                         <option value="48000">48000 Hz</option>
@@ -661,7 +654,7 @@ export function ExportWorkspace() {
                     )}
                   </label>
                   <label>
-                    Channels
+                    {t('export.channels')}
                     <select
                       value={String(audioChannels)}
                       disabled={busy}
@@ -673,12 +666,10 @@ export function ExportWorkspace() {
                   </label>
                 </div>
                 <p className="muted export-hint">
-                  {format === 'webm'
-                    ? 'WebM uses Opus audio — Opus requires 48 kHz.'
-                    : 'AAC audio; 192 kbps is the engine default.'}
+                  {t(format === 'webm' ? 'export.opusNote' : 'export.aacNote')}
                 </p>
                 <label>
-                  Loudness
+                  {t('export.loudnessLabel')}
                   <select
                     value={loudnessId}
                     disabled={busy}
@@ -693,11 +684,8 @@ export function ExportWorkspace() {
                   </select>
                 </label>
                 <p className="muted export-hint" data-testid="loudness-hint">
-                  {loudness.hint}
-                  {loudness.lufs !== null &&
-                    ' Single-pass normalization of the finished mix, true peak -1 dBTP — it can move levels' +
-                      ' slightly within the piece. Clean a dialogue stem with Voice Enhance before the timeline' +
-                      ' if you want an exact measured result.'}
+                  {t(loudness.hint)}
+                  {loudness.lufs !== null && ` ${t('export.loudnessNote')}`}
                 </p>
               </section>
             </div>
@@ -710,7 +698,7 @@ export function ExportWorkspace() {
                   disabled={busy}
                   onChange={(e) => setBurnCaptions(e.target.checked)}
                 />
-                Burn captions
+                {t('export.burnCaptions')}
               </label>
               <label className="export-toggle">
                 <input
@@ -719,7 +707,7 @@ export function ExportWorkspace() {
                   disabled={busy}
                   onChange={(e) => setWriteSrt(e.target.checked)}
                 />
-                Write SRT sidecar
+                {t('export.writeSrt')}
               </label>
               <label className="export-toggle">
                 <input
@@ -728,22 +716,25 @@ export function ExportWorkspace() {
                   disabled={busy}
                   onChange={(e) => setOverwrite(e.target.checked)}
                 />
-                Overwrite if exists
+                {t('export.overwrite')}
               </label>
             </div>
 
             <p className="muted export-summary">
-              {formatTimecode(duration, fps)} · {captionTrackCount} caption track{captionTrackCount === 1 ? '' : 's'}
+              {t(captionTrackCount === 1 ? 'export.summaryOne' : 'export.summaryMany', {
+                time: formatTimecode(duration, fps),
+                count: captionTrackCount,
+              })}
             </p>
 
             <div className="export-run-row">
               <button className="primary export-run" disabled={emptyTimeline || busy} onClick={() => void runExport()}>
                 <Play size={14} />
-                Export
+                {t('export.run')}
               </button>
               {!emptyTimeline && (
                 <span className="export-estimate" data-testid="export-estimate">
-                  ≈ {formatBytes(estimatedBytes)} <span className="muted">estimated</span>
+                  ≈ {formatBytes(estimatedBytes)} <span className="muted">{t('export.estimated')}</span>
                 </span>
               )}
             </div>
@@ -752,15 +743,13 @@ export function ExportWorkspace() {
               <button
                 className="ghost"
                 disabled={emptyTimeline || otioBusy}
-                title="Write an OpenTimelineIO file into exports/ for DaVinci Resolve or Premiere"
+                title={t('export.otio.title')}
                 onClick={() => void exportOtio()}
               >
                 <Share2 size={13} />
-                {otioBusy ? 'Writing…' : 'Send to Resolve / Premiere (.otio)'}
+                {t(otioBusy ? 'export.otioWriting' : 'export.otioSend')}
               </button>
-              <span className="muted export-hint">
-                Structure only — an .otio is an export, not a round trip.
-              </span>
+              <span className="muted export-hint">{t('export.otioNote')}</span>
             </div>
 
             {otio !== null && (
@@ -776,14 +765,10 @@ export function ExportWorkspace() {
                   saving={savingPath === otio.path}
                 />
                 {otio.dropped.length === 0 ? (
-                  <p className="muted export-hint">
-                    Nothing was dropped: every clip, gap, transition and marker crossed into OTIO.
-                  </p>
+                  <p className="muted export-hint">{t('export.otioNoDrops')}</p>
                 ) : (
                   <>
-                    <p className="muted export-hint">
-                      Not in this file — tell whoever opens it:
-                    </p>
+                    <p className="muted export-hint">{t('export.otioDrops')}</p>
                     <ul className="export-drops">
                       {otio.dropped.map((drop) => (
                         <li key={drop.kind}>

@@ -14,7 +14,7 @@ import './onboarding.css';
 export function KeymapCard({ enabled, onClose }: { enabled: boolean; onClose: () => void }) {
   const t = useT();
   return (
-    <div className="onboarding-scrim" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+    <div className="onboarding-scrim" role="dialog" aria-modal="true" aria-label={t('keymap.dialog')}>
       <div className="onboarding-card keymap-card">
         <div className="onboarding-head">
           <h2>{t('keymap.title')}</h2>

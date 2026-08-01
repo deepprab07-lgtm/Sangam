@@ -8,6 +8,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { invokeRaw } from '../api.ts';
+import { tNow } from '../i18n.ts';
 
 export const AI_JOB_POLL_MS = 800;
 
@@ -60,8 +61,10 @@ export function useAiJob(): UseAiJob {
       } else {
         const message =
           typeof raw === 'object' && raw !== null && 'error' in raw
-            ? String((raw as { error: { message?: string } }).error?.message ?? 'unknown job error')
-            : 'unknown job status shape';
+            ? String(
+                (raw as { error: { message?: string } }).error?.message ?? tNow('job.unknownError'),
+              )
+            : tNow('job.unknownShape');
         setStatus({ state: 'error', progress: 1, error: message });
       }
     };

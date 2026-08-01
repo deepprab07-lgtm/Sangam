@@ -13,9 +13,15 @@ import { useEffect, useState } from 'react';
 // import, which is not browser-bundlable — the UI must only take the type.
 import type { TransitionKind } from '@sangam/formats';
 import type { WireEditOp } from '../../shared/commands.ts';
+import { useT } from '../i18n.ts';
 
 /**
- * Human labels for the 20-kind catalog (formats/src/types.ts TRANSITION_KINDS).
+ * Human labels for the 20-kind catalog.
+ *
+ * NOT translated, in any catalogue: "Cross Dissolve" and "Dip to Black" are
+ * parity vocabulary an Indian editor learned in English from English tutorials
+ * (see the register note in i18n.ts), and a Devanagari calque for them would
+ * be harder to read than the original. (formats/src/types.ts TRANSITION_KINDS).
  * `Record<TransitionKind, string>` makes this exhaustive at compile time, so
  * TRANSITION_KIND_LIST below is guaranteed to stay in sync with the catalog
  * without importing the (non-browser-safe) runtime constant.
@@ -73,6 +79,7 @@ export interface TransitionControlsProps {
 }
 
 export function TransitionControls({ adjacent, selected, onApply, onAdded, onRemoved }: TransitionControlsProps) {
+  const t = useT();
   const [kind, setKind] = useState<TransitionKind>(selected?.kind ?? DEFAULT_KIND);
   const [dur, setDur] = useState<number>(selected?.durSeconds ?? DEFAULT_DUR_SECONDS);
 
@@ -93,7 +100,7 @@ export function TransitionControls({ adjacent, selected, onApply, onAdded, onRem
 
   const kindSelect = (
     <select
-      aria-label="Transition kind"
+      aria-label={t('transition.kind')}
       value={kind}
       onChange={(e) => setKind(e.target.value as TransitionKind)}
     >
@@ -107,7 +114,7 @@ export function TransitionControls({ adjacent, selected, onApply, onAdded, onRem
 
   const durInput = (
     <input
-      aria-label="Transition duration (seconds)"
+      aria-label={t('transition.duration')}
       type="number"
       min={0.1}
       step={0.1}
@@ -123,7 +130,7 @@ export function TransitionControls({ adjacent, selected, onApply, onAdded, onRem
         {kindSelect}
         {durInput}
         <button
-          aria-label="Update transition"
+          aria-label={t('transition.update.aria')}
           onClick={() => {
             void onApply(
               [{ op: 'set_transition', transition: selected.id, kind, dur }],
@@ -133,17 +140,17 @@ export function TransitionControls({ adjacent, selected, onApply, onAdded, onRem
             });
           }}
         >
-          Update
+          {t('transition.update')}
         </button>
         <button
-          aria-label="Remove transition"
+          aria-label={t('transition.remove.aria')}
           onClick={() => {
             void onApply([{ op: 'remove_transition', transition: selected.id }], 'remove transition').then((ok) => {
               if (ok) onRemoved();
             });
           }}
         >
-          Remove
+          {t('common.remove')}
         </button>
       </span>
     );
@@ -155,7 +162,7 @@ export function TransitionControls({ adjacent, selected, onApply, onAdded, onRem
       {kindSelect}
       {durInput}
       <button
-        aria-label="Add transition"
+        aria-label={t('transition.add')}
         onClick={() => {
           if (adjacent === null) return;
           void onApply(
@@ -166,7 +173,7 @@ export function TransitionControls({ adjacent, selected, onApply, onAdded, onRem
           });
         }}
       >
-        Add transition
+        {t('transition.add')}
       </button>
     </span>
   );

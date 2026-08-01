@@ -14,6 +14,7 @@
 import { useEffect, useState } from 'react';
 import { Crop as CropIcon, X } from 'lucide-react';
 import type { WireEditOp } from '../../shared/commands.ts';
+import { useT, type StringKey } from '../i18n.ts';
 
 export interface ClipCrop {
   left: number;
@@ -44,7 +45,19 @@ const isEmpty = (c: ClipCrop): boolean =>
   (c.feather ?? 0) === 0 &&
   c.zoom !== true;
 
+/**
+ * L/T/R/B stay Latin letters in every language: they are the edge abbreviations
+ * every editor uses, and the screen-reader names beside them carry the words.
+ */
+const EDGE_ARIA: Record<'left' | 'top' | 'right' | 'bottom', StringKey> = {
+  left: 'crop.aria.left',
+  top: 'crop.aria.top',
+  right: 'crop.aria.right',
+  bottom: 'crop.aria.bottom',
+};
+
 export function CropControls({ clipId, crop, onApply }: CropControlsProps) {
+  const t = useT();
   const [draft, setDraft] = useState<ClipCrop>(crop ?? EMPTY);
   const [open, setOpen] = useState(false);
 
@@ -81,7 +94,7 @@ export function CropControls({ clipId, crop, onApply }: CropControlsProps) {
         max={45}
         step={1}
         value={Math.round(draft[key] * 100)}
-        aria-label={`Crop ${key} percent`}
+        aria-label={t(EDGE_ARIA[key])}
         onChange={(e) => setDraft({ ...draft, [key]: Number(e.target.value) / 100 })}
         onMouseUp={() => commit(draft)}
         onTouchEnd={() => commit(draft)}
@@ -91,16 +104,16 @@ export function CropControls({ clipId, crop, onApply }: CropControlsProps) {
     </label>
   );
 
-  const pixels = (key: 'radius' | 'feather', label: string, max: number) => (
+  const pixels = (key: 'radius' | 'feather', max: number) => (
     <label className="crop-field">
-      <span className="muted">{label}</span>
+      <span className="muted">{t(key === 'radius' ? 'crop.radius' : 'crop.feather')}</span>
       <input
         type="range"
         min={0}
         max={max}
         step={1}
         value={Math.round(draft[key] ?? 0)}
-        aria-label={`Crop ${label.toLowerCase()} pixels`}
+        aria-label={t(key === 'radius' ? 'crop.aria.radius' : 'crop.aria.feather')}
         onChange={(e) => setDraft({ ...draft, [key]: Number(e.target.value) })}
         onMouseUp={() => commit(draft)}
         onTouchEnd={() => commit(draft)}
@@ -114,39 +127,41 @@ export function CropControls({ clipId, crop, onApply }: CropControlsProps) {
     <span className="crop-controls">
       <button
         className={`ghost ${open || crop !== undefined ? 'toggled' : ''}`}
-        aria-label="Crop controls"
+        aria-label={t('crop.controls')}
         aria-pressed={open}
-        title="Crop & rounded crop (edges %, radius/feather px)"
+        title={t('crop.controls.title')}
         onClick={() => setOpen(!open)}
       >
         <CropIcon size={14} />
         {crop !== undefined && <span className="crop-active-dot" />}
       </button>
       {open && (
-        <span className="crop-popover" role="group" aria-label="Crop parameters">
+        <span className="crop-popover" role="group" aria-label={t('crop.params')}>
           {edge('left', 'L')}
           {edge('top', 'T')}
           {edge('right', 'R')}
           {edge('bottom', 'B')}
-          {pixels('radius', 'Radius', 400)}
-          {pixels('feather', 'Feather', 100)}
+          {pixels('radius', 400)}
+          {pixels('feather', 100)}
           <label
             className="crop-field"
-            title="Off (default): the crop reveals the layers below, like Premiere's Crop. On: the cropped region is scaled back up to fill the frame."
+            title={t('crop.zoom.title')}
           >
-            <span className="muted">Zoom</span>
+            <span className="muted">{t('crop.zoom')}</span>
             <input
               type="checkbox"
-              aria-label="Zoom cropped region to fill the frame"
+              aria-label={t('crop.zoom.aria')}
               checked={draft.zoom === true}
               onChange={(e) => commit({ ...draft, zoom: e.target.checked })}
             />
-            <span className="timecode">{draft.zoom === true ? 'fill' : 'reveal'}</span>
+            <span className="timecode">
+              {t(draft.zoom === true ? 'crop.zoom.fill' : 'crop.zoom.reveal')}
+            </span>
           </label>
           <button
             className="ghost"
-            aria-label="Remove crop"
-            title="Remove crop from this clip"
+            aria-label={t('crop.remove')}
+            title={t('crop.remove.title')}
             disabled={crop === undefined}
             onClick={() => commit(EMPTY)}
           >

@@ -59,7 +59,7 @@ export function Settings({
   }, [onClose]);
 
   return (
-    <div className="settings-pop" ref={ref} role="dialog" aria-label="Settings">
+    <div className="settings-pop" ref={ref} role="dialog" aria-label={t('app.settings')}>
       <label className="settings-row">
         <Keyboard size={14} />
         <span>

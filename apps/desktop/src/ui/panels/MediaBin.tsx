@@ -53,10 +53,14 @@ export function MediaBin() {
   useEffect(() => {
     if (proxyingMediaId === null || proxyBusy || proxyStatus === null) return;
     if (proxyStatus.state === 'done') {
-      setStatus(`Proxy ready for ${items.find((m) => m.id === proxyingMediaId)?.name ?? proxyingMediaId}`);
+      setStatus(
+        t('bin.proxyReadyFor', {
+          name: items.find((m) => m.id === proxyingMediaId)?.name ?? proxyingMediaId,
+        }),
+      );
       void refresh();
     } else if (proxyStatus.state === 'error') {
-      setStatus(proxyStatus.error ?? 'proxy job failed');
+      setStatus(proxyStatus.error ?? t('bin.proxyFailed'));
     }
     setProxyingMediaId(null);
     // items is intentionally excluded — it would re-run this effect on every
@@ -88,7 +92,13 @@ export function MediaBin() {
     const electronPath = (file as File & { path?: string }).path;
     if (typeof electronPath === 'string' && electronPath.length > 0) {
       const res = await mutate(() => invoke('import_media', { path: electronPath }));
-      setStatus(`Imported ${file.name} (${res.kind}, ${res.durationSeconds.toFixed(1)}s)`);
+      setStatus(
+        t('bin.imported', {
+          name: file.name,
+          kind: res.kind,
+          duration: res.durationSeconds.toFixed(1),
+        }),
+      );
       return;
     }
     const res = await fetch(`/api/upload-media?name=${encodeURIComponent(file.name)}`, {
@@ -100,7 +110,13 @@ export function MediaBin() {
       | { error: { message: string } };
     if ('error' in payload) throw new Error(payload.error.message);
     await refresh();
-    setStatus(`Imported ${file.name} (${payload.kind}, ${payload.durationSeconds.toFixed(1)}s)`);
+    setStatus(
+      t('bin.imported', {
+        name: file.name,
+        kind: payload.kind,
+        duration: payload.durationSeconds.toFixed(1),
+      }),
+    );
   };
 
   const onDrop = async (e: DragEvent): Promise<void> => {
@@ -112,7 +128,7 @@ export function MediaBin() {
     setBusy(true);
     try {
       for (const file of files) {
-        setStatus(`Importing ${file.name}…`);
+        setStatus(t('bin.importing', { name: file.name }));
         await importDroppedFile(file);
       }
     } catch (err) {
@@ -130,7 +146,13 @@ export function MediaBin() {
     try {
       const res = await mutate(() => invoke('import_media', { path }));
       setImportPath('');
-      setStatus(`Imported ${baseName(path)} (${res.kind}, ${res.durationSeconds.toFixed(1)}s)`);
+      setStatus(
+        t('bin.imported', {
+          name: baseName(path),
+          kind: res.kind,
+          duration: res.durationSeconds.toFixed(1),
+        }),
+      );
     } catch (err) {
       setStatus(describeError(err));
     } finally {
@@ -144,24 +166,24 @@ export function MediaBin() {
     setStatus(null);
     const media = selected;
     try {
-      let trackId = summary.tracks.find((t) => t.kind === 'video')?.id;
+      let trackId = summary.tracks.find((track) => track.kind === 'video')?.id;
       if (trackId === undefined) {
         // Created IDs are minted engine-side, so an empty timeline needs the
         // add_track batch to land first before add_clip can name its track.
         const created = await invoke('apply_edits', {
           ops: [{ op: 'add_track', kind: 'video' }],
-          description: 'add video track',
+          description: 'add video track', // English: history, read by agents
         });
         if (!created.ok) throw new Error(describeIssues(created.issues));
         trackId = created.results?.[0]?.created[0];
-        if (trackId === undefined) throw new Error('add_track reported no new track id');
+        if (trackId === undefined) throw new Error(t('error.noTrackId'));
       }
       const res = await invoke('apply_edits', {
         ops: [{ op: 'add_clip', track: trackId, media: media.id, start: round3(playhead) }],
         description: `add ${media.name} at playhead`,
       });
       if (!res.ok) throw new Error(describeIssues(res.issues));
-      setStatus(`Added ${media.name} at ${formatTimecode(playhead, fps)}`);
+      setStatus(t('bin.added', { name: media.name, time: formatTimecode(playhead, fps) }));
     } catch (err) {
       setStatus(describeError(err));
     } finally {
@@ -276,8 +298,8 @@ export function MediaBin() {
               {item.kind === 'video' && (
                 <button
                   className="ghost bin-proxy-btn"
-                  aria-label={`Make proxy for ${item.name}`}
-                  title="Generate a 720p scrubbing proxy (make_proxy)"
+                  aria-label={t('bin.makeProxyFor', { name: item.name })}
+                  title={t('bin.makeProxy.title')}
                   disabled={proxyBusy && proxyingMediaId === item.id}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -287,7 +309,7 @@ export function MediaBin() {
                   {proxyBusy && proxyingMediaId === item.id ? (
                     <Loader2 size={12} className="spin" />
                   ) : (
-                    'Make proxy'
+                    t('media.makeProxy')
                   )}
                 </button>
               )}
@@ -298,7 +320,7 @@ export function MediaBin() {
       <div className="bin-actions">
         <button
           disabled={selected === null || busy || summary === null}
-          title="apply_edits add_clip on the first video track at the playhead"
+          title={t('bin.addAtPlayhead.title')}
           onClick={() => void addAtPlayhead()}
         >
           <ListPlus size={14} />

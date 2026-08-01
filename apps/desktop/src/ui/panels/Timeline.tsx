@@ -59,6 +59,7 @@ import {
 import { planMultiTrim, trimDeltaBounds, type TrimTarget } from '../hooks/trimOps.ts';
 import { useTrackHeights } from '../hooks/trackHeights.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
+import { useT, type StringKey, type Translator } from '../i18n.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { ClipChip } from '../components/ClipChip.tsx';
 import { TrackHeader } from '../components/TrackHeader.tsx';
@@ -97,6 +98,9 @@ const MARKER_HEX: Record<string, string> = {
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
+/** A drag delta as it reads in the toolbar: always signed, two decimals. */
+const signed = (n: number): string => `${n >= 0 ? '+' : ''}${n.toFixed(2)}`;
+
 /**
  * Where a marker sits on the RULER. A sequence marker stores sequence time; a
  * clip marker stores clip-relative time and the summary derives the sequence
@@ -108,10 +112,17 @@ const markerAt = (marker: SummaryMarker): number => marker.sequenceSeconds ?? ma
  * Source-less layer kinds get a name on the chip instead of the virtual
  * media's path, which is just the word "text"/"shape"/"adjustment".
  */
-const VIRTUAL_CLIP_LABELS: Record<string, string> = {
-  adjustment: 'Adjustment Layer',
-  text: 'Text Layer',
-  shape: 'Shape Layer',
+const VIRTUAL_CLIP_LABEL_KEYS: Record<string, StringKey> = {
+  adjustment: 'timeline.layer.adjustment',
+  text: 'timeline.layer.text',
+  shape: 'timeline.layer.shape',
+};
+
+/** Track-height sizes the header cycles through, as catalogue keys. */
+const HEIGHT_KEYS: Record<string, StringKey> = {
+  small: 'track.height.small',
+  medium: 'track.height.medium',
+  large: 'track.height.large',
 };
 
 type DragMode = 'move' | 'trim-in' | 'trim-out' | 'slip' | 'slide';
@@ -182,6 +193,7 @@ function buildTicks(contentSec: number, pxPerSec: number, fps: number): RulerTic
 }
 
 export function Timeline() {
+  const t = useT();
   const shortcutsEnabled = useShortcutsEnabled();
   const {
     summary,
@@ -229,8 +241,8 @@ export function Timeline() {
 
   const displayTracks = useMemo<SummaryTrack[]>(() => {
     if (summary === null) return [];
-    const video = summary.tracks.filter((t) => t.kind === 'video');
-    const audio = summary.tracks.filter((t) => t.kind === 'audio');
+    const video = summary.tracks.filter((track) => track.kind === 'video');
+    const audio = summary.tracks.filter((track) => track.kind === 'audio');
     // Premiere stacking: topmost video track first, then audio going down.
     return [...video].reverse().concat(audio);
   }, [summary]);
@@ -245,7 +257,7 @@ export function Timeline() {
   const markOut = summary?.marks?.outSeconds ?? null;
 
   const isLocked = useCallback(
-    (trackId: string): boolean => summary?.tracks.find((t) => t.id === trackId)?.locked === true,
+    (trackId: string): boolean => summary?.tracks.find((tr) => tr.id === trackId)?.locked === true,
     [summary],
   );
 
@@ -267,7 +279,7 @@ export function Timeline() {
 
   const selectedTransition = useMemo<SummaryTransition | null>(() => {
     if (summary === null || selectedTransitionId === null) return null;
-    return summary.transitions.find((t) => t.id === selectedTransitionId) ?? null;
+    return summary.transitions.find((tr) => tr.id === selectedTransitionId) ?? null;
   }, [summary, selectedTransitionId]);
 
   const selectedClip = useMemo<SummaryClip | null>(() => {
@@ -381,7 +393,7 @@ export function Timeline() {
     (link: boolean): void => {
       const clips = selectedClipIds;
       if (link && clips.length < 2) {
-        setIssue('Select two or more clips (a picture and its sound) to link them.');
+        setIssue(t('timeline.err.linkNeedsTwo'));
         return;
       }
       if (clips.length === 0) return;
@@ -390,7 +402,7 @@ export function Timeline() {
         link ? 'link clips' : 'unlink clips',
       );
     },
-    [selectedClipIds, applyOps],
+    [selectedClipIds, applyOps, t],
   );
 
   const razorAtPlayhead = useCallback((): void => {
@@ -402,22 +414,29 @@ export function Timeline() {
       if (playhead > clip.startSeconds && playhead < end) {
         void applyOps([{ op: 'split_clip', clip: clip.id, at: round3(playhead) }], 'razor at playhead');
       } else {
-        setIssue('Playhead is not inside the selected clip.');
+        setIssue(t('timeline.err.playheadNotInClip'));
       }
       return;
     }
-  }, [summary, selectedClipId, playhead, applyOps]);
+  }, [summary, selectedClipId, playhead, applyOps, t]);
 
   /* ---------- markers, marks, three-point editing ---------- */
 
   const addMarkerAtPlayhead = useCallback((): void => {
     const at = round3(playhead);
     if (markers.some((m) => m.clip === undefined && Math.abs(m.atSeconds - at) < 1e-6)) {
-      setIssue('A marker is already sitting here.');
+      setIssue(t('timeline.err.markerHere'));
       return;
     }
-    void applyOps([{ op: 'add_marker', time: at, name: `Marker ${markers.length + 1}` }], 'add marker');
-  }, [playhead, markers, applyOps]);
+    // The op DESCRIPTION stays English: it lands in the document history that
+    // get_history serves to agents. The marker NAME is a label the user reads
+    // on their own timeline and can rename, and nothing addresses a marker by
+    // name (set_marker/remove_marker take ids), so it follows the UI language.
+    void applyOps(
+      [{ op: 'add_marker', time: at, name: t('timeline.markerName', { n: markers.length + 1 }) }],
+      'add marker',
+    );
+  }, [playhead, markers, applyOps, t]);
 
   /**
    * A CLIP marker on the selected clip, stored clip-relative so a ripple
@@ -425,23 +444,30 @@ export function Timeline() {
    */
   const addClipMarkerAtPlayhead = useCallback((): void => {
     if (selectedClip === null) {
-      setIssue('Select a clip first — a clip marker belongs to its footage.');
+      setIssue(t('timeline.err.selectClipFirst'));
       return;
     }
     const rel = round3(playhead - selectedClip.startSeconds);
     if (rel < 0 || rel >= round3(selectedClip.durationSeconds)) {
-      setIssue('Put the playhead inside the selected clip.');
+      setIssue(t('timeline.err.playheadInsideClip'));
       return;
     }
     if (markers.some((m) => m.clip === selectedClip.id && Math.abs(m.atSeconds - rel) < 1e-6)) {
-      setIssue('That clip already has a marker here.');
+      setIssue(t('timeline.err.clipMarkerHere'));
       return;
     }
     void applyOps(
-      [{ op: 'add_marker', clip: selectedClip.id, time: rel, name: `Clip marker ${markers.length + 1}` }],
+      [
+        {
+          op: 'add_marker',
+          clip: selectedClip.id,
+          time: rel,
+          name: t('timeline.clipMarkerName', { n: markers.length + 1 }),
+        },
+      ],
       'add clip marker',
     );
-  }, [selectedClip, playhead, markers, applyOps]);
+  }, [selectedClip, playhead, markers, applyOps, t]);
 
   const removeMarker = useCallback(
     (id: string): void => {
@@ -491,23 +517,23 @@ export function Timeline() {
   const threePointTarget = useMemo<SummaryTrack | undefined>(() => {
     if (summary === null || sourceMedia === undefined) return undefined;
     const kind = sourceMedia.kind === 'audio' ? 'audio' : 'video';
-    const selectedTrack = summary.tracks.find((t) => t.clips.some((c) => c.id === selectedClipId));
+    const selectedTrack = summary.tracks.find((tr) => tr.clips.some((c) => c.id === selectedClipId));
     if (selectedTrack && selectedTrack.kind === kind && selectedTrack.locked !== true) return selectedTrack;
-    return summary.tracks.find((t) => t.kind === kind && t.locked !== true);
+    return summary.tracks.find((tr) => tr.kind === kind && tr.locked !== true);
   }, [summary, sourceMedia, selectedClipId]);
 
   const threePointEdit = useCallback(
     (op: 'insert_edit' | 'overwrite_edit'): void => {
       if (sourceMediaId === null) {
-        setIssue('Select a clip in the Media bin to use as the source.');
+        setIssue(t('timeline.err.noSource'));
         return;
       }
       if (markIn === null) {
-        setIssue('Set an in point (I) first — three-point editing needs a target range.');
+        setIssue(t('timeline.err.noIn'));
         return;
       }
       if (threePointTarget === undefined) {
-        setIssue('No unlocked track of the right kind to edit onto.');
+        setIssue(t('timeline.err.noTrack'));
         return;
       }
       void applyOps(
@@ -515,7 +541,7 @@ export function Timeline() {
         op === 'insert_edit' ? 'insert edit' : 'overwrite edit',
       );
     },
-    [sourceMediaId, markIn, threePointTarget, applyOps],
+    [sourceMediaId, markIn, threePointTarget, applyOps, t],
   );
 
   /* ---------- view helpers ---------- */
@@ -655,7 +681,7 @@ export function Timeline() {
       }
       const trackId = created.results?.[0]?.created[0];
       if (trackId === undefined) {
-        setIssue('add_track reported no new track id');
+        setIssue(t('error.noTrackId'));
         return;
       }
       await applyOps(
@@ -684,7 +710,7 @@ export function Timeline() {
       }
       const trackId = created.results?.[0]?.created[0];
       if (trackId === undefined) {
-        setIssue('add_track reported no new track id');
+        setIssue(t('error.noTrackId'));
         return;
       }
       await applyOps(
@@ -736,7 +762,7 @@ export function Timeline() {
 
   /** Room the slide gesture has before a touching neighbor collapses. */
   const slideBounds = (clip: SummaryClip, trackId: string, minDur: number): { min: number; max: number } => {
-    const track = summary?.tracks.find((t) => t.id === trackId);
+    const track = summary?.tracks.find((tr) => tr.id === trackId);
     if (!track) return { min: -clip.startSeconds, max: Infinity };
     const ordered = [...track.clips].sort((a, b) => a.startSeconds - b.startSeconds);
     const idx = ordered.findIndex((c) => c.id === clip.id);
@@ -862,7 +888,9 @@ export function Timeline() {
       // selection feeds would be rejected wholesale by track.locked.
       setIssue(
         caught.skippedLocked > 0
-          ? `${caught.skippedLocked} clip${caught.skippedLocked === 1 ? '' : 's'} on locked tracks were not selected.`
+          ? t(caught.skippedLocked === 1 ? 'timeline.err.lockedOne' : 'timeline.err.lockedMany', {
+              count: caught.skippedLocked,
+            })
           : null,
       );
     };
@@ -1070,7 +1098,7 @@ export function Timeline() {
         setSelectedClipId(clip.id);
         return;
       }
-      const all: SummaryClip[] = summary.tracks.flatMap((t) => t.clips);
+      const all: SummaryClip[] = summary.tracks.flatMap((tr) => tr.clips);
       const anchor = all.find((c) => c.id === selectedClipId);
       if (anchor === undefined) {
         setSelectedClipId(clip.id);
@@ -1098,7 +1126,7 @@ export function Timeline() {
     }
     if (tool === 'razor') {
       if (isLocked(trackId)) {
-        setIssue('Track is locked.');
+        setIssue(t('timeline.err.trackLocked'));
         return;
       }
       const at = round3(timeAtClientX(e.clientX));
@@ -1173,14 +1201,19 @@ export function Timeline() {
 
   /* ---------- render ---------- */
 
+  const virtualLabel = (kind: string | undefined): string | undefined => {
+    const key = kind === undefined ? undefined : VIRTUAL_CLIP_LABEL_KEYS[kind];
+    return key === undefined ? undefined : t(key);
+  };
+
   const renderClip = (track: SummaryTrack, clip: SummaryClip) => (
     <ClipChip
       key={clip.id}
       id={clip.id}
       label={
         clip.nestOf !== undefined
-          ? `${sequenceNameById.get(clip.nestOf) ?? clip.nestOf} (nest)`
-          : (VIRTUAL_CLIP_LABELS[mediaById.get(clip.media)?.kind ?? ''] ??
+          ? t('timeline.nest', { name: sequenceNameById.get(clip.nestOf) ?? clip.nestOf })
+          : (virtualLabel(mediaById.get(clip.media)?.kind) ??
             mediaById.get(clip.media)?.name ??
             clip.media)
       }
@@ -1205,7 +1238,10 @@ export function Timeline() {
         data-testid={`transition-${tr.id}`}
         data-selected={tr.id === selectedTransitionId ? 'true' : 'false'}
         style={{ left, width }}
-        title={`${TRANSITION_KIND_LABELS[tr.kind]} · ${tr.durSeconds.toFixed(2)}s`}
+        title={t('timeline.transitionTitle', {
+          kind: TRANSITION_KIND_LABELS[tr.kind],
+          duration: tr.durSeconds.toFixed(2),
+        })}
         role="button"
         tabIndex={-1}
         onClick={(e) => {
@@ -1234,7 +1270,7 @@ export function Timeline() {
           key={marker.id}
           className="tl-marker-input"
           data-testid={`marker-rename-${marker.id}`}
-          aria-label={`Rename marker ${marker.name}`}
+          aria-label={t('timeline.renameMarker', { name: marker.name })}
           autoFocus
           value={renaming.name}
           style={{ left }}
@@ -1263,12 +1299,17 @@ export function Timeline() {
         tabIndex={-1}
         aria-label={
           marker.clip === undefined
-            ? `Marker ${marker.name} at ${at.toFixed(2)}s`
-            : `Clip marker ${marker.name} at ${at.toFixed(2)}s (${marker.atSeconds.toFixed(2)}s into its clip)`
+            ? t('timeline.markerAria', { name: marker.name, time: at.toFixed(2) })
+            : t('timeline.clipMarkerAria', {
+                name: marker.name,
+                time: at.toFixed(2),
+                clipTime: marker.atSeconds.toFixed(2),
+              })
         }
         title={
-          `${marker.name}${marker.clip === undefined ? '' : ' — pinned to its clip'} — ` +
-          `click to seek, double-click to rename, right-click to delete`
+          marker.clip === undefined
+            ? t('timeline.markerTitle', { name: marker.name })
+            : t('timeline.clipMarkerTitle', { name: marker.name })
         }
         style={{
           left,
@@ -1299,14 +1340,15 @@ export function Timeline() {
   const dragGhosts = useMemo<Array<{ key: string; trackId: string; start: number; dur: number }>>(() => {
     if (drag === null || !drag.moved) return [];
     if (drag.mode === 'trim-in' || drag.mode === 'trim-out') {
-      return drag.trimTargets.map((t) => ({
-        key: t.clipId,
-        trackId: t.trackId,
-        start: drag.mode === 'trim-in' ? t.startSeconds + drag.deltaSec : t.startSeconds,
+      return drag.trimTargets.map((target) => ({
+        key: target.clipId,
+        trackId: target.trackId,
+        start:
+          drag.mode === 'trim-in' ? target.startSeconds + drag.deltaSec : target.startSeconds,
         dur:
           drag.mode === 'trim-in'
-            ? t.durationSeconds - drag.deltaSec
-            : t.durationSeconds + drag.deltaSec,
+            ? target.durationSeconds - drag.deltaSec
+            : target.durationSeconds + drag.deltaSec,
       }));
     }
     return [{ key: drag.clipId, trackId: drag.trackId, start: drag.ghostStart, dur: drag.ghostDur }];
@@ -1317,13 +1359,13 @@ export function Timeline() {
   return (
     <>
       <div className="panel-header">
-        Timeline
+        {t('timeline.title')}
         <span className="timecode" style={{ marginLeft: 'auto', textTransform: 'none' }}>
           {formatTimecode(playhead, fps)}
         </span>
       </div>
       {sequences.length > 0 && (
-        <div className="tl-sequences" role="tablist" aria-label="Sequences">
+        <div className="tl-sequences" role="tablist" aria-label={t('timeline.sequences')}>
           {sequences.map((seq) => (
             <button
               key={seq.id}
@@ -1331,9 +1373,16 @@ export function Timeline() {
               className={`ghost ${seq.id === summary?.sequenceId ? 'toggled' : ''}`}
               aria-selected={seq.id === summary?.sequenceId}
               data-testid={`sequence-tab-${seq.id}`}
-              title={`${seq.name} — ${seq.width}x${seq.height}, ${seq.durationSeconds.toFixed(2)}s${
-                seq.nestedIn.length > 0 ? ` (nested in ${seq.nestedIn.length})` : ''
-              }`}
+              title={t(
+                seq.nestedIn.length > 0 ? 'timeline.sequenceTitle.nested' : 'timeline.sequenceTitle',
+                {
+                  name: seq.name,
+                  width: seq.width,
+                  height: seq.height,
+                  duration: seq.durationSeconds.toFixed(2),
+                  count: seq.nestedIn.length,
+                },
+              )}
               onClick={() => openSequence(seq.id)}
             >
               {seq.name}
@@ -1341,8 +1390,8 @@ export function Timeline() {
           ))}
           <button
             className="ghost"
-            aria-label="New sequence"
-            title="New sequence — a 9:16 Short and a 16:9 master live in one project"
+            aria-label={t('timeline.newSequence')}
+            title={t('timeline.newSequence.title')}
             data-testid="new-sequence"
             onClick={newSequence}
           >
@@ -1353,57 +1402,57 @@ export function Timeline() {
       <div className="tl-toolbar">
         <button
           className={`ghost ${tool === 'select' ? 'toggled' : ''}`}
-          aria-label="Selection tool (V)"
+          aria-label={t('timeline.tool.select')}
           aria-pressed={tool === 'select'}
-          title="Selection tool (V)"
+          title={t('timeline.tool.select')}
           onClick={() => setTool('select')}
         >
           <MousePointer2 size={14} />
         </button>
         <button
           className={`ghost ${tool === 'razor' ? 'toggled' : ''}`}
-          aria-label="Razor tool (C)"
+          aria-label={t('timeline.tool.razor')}
           aria-pressed={tool === 'razor'}
-          title="Razor tool (C)"
+          title={t('timeline.tool.razor')}
           onClick={() => setTool('razor')}
         >
           <Scissors size={14} />
         </button>
         <button
           className={`ghost ${tool === 'slip' ? 'toggled' : ''}`}
-          aria-label="Slip tool"
+          aria-label={t('timeline.tool.slip')}
           aria-pressed={tool === 'slip'}
-          title="Slip tool — drag a clip to shift its source window without moving it"
+          title={t('timeline.tool.slip.title')}
           onClick={() => setTool('slip')}
         >
           <ArrowLeftRight size={14} />
         </button>
         <button
           className={`ghost ${tool === 'slide' ? 'toggled' : ''}`}
-          aria-label="Slide tool"
+          aria-label={t('timeline.tool.slide')}
           aria-pressed={tool === 'slide'}
-          title="Slide tool — drag a clip between its neighbors; their edges follow"
+          title={t('timeline.tool.slide.title')}
           onClick={() => setTool('slide')}
         >
           <ChevronsLeftRight size={14} />
         </button>
         <button
           className={`ghost ${snap ? 'toggled' : ''}`}
-          aria-label="Toggle snapping (S)"
+          aria-label={t('timeline.snap')}
           aria-pressed={snap}
-          title="Snapping (S)"
+          title={t('timeline.snap.title')}
           onClick={() => setSnap(!snap)}
         >
           <Magnet size={14} />
         </button>
         <span className="tl-sep" />
-        <button className="ghost" aria-label="Undo (Ctrl+Z)" title="Undo (Cmd/Ctrl+Z)" onClick={() => void undoLast()}>
+        <button className="ghost" aria-label={t('timeline.undo')} title={t('timeline.undo.title')} onClick={() => void undoLast()}>
           <Undo2 size={14} />
         </button>
         <button
           className="ghost"
-          aria-label="Delete selected clip (Delete)"
-          title="Delete (Shift+Delete ripples)"
+          aria-label={t('timeline.delete')}
+          title={t('timeline.delete.title')}
           disabled={selectedClipId === null}
           onClick={() => void deleteSelected(false)}
         >
@@ -1412,8 +1461,8 @@ export function Timeline() {
         <span className="tl-sep" />
         <button
           className="ghost"
-          aria-label="Add marker at playhead (M)"
-          title="Add a marker at the playhead (M)"
+          aria-label={t('timeline.addMarker')}
+          title={t('timeline.addMarker.title')}
           disabled={summary === null}
           onClick={addMarkerAtPlayhead}
         >
@@ -1421,12 +1470,10 @@ export function Timeline() {
         </button>
         <button
           className="ghost"
-          aria-label="Add clip marker at playhead"
-          title={
-            selectedClip === null
-              ? 'Add a marker on a clip — select the clip first'
-              : 'Add a marker pinned to the selected clip (it rides with the footage through ripples)'
-          }
+          aria-label={t('timeline.addClipMarker')}
+          title={t(
+            selectedClip === null ? 'timeline.addClipMarker.noClip' : 'timeline.addClipMarker.title',
+          )}
           disabled={selectedClip === null}
           onClick={addClipMarkerAtPlayhead}
         >
@@ -1434,8 +1481,8 @@ export function Timeline() {
         </button>
         <button
           className="ghost"
-          aria-label="Link selected clips"
-          title="Link the selected clips so they move, trim and delete as one (Alt-drag overrides once)"
+          aria-label={t('timeline.link')}
+          title={t('timeline.link.title')}
           disabled={selectedClipIds.length < 2}
           onClick={() => linkSelected(true)}
         >
@@ -1443,8 +1490,8 @@ export function Timeline() {
         </button>
         <button
           className="ghost"
-          aria-label="Unlink selected clips"
-          title="Break the link on the selected clips"
+          aria-label={t('timeline.unlink')}
+          title={t('timeline.unlink.title')}
           disabled={selectedLink === null}
           onClick={() => linkSelected(false)}
         >
@@ -1452,9 +1499,9 @@ export function Timeline() {
         </button>
         <button
           className={`ghost ${markIn !== null ? 'toggled' : ''}`}
-          aria-label="Mark in (I)"
+          aria-label={t('timeline.markIn')}
           aria-pressed={markIn !== null}
-          title="Mark in at the playhead (I)"
+          title={t('timeline.markIn.title')}
           disabled={summary === null}
           onClick={() => setMark('in')}
         >
@@ -1462,9 +1509,9 @@ export function Timeline() {
         </button>
         <button
           className={`ghost ${markOut !== null ? 'toggled' : ''}`}
-          aria-label="Mark out (O)"
+          aria-label={t('timeline.markOut')}
           aria-pressed={markOut !== null}
-          title="Mark out at the playhead (O)"
+          title={t('timeline.markOut.title')}
           disabled={summary === null}
           onClick={() => setMark('out')}
         >
@@ -1472,8 +1519,8 @@ export function Timeline() {
         </button>
         <button
           className="ghost"
-          aria-label="Clear in/out marks"
-          title="Clear the in/out marks"
+          aria-label={t('timeline.clearMarks')}
+          title={t('timeline.clearMarks.title')}
           disabled={markIn === null && markOut === null}
           onClick={clearMarks}
         >
@@ -1481,11 +1528,11 @@ export function Timeline() {
         </button>
         <button
           className="ghost"
-          aria-label="Insert edit (,)"
+          aria-label={t('timeline.insert')}
           title={
             sourceMedia === undefined
-              ? 'Insert edit — select a source clip in the Media bin first'
-              : `Insert ${sourceMedia.name} at the in mark and ripple the rest right (,)`
+              ? t('timeline.insert.noSource')
+              : t('timeline.insert.title', { name: sourceMedia.name })
           }
           disabled={sourceMediaId === null || markIn === null}
           onClick={() => threePointEdit('insert_edit')}
@@ -1494,11 +1541,11 @@ export function Timeline() {
         </button>
         <button
           className="ghost"
-          aria-label="Overwrite edit (.)"
+          aria-label={t('timeline.overwrite')}
           title={
             sourceMedia === undefined
-              ? 'Overwrite edit — select a source clip in the Media bin first'
-              : `Overwrite the marked range with ${sourceMedia.name} (.)`
+              ? t('timeline.overwrite.noSource')
+              : t('timeline.overwrite.title', { name: sourceMedia.name })
           }
           disabled={sourceMediaId === null || markIn === null}
           onClick={() => threePointEdit('overwrite_edit')}
@@ -1506,22 +1553,22 @@ export function Timeline() {
           <Replace size={14} />
         </button>
         <span className="tl-sep" />
-        <button className="ghost" aria-label="Zoom out (-)" title="Zoom out (-)" onClick={() => zoomBy(1 / 1.5)}>
+        <button className="ghost" aria-label={t('timeline.zoomOut')} title={t('timeline.zoomOut')} onClick={() => zoomBy(1 / 1.5)}>
           <ZoomOut size={14} />
         </button>
-        <button className="ghost" aria-label="Zoom in (=)" title="Zoom in (=)" onClick={() => zoomBy(1.5)}>
+        <button className="ghost" aria-label={t('timeline.zoomIn')} title={t('timeline.zoomIn')} onClick={() => zoomBy(1.5)}>
           <ZoomIn size={14} />
         </button>
-        <button className="ghost" aria-label="Zoom to fit (\)" title="Zoom to fit (\)" onClick={zoomFit}>
+        <button className="ghost" aria-label={t('timeline.zoomFit')} title={t('timeline.zoomFit')} onClick={zoomFit}>
           <MoveHorizontal size={14} />
         </button>
-        <button className="ghost" aria-label="Scroll to playhead" title="Scroll to playhead" onClick={scrollToPlayhead}>
+        <button className="ghost" aria-label={t('timeline.scrollToPlayhead')} title={t('timeline.scrollToPlayhead')} onClick={scrollToPlayhead}>
           <LocateFixed size={14} />
         </button>
         <button
           className="ghost"
-          aria-label="Add adjustment layer"
-          title="Add an adjustment layer at the playhead (new track; its Color effects apply to everything below)"
+          aria-label={t('timeline.addAdjustment')}
+          title={t('timeline.addAdjustment.title')}
           disabled={summary === null}
           onClick={() => void addAdjustmentLayer()}
         >
@@ -1551,17 +1598,26 @@ export function Timeline() {
         />
         {drag !== null && drag.moved && (drag.mode === 'slip' || drag.mode === 'slide') && (
           <span className="tl-issue timecode" aria-live="polite">
-            {drag.mode === 'slip' ? 'Slip' : 'Slide'} {drag.deltaSec >= 0 ? '+' : ''}
-            {drag.deltaSec.toFixed(2)}s
+            {t(drag.mode === 'slip' ? 'timeline.slipReadout' : 'timeline.slideReadout', {
+              delta: signed(drag.deltaSec),
+            })}
           </span>
         )}
         {drag !== null && drag.moved && (drag.mode === 'trim-in' || drag.mode === 'trim-out') && (
           <span className="tl-issue timecode" aria-live="polite" data-testid="trim-readout">
-            Trim {drag.deltaSec >= 0 ? '+' : ''}
-            {drag.deltaSec.toFixed(2)}s
-            {drag.trimTargets.length > 1 ? ` · ${drag.trimTargets.length} clips` : ''}
-            {/* Honest, not silent: the set could not take what was dragged. */}
-            {drag.limited ? ' · limited' : ''}
+            {/* Four whole sentences rather than three glued fragments: the
+                clip count and the honest "could not take all of it" note sit
+                in different places in different languages. */}
+            {t(
+              drag.trimTargets.length > 1
+                ? drag.limited
+                  ? 'timeline.trimReadout.multiLimited'
+                  : 'timeline.trimReadout.multi'
+                : drag.limited
+                  ? 'timeline.trimReadout.limited'
+                  : 'timeline.trimReadout',
+              { delta: signed(drag.deltaSec), count: drag.trimTargets.length },
+            )}
           </span>
         )}
         {issue !== null && (
@@ -1574,7 +1630,7 @@ export function Timeline() {
       <div className="tl-scroll" ref={scrollRef}>
         {summary === null ? (
           <div className="empty-state">
-            <span>No project open.</span>
+            <span>{t('common.noProject')}</span>
           </div>
         ) : !hasRows ? (
           <div
@@ -1588,8 +1644,8 @@ export function Timeline() {
             onDragLeave={() => setMediaDrop(null)}
             onDrop={(e) => void emptyDrop(e)}
           >
-            <span>Drag a clip here — or ask Claude to build a rough cut.</span>
-            <span className="muted">Select media in the bin and press “Add to timeline at playhead”.</span>
+            <span>{t('timeline.empty')}</span>
+            <span className="muted">{t('timeline.emptyHint')}</span>
           </div>
         ) : (
           <div className="tl-canvas" ref={canvasRef} style={{ width: contentWidth }}>
@@ -1620,14 +1676,14 @@ export function Timeline() {
                   </span>
                 ))}
                 {markIn !== null && (
-                  <span className="tl-mark" style={{ left: markIn * zoom }} title="Mark in (I)">
+                  <span className="tl-mark" style={{ left: markIn * zoom }} title={t('timeline.markIn')}>
                     <span className="tl-mark-flag" style={{ left: 3 }}>
                       I
                     </span>
                   </span>
                 )}
                 {markOut !== null && (
-                  <span className="tl-mark" style={{ left: markOut * zoom }} title="Mark out (O)">
+                  <span className="tl-mark" style={{ left: markOut * zoom }} title={t('timeline.markOut')}>
                     <span className="tl-mark-flag" style={{ right: 3 }}>
                       O
                     </span>
@@ -1645,7 +1701,7 @@ export function Timeline() {
                   <ClipChip
                     id={cap.id}
                     caption
-                    label={`${cap.style} · ${cap.wordCount} words`}
+                    label={t('timeline.captionChip', { style: cap.style, count: cap.wordCount })}
                     durationLabel=""
                     left={0}
                     width={Math.max(24, duration * zoom)}
@@ -1677,7 +1733,7 @@ export function Timeline() {
                   onToggleSolo={() => toggleTrackProp(track, 'solo')}
                   onToggleTarget={() => toggleTrackProp(track, 'targeted')}
                   onCycleHeight={() => trackHeights.cycle(track.id)}
-                  heightLabel={trackHeights.heightOf(track.id)}
+                  heightLabel={t(HEIGHT_KEYS[trackHeights.heightOf(track.id)] ?? 'track.height.medium')}
                 />
                 <div
                   className="tl-lane"
