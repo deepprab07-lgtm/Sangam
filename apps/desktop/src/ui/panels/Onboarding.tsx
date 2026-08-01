@@ -16,7 +16,7 @@ import { useEffect, useState } from 'react';
 import { Check, ChevronRight, CircleAlert, Cpu, Languages, Sparkles, X } from 'lucide-react';
 import { invoke } from '../api.ts';
 import { LANG_PAIRS, getLangMode, markOnboarded, setLangMode } from '../prefs.ts';
-import { useT, type StringKey } from '../i18n.ts';
+import { tNow, useT, type StringKey } from '../i18n.ts';
 import './onboarding.css';
 
 interface Capability {
@@ -52,13 +52,11 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         });
         found.push({
           label: 'AI worker',
-          detail: health.aiWorker
-            ? 'Python modules found — captions and AI tools available'
-            : 'not installed — run: python -m pip install -e ai-worker',
+          detail: tNow(health.aiWorker ? 'setup.cap.worker.ok' : 'setup.cap.worker.missing'),
           ok: health.aiWorker,
         });
       } catch {
-        found.push({ label: 'ffmpeg', detail: 'not reachable — rendering and export will fail', ok: false });
+        found.push({ label: 'ffmpeg', detail: tNow('setup.cap.ffmpeg.missing'), ok: false });
       }
       try {
         const doctor = await invoke('ai_doctor', {});
@@ -66,14 +64,16 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
         found.push({
           label: 'GPU',
           detail: cuda
-            ? `${doctor.device} — model inference runs on the GPU`
-            : `${doctor.device} — models will run on the CPU${doctor.advice.length > 0 ? `. ${doctor.advice[0]}` : ''}`,
+            ? tNow('setup.cap.gpu.cuda', { device: doctor.device })
+            : doctor.advice.length > 0
+              ? tNow('setup.cap.gpu.cpuAdvice', { device: doctor.device, advice: doctor.advice[0] ?? '' })
+              : tNow('setup.cap.gpu.cpu', { device: doctor.device }),
           ok: cuda,
         });
       } catch {
         found.push({
           label: 'GPU',
-          detail: 'could not be checked (the Python worker is not installed)',
+          detail: tNow('setup.cap.gpu.unknown'),
           ok: false,
         });
       }
@@ -82,6 +82,9 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
     return () => {
       cancelled = true;
     };
+    // Deps stay EMPTY: useT() hands back a new closure every render, so
+    // listing it here would re-run a probe that calls setCaps — an infinite
+    // loop. The capability line is a snapshot of what answered at check time.
   }, []);
 
   const finish = (): void => {
