@@ -1124,16 +1124,16 @@ BYO API keys always allowed at zero markup.
     `Trim +8.50s · 2 clips · limited`.
 - **2026-08-01 (i18n wave 2): Doc 04 §8's "externalized strings, Hindi +
   Hinglish UI" is CLOSED for the editor chrome.** `apps/desktop/src/ui/i18n.ts`
-  went 523 → **766 keys**, complete in all three catalogues (`missingKeys` is
+  went 523 → **773 keys** (+250), complete in all three catalogues (`missingKeys` is
   empty for `hi` and `hi-Latn`, test-enforced).
   - Converted: ClaudePanel (incl. the starter chips, which are SENT in the UI
     language — asking in Hindi IS the product, so `MockProvider`'s demo matcher
     learned `कैप्शन` too), Timeline (title, every tool tooltip, layer chips,
     marker strip, trim/slip/slide readouts, all twelve refusals), MediaBin,
-    MediaWorkspace, ExportWorkspace, TrackHeader, CropControls, SpeedControls,
-    TransitionControls, and the two helpers everything else routes through —
-    `hooks/errors.ts` and `hooks/useAiJob.ts` — plus `hooks/fillerOps.ts`'s
-    plan warnings.
+    MediaWorkspace, ExportWorkspace, Onboarding's capability lines, TrackHeader,
+    CropControls, SpeedControls, TransitionControls, and the two helpers
+    everything else routes through — `hooks/errors.ts` and `hooks/useAiJob.ts`
+    — plus `hooks/fillerOps.ts`'s plan warnings.
   - **`tNow(key, vars)`** (new, in i18n.ts) is the non-render translator:
     `useT()` needs a component, and an error formatter called from a catch
     block or a pure planner has none. It reads the preference at call time,
@@ -1163,8 +1163,11 @@ BYO API keys always allowed at zero markup.
     `vite.config.ts` gained `server.fs.allow: [repoRoot]`, and
     `electron/smoke.cjs` now asserts the face loads over `file://` — the one
     failure mode that cannot show up under the dev server.
-  - 1042 TS tests (88 formats + 448 engine + 125 mcp + 381 desktop). New:
-    `apps/desktop/test/i18n-panels.test.tsx` (7). Verified by driving the real
+  - Desktop 374 → **381 tests**; new file `apps/desktop/test/i18n-panels.test.tsx`
+    (7). Whole tree green at the end of this wave: 1055 TS tests (88 formats +
+    461 engine + 125 mcp + 381 desktop, 1 skipped) — the engine and mcp numbers
+    moved under a parallel Rust-compositor session, not this one.
+    Verified by driving the real
     app in Chromium in all three languages: toolbar tooltips, a live trim
     readout (`ट्रिम -1.46s`), a refusal (`यहाँ पहले से एक मार्कर है।`), and the
     history staying English (`trim clip tail`) while the UI was Hindi.
