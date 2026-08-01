@@ -103,8 +103,8 @@ describe('SubtitleImport', () => {
     render(<SubtitleImport style="karaoke_fill" />);
     choose(SRT);
 
-    await waitFor(() => expect(screen.getByText(/2 cues imported/i)).toBeTruthy());
-    expect(screen.getByText(/ESTIMATED/)).toBeTruthy();
+    await screen.findByText(/ESTIMATED/);
+    expect(screen.getByText(/2 cues imported/i)).toBeTruthy();
     expect(screen.getByText(/inline styling was removed/)).toBeTruthy();
   });
 
@@ -117,7 +117,11 @@ describe('SubtitleImport', () => {
     render(<SubtitleImport style="minimal" />);
     choose(SRT);
 
-    await waitFor(() => expect(screen.getByText(/creator\.srt/)).toBeTruthy());
-    expect(screen.getByText(/does not look like an SRT/)).toBeTruthy();
+    // Wait for the ERROR specifically. Waiting for anything containing the
+    // file name is satisfied by the "Reading creator.srt…" busy line, which
+    // is already on screen — a race that passes on an idle machine and fails
+    // in a full run.
+    const message = await screen.findByText(/does not look like an SRT/);
+    expect(message.textContent).toContain('creator.srt');
   });
 });
