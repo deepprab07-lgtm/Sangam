@@ -42,6 +42,14 @@ is done.
 Shipping ffmpeg also means shipping its licence text and the corresponding
 source offer. That is a build-step artifact, not a README line.
 
+### 2b. Fonts ship, and are already here
+
+`assets/fonts/` carries Noto Sans and Noto Sans Devanagari with `OFL.txt`
+beside them — 1.7 MB, no licence cost, and the reason text renders on a
+machine with no fonts installed. The installer must place them somewhere the
+app can find and point `SANGAM_FONT_DIR` at it; the licence text ships with
+them.
+
 ### 3. Models are downloads, not payload
 
 The Python worker's model weights (Whisper-Hindi2Hinglish, rembg/BiRefNet,

@@ -429,7 +429,23 @@ This is separate from the complex-script fallback and both can fire at once:
 one says "I cannot animate these characters individually", the other says "I
 cannot draw them at all". Fixing the first does not fix the second.
 
-**The real fix is bundling the fonts.** The design system's caption starter
-pack and Noto Sans Devanagari are all OFL and cost nothing; until they ship
-with the app, Devanagari renders correctly only on machines that happen to
-have a suitable font installed. Tracked in `docs/engineering/packaging.md`.
+**The fonts now ship.** `assets/fonts/` carries Noto Sans and Noto Sans
+Devanagari (Regular and Bold, all OFL, ₹0 per the Doc 04 asset manifest) with
+the licence text beside them, and `render/fonts.ts` picks the face that can
+actually draw the string. `SANGAM_FONT_DIR` relocates the bundle for a
+packaged app.
+
+That fixed a second, larger bug on the way: the default font was the hard
+path `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf`, which does not
+exist on Windows or macOS — so **no title rendered at all on the primary
+target platform**. Resolution now happens at call time against the bundle,
+with system faces as a dev-checkout fallback only.
+
+**The honest limit: mixed scripts in one text layer.** One `drawtext` call
+means one font, and no single Noto face carries both Devanagari and Latin, so
+`नमस्ते doston` draws one script and boxes the other. The resolver minimises
+the damage (fewest undrawable characters wins) and the remainder is warned
+about. Real per-run fallback means splitting the string by script and drawing
+positioned runs — a renderer change, not a resolver one. Devanagari-only
+titles and romanized Hinglish, the two things creators actually type, both
+resolve cleanly.

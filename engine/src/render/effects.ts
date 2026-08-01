@@ -70,6 +70,7 @@ import {
   type HslKeyParams,
   type HueCurvesParams,
 } from './luts.js';
+import { defaultFontFile, resolveFont } from './fonts.js';
 import { encodePngRgba } from './png.js';
 import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './shapes.js';
 import type { TextLayout } from './textlayout.js';
@@ -1055,8 +1056,12 @@ export function textFiltersAnimated(effect: Effect, exprByParam: Record<string, 
   const yExpr = exprByParam['y'] ?? staticY;
 
   const borderWidth = Math.max(0, Math.round(numOr(effect.params, 'borderWidth', 0)));
+  // Pick a font that can actually draw this string (render/fonts.ts): the
+  // requested one wins whenever it covers the text, otherwise a bundled face
+  // that does. Substituting is what every text engine does; drawing boxes is
+  // not.
   const opts = [
-    `fontfile='${filterPath(str(effect.params, 'fontFile', DEFAULT_FONT))}'`,
+    `fontfile='${filterPath(resolveFont(text, str(effect.params, 'fontFile', DEFAULT_FONT())).path)}'`,
     `text='${escapeDrawtext(text)}'`,
     `fontsize='${sizeExpr}'`,
     `fontcolor=${str(effect.params, 'color', '0xFFFFFF')}`,
@@ -1131,7 +1136,7 @@ export function buildTextLayerSteps(
   lineWidth: number,
 ): string[] {
   if (units.length === 0) return [];
-  const fontFile = str(effect.params, 'fontFile', DEFAULT_FONT);
+  const fontFile = str(effect.params, 'fontFile', DEFAULT_FONT());
   const borderWidth = Math.max(0, Math.round(numOr(effect.params, 'borderWidth', 0)));
   const borderColor = str(effect.params, 'borderColor', '0x000000');
   const perCharacter = layout.granularity === 'character';
@@ -1187,7 +1192,13 @@ export function escapeDrawtext(text: string): string {
 }
 
 /** Default font shipped everywhere we test; overridable per effect. */
-const DEFAULT_FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+/**
+ * Resolved at call time, not module load: the bundled fonts (assets/fonts,
+ * all OFL) are the default, with system faces only as a dev-checkout
+ * fallback. A hard-coded /usr/share path meant no title rendered at all on
+ * Windows — the primary target platform.
+ */
+const DEFAULT_FONT = (): string => defaultFontFile();
 
 /**
  * text.basic — a title drawn on the clip (Doc 01 §4.10 kinetic type v1).
@@ -1206,7 +1217,7 @@ function textFilters(effect: Effect): string[] {
   const borderWidth = Math.max(0, Math.round(numOr(effect.params, 'borderWidth', 0)));
   const color = str(effect.params, 'color', '0xFFFFFF');
   const borderColor = str(effect.params, 'borderColor', '0x000000');
-  const fontFile = str(effect.params, 'fontFile', DEFAULT_FONT);
+  const fontFile = resolveFont(text, str(effect.params, 'fontFile', DEFAULT_FONT())).path;
 
   const opts = [
     `fontfile='${filterPath(fontFile)}'`,

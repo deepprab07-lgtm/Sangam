@@ -89,6 +89,9 @@ correct, just slow.
   below: `xfade` needs `yuv420p` and flattens the alpha the crop cut.
 - The Rust compositor still crops before the fit, so it serves only
   `crop.zoom` layers; a revealing crop falls back to ffmpeg.
+- A single text layer mixing Devanagari and Latin draws one script and boxes
+  the other: one `drawtext` call means one font, and no bundled face carries
+  both. Warned, not silent. Real per-run fallback is a renderer change.
 
 Fixed on 1 August 2026 (see `docs/engineering/rendering.md`): crop no longer
 zooms, blend operands are no longer inverted, and a non-rational time is a

@@ -75,6 +75,7 @@ import {
 } from './effects.js';
 import type { GeneratedLut } from './luts.js';
 import type { GeneratedAsset } from './shapes.js';
+import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
   compressSeries,
@@ -494,7 +495,8 @@ function effectAt(doc: SangamDocument, effect: Effect, tInClip: number): Effect 
 /* Text layers with animators (Doc 01 §4.10)                                 */
 /* ------------------------------------------------------------------------ */
 
-const DEFAULT_FONT_FILE = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+/** Resolved at call time — see render/fonts.ts for why this is not a constant. */
+const DEFAULT_FONT_FILE = (): string => defaultFontFile();
 
 function pnum(params: Effect['params'], key: string, fallback: number): number {
   const v = params[key];
@@ -558,8 +560,14 @@ function textInstant(
 ): TextInstant {
   const base = textBaseState(textParams);
   const text = pstr(textParams, 'text', '');
-  const fontFile = pstr(textParams, 'fontFile', DEFAULT_FONT_FILE);
+  // Resolve BEFORE laying out: the metrics that drive per-character advances
+  // must come from the font ffmpeg will actually draw with, or every glyph
+  // lands in the wrong place.
+  const resolved = resolveFont(text, pstr(textParams, 'fontFile', DEFAULT_FONT_FILE()));
+  const fontFile = resolved.path;
   const layout = layoutText(text, base.fontSize, fontFile);
+  const swap = substitutionNote(resolved);
+  if (swap !== null) layout.warnings.push(swap);
   const evaluated = evaluateTextUnits(layout, base, animatorParams.map(animatorState));
 
   const refLineWidth = reference?.lineWidth ?? evaluated.lineWidth;
@@ -1590,10 +1598,14 @@ export class FfmpegRenderer implements Renderer {
                   const text = effect.params['text'];
                   const font = effect.params['fontFile'];
                   if (typeof text === 'string' && text !== '') {
-                    const coverage = fontCoverageWarning(
+                    const picked = resolveFont(
                       text,
-                      typeof font === 'string' && font !== '' ? font : DEFAULT_FONT_FILE,
+                      typeof font === 'string' && font !== '' ? font : DEFAULT_FONT_FILE(),
                     );
+                    const swap = substitutionNote(picked);
+                    if (swap !== null) layerWarnings.push(swap);
+                    // Warn only about what NO available font can draw.
+                    const coverage = fontCoverageWarning(text, picked.path);
                     if (coverage !== null) layerWarnings.push(coverage);
                   }
                 }
