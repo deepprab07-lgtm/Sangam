@@ -166,12 +166,14 @@ function clipDetail(clip: Clip): Record<string, unknown> {
 function timelineDetail(doc: SangamDocument): Record<string, unknown> {
   return {
     summary: summarizeTimeline(doc),
+    // Track FLAGS are the summary's job — it already carries muted, locked,
+    // solo and targeted. Re-listing them here was a second copy that went
+    // stale the moment solo and targeting landed, so this level adds only
+    // what the summary omits: the per-clip detail.
     tracks: doc.tracks.map((track) => ({
       id: track.id,
       kind: track.kind,
       name: track.name,
-      muted: track.muted,
-      locked: track.locked,
       clips: track.clips
         .map((cid) => doc.clips[cid])
         .filter((c): c is Clip => c !== undefined)

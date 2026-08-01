@@ -174,4 +174,64 @@ describe('markers and sequence marks (additive v1)', () => {
     onlyOut.marks = { out: rt(5, 1) };
     expect(validateDocument(onlyOut).issues).toEqual([]);
   });
+  it('accepts the wave-2 track flags and a link group, and still rejects junk', () => {
+    const doc = baseDoc();
+    doc.tracks[0]!.solo = true;
+    doc.tracks[0]!.targeted = true;
+    doc.tracks.push({ id: 't_a1', kind: 'audio', name: 'A1', clips: ['c_2'], muted: false, locked: false });
+    doc.clips['c_2'] = {
+      id: 'c_2',
+      track: 't_a1',
+      media: 'm_a',
+      in: rt(0, 1),
+      dur: rt(10, 1),
+      start: rt(0, 1),
+      fx: [],
+      speed: rt(1, 1),
+      volume: 1,
+      link: 'lk_pair1',
+    };
+    doc.clips['c_1']!.link = 'lk_pair1';
+    expect(validateDocument(doc).issues).toEqual([]);
+
+    // The id namespace is part of the contract: a link is not a clip id.
+    const bad = structuredClone(doc);
+    (bad.clips['c_1'] as { link: string }).link = 'c_1';
+    expect(validateDocument(bad).ok).toBe(false);
+  });
+
+  it('accepts a CLIP marker and rejects one pinned to a clip that is gone', () => {
+    const doc = baseDoc();
+    doc.markers = {
+      mk_a: { id: 'mk_a', clip: 'c_1', time: rt(3, 1), name: 'Punch in', color: 'orange' },
+    };
+    expect(validateDocument(doc).issues).toEqual([]);
+
+    const orphan = structuredClone(doc);
+    orphan.markers!['mk_a']!.clip = 'c_missing';
+    const result = validateDocument(orphan);
+    expect(result.ok).toBe(false);
+    expect(result.issues[0]?.code).toBe('ref.missing_clip');
+  });
+
+  it('scopes the one-marker-per-instant rule to the clip', () => {
+    const doc = baseDoc();
+    doc.clips['c_2'] = { ...structuredClone(doc.clips['c_1']!), id: 'c_2', start: rt(10, 1) };
+    doc.tracks[0]!.clips.push('c_2');
+    // Same relative time on two different clips, plus the same number in
+    // sequence time: three different instants, all legal.
+    doc.markers = {
+      mk_a: { id: 'mk_a', clip: 'c_1', time: rt(3, 1), name: 'A', color: 'cyan' },
+      mk_b: { id: 'mk_b', clip: 'c_2', time: rt(3, 1), name: 'B', color: 'cyan' },
+      mk_c: { id: 'mk_c', time: rt(3, 1), name: 'C', color: 'cyan' },
+    };
+    expect(validateDocument(doc).issues).toEqual([]);
+
+    const clash = structuredClone(doc);
+    clash.markers!['mk_d'] = { id: 'mk_d', clip: 'c_1', time: rt(6, 2), name: 'D', color: 'cyan' };
+    const result = validateDocument(clash);
+    expect(result.ok).toBe(false);
+    expect(result.issues[0]?.code).toBe('marker.duplicate_time');
+    expect(result.issues[0]?.message).toContain('on clip c_1');
+  });
 });

@@ -14,7 +14,6 @@ import { Timeline } from '../src/ui/panels/Timeline.tsx';
 import { nextTrackHeight, readTrackHeights, TRACK_HEIGHT_PX } from '../src/ui/hooks/trackHeights.ts';
 
 const ZOOM = 80;
-const HEADER_W = 132;
 
 const harness = vi.hoisted(() => {
   const sent: Array<{ cmd: string; args: Record<string, unknown> }> = [];
@@ -272,14 +271,14 @@ describe('clip markers', () => {
   });
 
   it('the toolbar button pins a marker to the selected clip in CLIP-RELATIVE time', async () => {
+    // A sequence marker at 6s is the cheapest way to put the playhead there
+    // (clicking a marker seeks) without depending on jsdom layout.
+    harness.state.summary = makeSummary({
+      markers: [{ id: 'mk_seek', atSeconds: 6, name: 'Seek', color: 'cyan' }],
+    });
     await renderTimeline();
     fireEvent.click(await screen.findByTestId('clip-c2')); // 4–8s
-    // Seek to 6s by clicking the ruler.
-    const ruler = document.querySelector('.tl-ruler')!;
-    ruler.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: HEADER_W + 6 * ZOOM }),
-    );
-    window.dispatchEvent(new MouseEvent('pointerup'));
+    fireEvent.click(screen.getByTestId('marker-mk_seek')); // playhead → 6s
     harness.sent.length = 0;
     fireEvent.click(screen.getByLabelText('Add clip marker at playhead'));
     await waitFor(() => {

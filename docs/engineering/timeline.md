@@ -7,6 +7,12 @@ candidate and the place beat detection puts its answer; sequence marks are the
 target range three-point editing consumes; track lock is the gate every
 mutating op now routes through.
 
+**Wave 2** (track targeting, solo, multi-select, clip markers, linked A/V,
+track heights) is the second half of the same list and is written up from
+["Track targeting"](#track-targeting) onward. It interlocks the same way: a
+ripple is only correct once it knows which tracks travel with it, and a
+clip marker is only safe once it is stored the way animations are.
+
 The document rules (Doc 02 §4) apply to all of it: stable ids, rational time
 only, flat maps, additive to `.sangam` v1 — a project written before this
 session loads unchanged, and one written after still validates against every
@@ -27,20 +33,22 @@ earlier consumer that ignores unknown optional fields.
 }
 ```
 
-**Sequence-level only, deliberately.** Premiere has sequence markers and clip
-markers. Every job markers do here is a sequence job: a beat grid from
-`detect_beats`, chapter points, "fix this" notes, and the fourth snapping
-candidate. Clip markers carry a real design constraint that sequence markers
-do not — like keyframe animations they must be stored **clip-relative**, or the
-first ripple slides every note off its footage — so they arrive later as an
-additive optional `clip` field rather than being half-built now with sequence
-time. Track-level markers were never on the table: Premiere has none, and a
-marker belonging to one lane of a stack is a clip marker wearing a hat.
+**Sequence markers shipped first, deliberately.** Premiere has sequence
+markers and clip markers. Every job markers did on day one was a sequence job:
+a beat grid from `detect_beats`, chapter points, "fix this" notes, and the
+fourth snapping candidate. Clip markers carry a design constraint sequence
+markers do not — like keyframe animations they must be stored
+**clip-relative** — so they landed additively in wave 2, with that rule
+enforced rather than assumed; see [Clip markers](#clip-markers).
+Track-level markers were never on the table: Premiere has none, and a marker
+belonging to one lane of a stack is a clip marker wearing a hat.
 
-**One marker per instant.** `validateDocument` rejects two markers at the same
-time (`marker.duplicate_time`), comparing rationals by value, so `3/1` and
-`6/2` collide. That single rule is what makes a re-run of a beat pass
-idempotent instead of destructive.
+**One marker per instant, per scope.** `validateDocument` rejects two markers
+at the same time in the same scope (`marker.duplicate_time`), comparing
+rationals by value, so `3/1` and `6/2` collide. A clip marker's scope is its
+clip — `3.0` on two different clips is two different instants — and a sequence
+marker's scope is the sequence. That single rule is what makes a re-run of a
+beat pass idempotent instead of destructive.
 
 **No red.** `MARKER_COLORS` is white / cyan / green / yellow / orange / purple
 / blue. Doc 04 gives red to the playhead, primary actions, recording and
@@ -53,8 +61,8 @@ that one swatch for a legible design system, and the schema enum enforces it
 
 | op | notes |
 |---|---|
-| `add_marker` | one marker; **fails** with `marker.duplicate_time` if the instant is taken |
-| `add_markers` | bulk; a taken instant is **skipped and counted in warnings** |
+| `add_marker` | one marker; **fails** with `marker.duplicate_time` if the instant is taken. `clip` makes it a clip marker |
+| `add_markers` | bulk; a taken instant is **skipped and counted in warnings**; `clip` sets a default scope for the batch |
 | `set_marker` | rename / recolour / move / set or clear the span (`dur: null`) / comment |
 | `remove_marker` | `ref.missing_marker` when the id is unknown |
 
@@ -122,9 +130,9 @@ is trimmed (the tail side keeps source sync — its `in` advances by exactly wha
 it lost), and a clip spanning the whole range is split in two with the middle
 gone.
 
-Only the target track ripples. Premiere ripples every *targeted* track, but
-there is no track-targeting UI yet; when one lands, the op grows a track list
-rather than changing meaning.
+**Insert now ripples every targeted track**, not only the destination — see
+[Track targeting](#track-targeting). Overwrite still touches nothing else,
+because it changes no timing and therefore breaks no sync.
 
 | code | when |
 |---|---|
@@ -136,13 +144,17 @@ rather than changing meaning.
 
 In the UI the source is the Media-bin selection (Premiere's source-monitor
 clip), held as `sourceMediaId` in the app store — view state, unlike the marks.
-The target track is the selected clip's track when its kind matches, otherwise
-the first unlocked track of the matching kind.
+The destination track is the selected clip's track when its kind matches,
+otherwise the first unlocked track of the matching kind; every other targeted
+track rides along.
 
 ## Track lock and mute
 
-`set_track_props { track, muted?, locked? }` — the op that was missing while
-the toggles in the track header were lying about being on.
+`set_track_props { track, muted?, locked?, solo?, targeted? }` — the op that
+was missing while the toggles in the track header were lying about being on.
+(`solo` and `targeted` arrived in wave 2 on the same op rather than as two more
+ops: they are all "what is this track's state", and one op means one place the
+UI, the MCP schema and the engine agree.)
 
 **Locked** now gates a single helper, `assertUnlocked`, and every mutating op
 routes through it: `add_clip`, `move_clip` (both the source and the destination
@@ -160,7 +172,9 @@ gated by a track lock.
 
 **Muted** was already honoured by the renderer in all five places it iterates
 tracks (frame server, Rust compose path, contact sheet/export video, export
-audio) — it had simply never been reachable, because nothing could set it. On
+audio) — it had simply never been reachable, because nothing could set it.
+(Those five walks now call `trackVisible` / `trackAudible` instead of reading
+`track.muted`, so solo reaches them too; see [Solo](#solo).) On
 an audio track it means no audio; on a video track it means no picture, which
 is Premiere's "toggle track output" eye rather than a second concept. Golden
 case `goldens/cases/05-track-mute.mjs` pins that: full-frame colour bars over a
@@ -177,3 +191,294 @@ emitted by `summarizeTimeline`: the same additive discipline as the document,
 so a client or a test fixture written before this session still type-checks.
 MCP's `get_timeline`, the desktop host's `get_summary` and the built-in Claude
 panel all read the same function, so markers reached every client for free.
+
+Wave 2 added, on the same terms: `solo` and `targeted` per track, `link` per
+clip (present only when the clip is in a group), and `clip` +
+`sequenceSeconds` on a marker. Markers are now sorted by their **sequence**
+position, so a clip marker sits between the sequence markers it appears
+between on the ruler.
+
+One gap worth naming: `mcp/src/server.ts`'s `timelineDetail` emits its own
+per-track object next to the summary, and that copy still lists only
+`muted`/`locked`. The summary inside the same payload carries solo and
+targeting, so nothing is unreachable — but the duplicate is the reason a field
+can look missing, and it belonged to another owner this session.
+
+---
+
+# Wave 2 — targeting, solo, multi-select, clip markers, linked A/V, heights
+
+Same rules as above: additive to `.sangam` v1 (a project written before this
+session loads unchanged and one written after still validates against every
+earlier consumer), stable ids, rational time. Three new optional document
+fields (`Track.targeted`, `Track.solo`, `Clip.link`), one new optional field on
+an existing entity (`Marker.clip`), two new ops (`link_clips`,
+`unlink_clips`), four new optional op params (`unlinked` on move/trim/split/
+delete) and one thing that is deliberately **not** in the document at all
+(track height).
+
+## Track targeting
+
+```jsonc
+{ "id": "t_A1", "kind": "audio", "name": "A1", "clips": [...],
+  "muted": false, "locked": false, "targeted": true }
+```
+
+**Where it lives: the document — argued the way the marks decision was.**
+Targeting is not a view preference like zoom or the selected tool. It is part
+of the edit in progress, and three things fall out of that:
+
+1. An `insert_edit` issued by **Claude** has to ripple exactly the tracks the
+   user targeted. If targeting lived in React state, no other client of the
+   command API could see it, and the same op would mean two different things
+   depending on who sent it — a direct violation of the one-command-API rule.
+2. A reload must not silently change what an insert will do to the sequence.
+   Losing your targeting on restart is losing an edit decision, not a window
+   layout.
+3. It is per-sequence, not per-person: "A1 is targeted" is meaningless in the
+   next project, so `prefs.ts` is the wrong home too.
+
+Track HEIGHT fails all three tests, which is why it went the other way; see
+[Track height presets](#track-height-presets).
+
+**We merge Premiere's two concepts into one flag, on purpose.** Premiere has
+*track targeting* (which track a source-monitor edit lands on) and *sync lock*
+(which tracks ripple when something ripples elsewhere) as separate toggles.
+Ours means the second: **this track participates in ripples happening
+elsewhere in the sequence.** The destination of a three-point edit is already
+the op's own `track` argument, so keeping them apart would buy a second
+toggle in every 132px track header for a distinction most editors never name,
+while the interlock they actually need — the one that keeps a stacked sequence
+in sync through an insert — is the sync-lock half. `set_track_props
+{ targeted }` sets it; `false` deletes the field rather than persisting a
+default, so "absent" keeps meaning "off".
+
+### What honours it
+
+| op | with targeting |
+|---|---|
+| `insert_edit` | every targeted track is **cut at the insert point** and everything after slides right by the same duration |
+| `delete_clip { ripple: true }` | every targeted track **gives up the same time range** and closes it |
+| `trim_clip { ripple: true }` | same: a lengthening trim opens a gap on the targeted tracks, a shortening trim removes the range |
+| `ramp_speed { ripple: true }` | as above, driven by the ramp's total duration change |
+
+`overwrite_edit` and `slide_clip` are absent from that table because they
+change no timing anywhere — nothing gets out of sync, so nothing needs to
+follow.
+
+**A negative ripple REMOVES the range; it does not merely shift.** This is the
+one design point worth reading twice. When V1 gives up ten seconds, sliding
+A1's later clips ten seconds left would stack them on top of whatever is still
+sitting in those ten seconds — a document that fails its own overlap check, or
+worse, silently doesn't. So a targeted track loses the same range the primary
+lost (`consumeRange`, the function `overwrite_edit` already used) and then
+closes it. A clip spanning the range is split, a clip overlapping an edge is
+trimmed with its source in-point advanced by exactly what it lost, a clip
+inside it goes. The consequence, stated honestly: **a shortening ripple trim
+can leave an extra cut in the music**, because the engine removes a range and
+does not rejoin the halves afterwards. The cut is real and lossless; a merge
+pass is a separate feature.
+
+**A targeted but LOCKED track does not ripple, and says so.** It warns —
+`track A1 is targeted but locked — it did not ripple and is now out of sync` —
+rather than failing the batch. Failing would make a ripple impossible whenever
+any targeted track is locked; moving it anyway would make the lock a lie. The
+warning names the consequence so the user can decide.
+
+**In the UI, targeting IS the kind badge** — the "V"/"A" box at the left of
+the track header, exactly where Premiere puts its V1/A1 target. A fifth icon
+in a 132px header is where a track header stops being readable, and the badge
+was already a per-track label doing nothing else. Targeted reads as white on
+raised, never red (Doc 04 keeps red for the playhead, primary actions,
+recording and Claude).
+
+## Solo
+
+```jsonc
+{ "id": "t_A2", "kind": "audio", "name": "A2", "muted": false, "solo": true }
+```
+
+**Solo is its own flag and never writes `muted`.** That is the whole feature.
+The obvious implementation — mute every other track when you solo one — is the
+classic bug: un-soloing then has nothing to restore from, so it either unmutes
+tracks the user muted on purpose or has to keep a shadow copy of the mute
+state, which is a second source of truth for one fact. Here the renderer
+combines the two flags at read time (`trackVisible` / `trackAudible` in
+`engine/src/timeline.ts`) and nothing is ever overwritten: solo on, solo off,
+and the mute flags are exactly as the user left them. A test asserts precisely
+that sequence.
+
+**Mute wins.** A track that is both muted and soloed contributes nothing.
+"Muted" has to keep meaning muted.
+
+**Scope, per dimension:**
+
+- **Picture** — only a soloed *video* track hides other video. Soloing the
+  music must not black out the programme.
+- **Sound** — a solo *anywhere* silences every track that is not soloed,
+  including the audio riding on video tracks. "Solo the music" that leaves the
+  camera audio playing is not a solo; and a soloed video track owns the mix
+  too, which is After Effects' isolate-the-layer behaviour.
+
+Both rules live in the two helpers, and all five renderer track walks (frame
+server, Rust compose path, contact sheet, export video, export audio) now ask
+the helper instead of reading `track.muted` directly — that was the point of
+extracting them, since a solo is a property of a *different* track and a walk
+that only ever looks at its own track's flag can never see it.
+
+Golden case `goldens/cases/07-track-solo.mjs` pins it: full-frame bars on V2
+over a gradient on V1, **nothing muted**, V1 soloed → the recorded frame must
+be the gradient. The counterfactual was rendered and looked at: with neither
+flag set the frame is colour bars. Note that case 05 (mute) passes either way,
+which is exactly why solo needed its own frame.
+
+## Multi-select
+
+The store holds `selectedClipIds: string[]` (click order) plus a derived
+`selectedClipId` — **the last clip clicked** — kept because the single-clip
+panels (Color, Motion, Templates) are asking a genuinely singular question:
+"which clip am I grading?". Writing `selectedClipIds[0]` in five panels would
+be the same answer five times with five chances to disagree about which member
+of the set it is.
+
+- **Click** replaces the selection · **Cmd/Ctrl-click** toggles one member ·
+  **Shift-click** extends from the anchor across *every* track by time
+  overlap, and puts the anchor last so it stays primary.
+- **Delete** emits one `delete_clip` per member in one batch, **latest clip
+  first** — with `ripple: true` each delete moves what follows, so going right
+  to left means every later op still names a clip at a position nothing has
+  shifted yet.
+- **Dragging** any member moves the whole set: one batch of `move_clip`s at
+  the same delta, ordered by direction (moving right, the rightmost goes
+  first) so no intermediate step of the batch overlaps and trips
+  `track.overlap`.
+- Trimming still applies to the clip whose edge you grabbed. A multi-clip trim
+  has to decide between "same delta" and "same instant" per clip and is worth
+  its own pass.
+- **Marquee is not built.** It is the one gesture here that needs a new
+  pointer surface over the lanes rather than a modifier on an existing one,
+  and the lanes already own drop targeting and body drags.
+
+`get_selection` needed no change — it has always reported an array, and
+`store.tsx` now sends the whole set through `set_selection`.
+
+## Clip markers
+
+```jsonc
+"markers": {
+  "mk_9Fh2": { "id": "mk_9Fh2", "clip": "c_7Kd2", "time": { "num": 3, "den": 1 },
+               "name": "Punch in", "color": "orange" }
+}
+```
+
+**`time` is CLIP-RELATIVE when `clip` is present** — measured from the clip's
+own start, exactly like a keyframe animation — and sequence time when it is
+absent. Nothing converts one into the other implicitly; `time` means what
+`clip` says it means. This is the rule the whole feature exists to enforce: a
+note that says "the punch-in is here" stored in sequence time points at the
+wrong frame the moment anything upstream ripples.
+
+The summary carries both so no client has to know the rule: `atSeconds` is the
+stored number (clip-relative for a clip marker, matching how `animations` is
+already reported) and `sequenceSeconds` is where it currently lands. The
+timeline strip draws clip markers as hollow flags with a foot, at their
+sequence position, so they are visibly a different kind of thing from the
+solid sequence ticks.
+
+**What moves a clip marker, and what deliberately does not:**
+
+| edit | clip markers |
+|---|---|
+| move / ripple / insert upstream | untouched — that is the point |
+| head trim (`trim_clip` edge `in`) | shift by the trim delta; markers pushed before the new start are dropped, counted in warnings |
+| slip | shift by −delta: the footage moved under a stationary clip |
+| split | markers past the cut move to the tail, re-based to it |
+| delete / overwrite consuming the clip | swept, with a warning (a marker whose clip is gone fails referential integrity) |
+| out trim | nothing: the footage under the marker did not move |
+
+Keyframe animations deliberately do **not** follow a head trim or a slip. Same
+storage rule, different anchor: an animation is a motion the layer performs,
+anchored to the layer's own start, while a marker is a note about the
+*footage*. Worth knowing before "fixing" one to match the other.
+
+## Linked A/V
+
+```jsonc
+"clips": {
+  "c_pic": { ..., "link": "lk_3Ka9" },
+  "c_snd": { ..., "link": "lk_3Ka9" }
+}
+```
+
+**A group id, not a pointer to a partner.** A pointer pair stores one fact
+twice and gives it a way to disagree (A says it is linked to B, B says
+nothing), and it cannot express the three-clip case — a camera angle plus two
+mic tracks. A group id is symmetric, and breaking the link is deleting a
+field.
+
+- `link_clips { clips: [...] }` — two or more. Joining a clip to an existing
+  group keeps that group's id (so a third clip does not silently re-key the
+  pair); two different groups merge into the first, with a warning.
+- `unlink_clips { clips: [...] }` — Premiere's Unlink. Naming one clip
+  releases just that one.
+- `move_clip`, `trim_clip`, `split_clip` and `delete_clip` propagate to the
+  partners by re-entering the same op with `unlinked: true`, so the arithmetic
+  lives in exactly one place. A move applies the same **delta**; a trim lands
+  the partner's edge on the same **instant** (a pair trimmed to 4.0s is a pair
+  that both end at 4.0s); a delete takes the group.
+- `unlinked: true` on the op is the per-gesture escape hatch — **Alt-drag** in
+  the timeline. It does not break the link, it skips it once.
+- **Partners do not follow across tracks.** Dragging the picture from V1 to V2
+  moves the sound along the timeline but leaves it on its audio track, where
+  it belongs.
+- **A locked partner fails the whole gesture** (`track.locked`) rather than
+  moving the picture and leaving the sound behind. A silent desync is the one
+  outcome linking exists to prevent.
+- **A split makes two pairs, not a group of four**: the heads keep the
+  original group and the tails share a new one. Otherwise moving the head
+  would drag the tail.
+- **A group of one is swept** at the end of the batch (like the orphaned
+  transitions sweep) — a partner deleted alone leaves a link that is not a
+  link, and rejecting the batch instead would make ordinary edits impossible
+  on linked clips.
+
+**What is NOT built: automatic linking at import.** A file with both streams
+still arrives as one clip on one track; nothing splits it into a V/A pair, so
+today linking is something you (or Claude) do to two existing clips. That is
+an import-path change in files this session did not own, and it is the obvious
+next step.
+
+## Track height presets
+
+Small / medium / large per track, so the audio track you are working on can
+show its waveform without every other lane eating the window.
+
+**View state — `apps/desktop/src/ui/hooks/trackHeights.ts`, localStorage keyed
+by project id + track id.** Run the same three tests targeting passed, and it
+fails all of them: nothing outside the panel drawing the row ever reads a
+height; it changes nothing about the picture, the sound or the timing; and
+putting it in the document would mean every drag of a lane edge dirties the
+project, lands in the undo log, and arrives as a change for anyone else who
+opens the file. It is not a `prefs.ts` user preference either, because "A2 is
+tall" is meaningless in the next project. Storage is best-effort like
+`prefs.ts`: a locked-down environment loses the memory of a height, not the
+ability to set one.
+
+The row height is applied inline on `.tl-row` (clips are absolutely positioned
+with top/bottom insets, so the chips and their waveform strips scale with it).
+Audio rows start shorter than video rows at every preset.
+
+## Test coverage
+
+- `engine/test/timeline-grammar.test.ts` — 28 cases: targeting (default off,
+  insert, ripple delete, ripple trim both directions, locked-but-targeted,
+  round trip), solo (mute never overwritten, mute wins, both scopes, no-op on
+  older documents), clip markers (relative storage through a ripple, per-clip
+  scope, head trim, slip, split, delete, overwrite sweep), linked A/V (group
+  id, move/trim/delete as one, `unlinked`, unlink, split into two pairs,
+  singleton sweep, locked partner).
+- `mcp/test/ops-schema.test.ts` — the new wire fields round-trip into engine
+  ops and the two new ops validate their arity.
+- `apps/desktop/test/timeline-grammar-ui.test.tsx` — 15 cases on the ops the
+  panel sends, plus the heights, which assert the *absence* of an op.
+- `goldens/cases/07-track-solo.mjs` — solo in a rendered frame.

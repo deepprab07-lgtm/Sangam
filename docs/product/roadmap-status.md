@@ -106,7 +106,22 @@ editing off them; and **track lock and mute are real ops** —
 `set_track_props`, with lock gating every mutating op and mute proven by a
 golden frame.
 
-Still open in §4.12: track targeting (V1…Vn targets, so an insert can ripple
-more than the one track), solo, clip markers (they must be clip-relative —
-sequence markers shipped first for that reason), linked A/V with override,
-multi-select, track-height presets, and nesting.
+Also fixed on 1 August 2026 (same file, wave 2): **six more of §4.12**.
+Track targeting is a document flag (`Track.targeted`) that `insert_edit`,
+ripple deletes, ripple trims and speed ramps all honour — and a negative
+ripple takes the same *range* out of a targeted track rather than sliding its
+clips onto each other. Solo is its own flag that never overwrites the mute
+flags it temporarily overrides (golden case `07-track-solo`). Multi-select is
+a real set in the store, with shift/Cmd-click, set deletes ordered right to
+left and set drags in one batch. Clip markers are stored **clip-relative**,
+like animations, and follow head trims, slips and razors. Linked A/V is a
+link-group id on the clip, propagating through move/trim/split/delete with an
+`unlinked` per-gesture override (Alt-drag). Track heights are view state in
+localStorage, argued explicitly against the marks/targeting test.
+
+Still open in §4.12: **marquee selection** (the one multi-select gesture that
+needs its own pointer surface over the lanes), **multi-clip trimming** (the
+set moves and deletes together, but a trim still applies to the edge you
+grabbed), **automatic A/V linking at import** (a file with both streams still
+arrives as one clip — the link ops exist, nothing calls them for you), and
+**nesting** (multiple sequences, which needs a format v2).
