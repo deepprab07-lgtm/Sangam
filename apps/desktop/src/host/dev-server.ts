@@ -23,6 +23,7 @@ import { ProjectSession } from '@sangam/mcp/session';
 import { isCommandError } from '../shared/commands.ts';
 import { applyFfmpegRuntime } from './ffmpeg-runtime.ts';
 import { applyModelEnv } from './models.ts';
+import { applyFontRuntime } from './fonts-runtime.ts';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -192,6 +193,10 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
     // it can actually delete.
     const models = await applyModelEnv();
     console.error(`sangam-host: model weights in ${models.root}`);
+    // The engine finds assets/fonts by walking up from its own compiled
+    // location, which stops being right the moment it is packed into an asar.
+    const fonts = await applyFontRuntime();
+    console.error(`sangam-host: ${fonts.summary}`);
   }
   if (options.projectDir !== undefined && state.session === null) {
     try {

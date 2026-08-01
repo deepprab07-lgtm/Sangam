@@ -1,17 +1,20 @@
 /**
  * Sangam Electron shell entry (CommonJS).
  *
- * HOW TO RUN — electron is deliberately NOT a dependency of this package (the
- * dev container cannot install or launch it; a display is required):
+ * HOW TO RUN:
  *
- *   1. pnpm -C apps/desktop add -D electron        # once, on a real machine
- *   2. pnpm -C apps/desktop build                  # writes dist/ui/index.html
- *   3. pnpm -C apps/desktop electron               # electron electron/main.cjs
+ *   pnpm -C apps/desktop build                     # writes dist/ui/index.html
+ *   pnpm -C apps/desktop electron                  # electron electron/main.cjs
  *
  * Dev flow against the vite dev server instead of the built UI:
  *
  *   pnpm -C apps/desktop dev                       # vite on :5173
  *   SANGAM_DEV_URL=http://localhost:5173 pnpm -C apps/desktop electron
+ *
+ * Headless check of everything in this file (needs xvfb where there is no
+ * display; --no-sandbox is added automatically when running as root):
+ *
+ *   pnpm -C apps/desktop smoke:electron
  *
  * The renderer talks to the engine through window.sangam.invoke (preload.cjs)
  * → ipcMain 'sangam:invoke' → the SAME handler map the HTTP dev host serves.
@@ -108,6 +111,12 @@ async function main() {
   const models = await applyModelEnv();
   console.error(`sangam: model weights in ${models.root}`);
 
+  // The bundled OFL fonts ride in extraResources, outside the asar, because
+  // ffmpeg opens them by path and cannot see inside an archive.
+  const { applyFontRuntime } = await load('fonts-runtime');
+  const fonts = await applyFontRuntime();
+  console.error(`sangam: ${fonts.summary}`);
+
   const state = { session: null };
   const handlers = createHandlers(state);
 
@@ -167,6 +176,23 @@ async function main() {
   app.on('window-all-closed', () => {
     app.quit();
   });
+
+  // Headless self-check (docs/engineering/packaging.md). Everything above this
+  // line needs Electron's app/BrowserWindow to exist, so a vitest run cannot
+  // reach it; SANGAM_SMOKE=<png path> drives the real shell instead and exits
+  // with a verdict. Loaded lazily so a normal launch never touches it.
+  if (process.env.SANGAM_SMOKE) {
+    const { runSmoke } = require('./smoke.cjs');
+    try {
+      const checks = await runSmoke(win, process.env.SANGAM_SMOKE);
+      for (const line of checks) console.error(`sangam-smoke: ok — ${line}`);
+      console.error('sangam-smoke: PASS');
+      app.exit(0);
+    } catch (err) {
+      console.error(`sangam-smoke: FAIL — ${(err && err.message) || String(err)}`);
+      app.exit(1);
+    }
+  }
 }
 
 main().catch((err) => {

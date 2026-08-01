@@ -1,24 +1,34 @@
 # Packaging — what shipping an installer needs, and what exists now
 
-Status: **partly built.** Blockers 1–3 below have working machinery in the
-repo, verified by running it. Blocker 4 (signing) and the installer itself are
-untouched.
+Status: **built and running on Linux; unsigned, and unbuilt on Windows and
+macOS.** Blockers 1–3 have working machinery verified by running it. The
+Electron shell now launches, and `electron-builder` produces an app that
+starts, loads its host out of the asar and paints its UI. Blocker 4 (signing)
+is still untouched, and it is the one that cannot be solved by writing code.
 
-The sentence this file used to carry — "no packaging step has ever run in this
-repo" — is now **false for the host build and the licence check, and still
-true for the installer**: `electron-builder` has never run here, no `.exe` or
-`.dmg` has ever been produced, and Electron itself has still never been
-launched in this container (there is no display, and electron is deliberately
-not a dependency). Nothing below claims otherwise. Where something is
-unverified it says so, in the same paragraph as the claim.
+Two sentences this file used to carry are now false, and are corrected rather
+than quietly deleted:
 
-Today the app runs three ways:
+- *"Electron itself has never been launched in this container."* It has.
+  `pnpm -C apps/desktop smoke:electron` boots the real shell under `xvfb`,
+  drives `window.sangam.invoke` and photographs the window.
+- *"No installer has ever been produced."* `pnpm -C apps/desktop package`
+  produced `release/Sangam-0.0.1-linux-x64.tar.gz` (102 MB) and
+  `release/linux-unpacked/` (279 MB), and the unpacked app passes the same
+  smoke checks as the dev tree.
+
+Still true, and stated where each claim is made below: **no Windows or macOS
+artifact has been produced** (each needs its own runner), **nothing is
+signed**, and **no real LGPL ffmpeg build has been bundled**.
+
+Today the app runs four ways:
 
 | | command | host comes from |
 |---|---|---|
 | dev (everyone) | `pnpm -C apps/desktop dev:all` | TS source, `node --experimental-strip-types` |
 | built host | `pnpm -C apps/desktop build:host && pnpm -C apps/desktop start:host` | `dist/host/*.js`, plain JS |
 | Electron | `pnpm -C apps/desktop electron` | built output when present, else TS source |
+| packaged | `release/linux-unpacked/sangam` | `app.asar/dist/host/*.js` |
 
 ---
 
@@ -61,9 +71,11 @@ byte PNG at 1.0 s that was inspected by eye. It also passed in the harder
 configuration — ffmpeg removed from `PATH` entirely and served only from
 `apps/desktop/vendor/ffmpeg` — which exercises blockers 1 and 2 together.
 
-**Not done.** Electron has never been launched. `main.cjs`'s flavour picking
-is straightforward code with no test behind it, because a test would need
-Electron's `app`/`BrowserWindow`. First run on a real machine is the check.
+**Now verified.** `main.cjs`'s flavour picking used to have no test behind it
+because a test needs Electron's `app`/`BrowserWindow`. It has one now — see
+"The Electron shell runs" below — and the packaged app prints
+`host loaded from …/app.asar/dist/host`, which is the built flavour being
+picked and imported from inside an archive.
 
 ## 2. ffmpeg resolves, and its licence is checked against the binary — DONE
 
@@ -151,13 +163,32 @@ corresponding source**, plus the configure line used), and how to verify it.
 Producing and verifying that build per platform is a release task, not a code
 task. `.gitignore` keeps binaries out of git and the README in.
 
-## 2b. Fonts ship, and are already here
+## 2b. Fonts ship, and now resolve in a packaged app — DONE
 
 `assets/fonts/` carries Noto Sans and Noto Sans Devanagari with `OFL.txt`
 beside them — 1.7 MB, no licence cost, and the reason text renders on a
-machine with no fonts installed. The installer must place them somewhere the
-app can find and point `SANGAM_FONT_DIR` at it; the licence text ships with
-them. Unchanged by this work.
+machine with no fonts installed.
+
+`engine/src/render/fonts.ts` finds that directory by walking up three levels
+from its own compiled location. That is right in a checkout and **wrong the
+moment the engine is packed**, where the same walk lands on
+`app.asar/node_modules/@sangam/assets/fonts`. The resolver always documented
+the escape hatch (`SANGAM_FONT_DIR`); `src/host/fonts-runtime.ts` is the piece
+that sets it, resolved once at boot beside `applyFfmpegRuntime()` and
+`applyModelEnv()` and for the same reason — an env var is the only channel the
+engine, the host and the Python worker already share.
+
+Order: `SANGAM_FONT_DIR` if the user set it (someone who pointed it at their
+own collection meant it) → `$resourcesPath/fonts` (where `extraResources`
+writes them, OUTSIDE the asar because ffmpeg opens the file by path and cannot
+read an archive) → the repo's `assets/fonts`. **Missing is a normal state**: the
+resolver falls back to a system face and reports the substitution, so the
+runtime says so at boot rather than letting an export discover it.
+
+Verified in the packaged app, which printed
+`fonts from resources (…/release/linux-unpacked/resources/fonts)`. Five unit
+tests in `apps/desktop/test/fonts-runtime.test.ts` cover the order, the
+idempotence and the missing case.
 
 ## 3. Model storage: where, what, how big, and delete — DONE (no UI)
 
@@ -230,6 +261,106 @@ Neither `list_models` nor `delete_model` is an MCP tool. They are machine
 state, not project state, and Doc 02's tool budget is already at 39/34 — the
 same reasoning that kept `get_waveform` and `create_template` UI-only.
 
+## 3b. The Electron shell runs, and there is a check that proves it — DONE
+
+**What exists.** `electron/smoke.cjs` + `apps/desktop/scripts/smoke-electron.mjs`.
+
+Everything in `main.cjs` needs Electron's `app`/`BrowserWindow` to exist, so
+`main.cjs` exits immediately when it is not being run BY Electron — which is
+exactly why `host-flavour.cjs` was split out, and why the rest of the shell
+(the preload bridge, `ipcMain`, the window, `loadFile`) had no test at all.
+
+The checks are a **hook inside `main.cjs`**, not a second entry point. A
+parallel `smoke-main.cjs` that built its own window and handler map could pass
+while the entry point users actually run was broken — the two-paths failure
+Doc 02's one-command-API rule exists to prevent. It also means the same checks
+run against the packaged binary, which has no scripts, only the app.
+
+What it checks, in order, and why each one is separate:
+
+1. `window.sangam.invoke` exists — otherwise every failure below reports the
+   wrong cause.
+2. `check_health` **through the renderer's own bridge**, not through the
+   handler map in the main process. Going the long way round is the point: it
+   exercises `contextIsolation`, `preload.cjs`, the `sangam:invoke` channel
+   and the JSON round trip.
+3. `create_project` → `apply_edits` → `get_summary`, all over IPC, with the
+   read observing the write. That is the window and the HTTP command API
+   sharing ONE session, which is what the single flavour pick is for.
+4. **The UI mounted** — `#root` has children and the body has text.
+5. **The window painted** — distinct colours counted in the raw bitmap, and a
+   PNG written so a human can look at it. Separate from (4) because a
+   stylesheet that failed to load leaves a mounted tree drawing nothing.
+
+`pnpm -C apps/desktop smoke:electron` runs it on the dev tree,
+`smoke:packaged` on `release/linux-unpacked/`. Both are CI jobs
+(`installer`), and both upload their screenshot.
+
+**It found a real bug on its first run.** Every check up to (3) passed, the IPC
+bridge answered, and the window was a blank slab of `#0E0F12`. Cause: vite
+emits **absolute** asset URLs by default (`/assets/index-xxxx.js`), and
+Electron loads the built UI with `loadFile`, i.e. over `file://`, where that
+resolves to `file:///assets/…` — off the filesystem root. `base: './'` in
+`vite.config.ts` fixes it, and costs nothing in dev because the dev server
+serves from `/` either way. **This would have shipped as a blank window**, and
+no unit test in this repo could have caught it.
+
+The second finding was in the harness rather than the app: `xvfb-run` folds
+the command's stderr into stdout, so a runner that reads only `child.stderr`
+sees nothing and calls a passing smoke a failure. It reads both now — and uses
+`process.exitCode` rather than `process.exit`, because writing to a pipe is
+asynchronous and `process.exit` throws away the diagnostic dump exactly when
+it is needed.
+
+**Container caveats, so nobody mistakes them for breakage.** Chromium prints
+`Failed to connect to the bus` and `Exiting GPU process due to errors during
+initialization` where there is no dbus and no GPU; both are noise. Running as
+root additionally needs `--no-sandbox`, which the script adds only when
+`getuid() === 0` — dropping the sandbox unconditionally would weaken every
+developer's run to suit CI.
+
+## 3c. The installer — BUILT ON LINUX
+
+**What exists.** `apps/desktop/electron-builder.yml`, and `electron` +
+`electron-builder` as real devDependencies.
+
+`pnpm -C apps/desktop package:dir` writes `release/linux-unpacked/`;
+`package` also produces `release/Sangam-0.0.1-linux-x64.tar.gz`. Both have
+been run here, and the unpacked app passes `smoke:packaged`.
+
+The decisions in the file:
+
+- **`files` is an allow-list**, not the default catch-all. The default sweeps
+  `src/`, `test/` and every tsconfig into the asar — bloat, and the
+  TypeScript sources of a closed app shipped to every user.
+- **React, ReactDOM and lucide-react moved to `devDependencies`.** They are
+  renderer libraries that vite has already bundled into `dist/ui`; leaving
+  them in `dependencies` made electron-builder pack a second copy. The asar
+  went from **41 MB to 15 MB**, 20 MB of which was lucide-react's per-icon
+  ES modules. The main process imports none of them, so devDependencies is
+  the honest classification, not a trick.
+- **`extraResources` for fonts and ffmpeg, outside the asar**, because both
+  are opened by *path* by a process that cannot read an archive: ffmpeg is a
+  child process, and the fonts are handed to its `drawtext` filter.
+  `vendor/ffmpeg` is git-ignored and empty in a checkout, so a normal build
+  simply omits it; the release pipeline puts a verified LGPL build there and
+  `pnpm check:ffmpeg` (no `--any`) fails the build if it is missing or GPL.
+- **`artifactName` is set** because the default is `${name}`, which here is
+  the *scoped* package name — the first archive landed at
+  `release/@sangam/desktop-0.0.1.tar.gz`, inside a directory named after the
+  npm scope. Same reason `linux.executableName: sangam` exists: without it the
+  binary is called `@sangamdesktop`.
+- **AppImage and deb are deliberately not in the default target list.** Both
+  make electron-builder download extra tooling at build time, turning an
+  offline build into a network failure. They belong in the release pipeline,
+  where the download is expected.
+
+**Not done, and each is a runner or a purchase, not code.** No Windows
+(`nsis`) or macOS (`dmg`) artifact has been produced — those target blocks are
+written from the documented option set, not from a green build. Nothing is
+signed. No real LGPL ffmpeg has been bundled, so the shipped app currently
+finds ffmpeg on `PATH` like a developer's does.
+
 ## 4. Signing, or the app is a virus — NOT STARTED
 
 Unsigned Electron apps get SmartScreen on Windows and refuse to open on macOS.
@@ -237,20 +368,16 @@ This costs money and lead time (an EV certificate and an Apple Developer
 account), and it is the one item on this list that cannot be solved by writing
 code, so it should be started early and in parallel.
 
-## The installer itself — NOT STARTED
+## The installer itself — see §3c
 
-No `electron-builder` (or Forge, or Tauri) configuration exists. Writing one
-that has never run would be worse than nothing: it would read as done. What it
-will need, from the work above:
-
-- `extraResources` placing the LGPL ffmpeg bundle at `$resourcesPath/ffmpeg` —
-  the resolver already looks there;
-- `assets/fonts/` placed and `SANGAM_FONT_DIR` pointed at it;
-- `dist/ui` and `dist/host` both packed, with `SANGAM_HOST_FROM` unset so the
-  built host is chosen automatically;
-- the release pipeline running `pnpm -C apps/desktop check:ffmpeg` (no
-  `--any`) before it produces anything, and failing the build on a GPL bundle;
-- Electron added as a real dependency, which has never been installed here.
+Built on Linux, verified by running the packed app. The four items this
+section used to list as prerequisites are all done: `extraResources` places
+the ffmpeg bundle where the resolver looks, `assets/fonts` is placed and
+`SANGAM_FONT_DIR` is pointed at it by `fonts-runtime.ts`, `dist/ui` and
+`dist/host` are both packed with `SANGAM_HOST_FROM` unset, and Electron is a
+real dependency. The fifth — the release pipeline gating on
+`pnpm -C apps/desktop check:ffmpeg` without `--any` — is a pipeline that does
+not exist yet, because there is nothing to sign or publish.
 
 ## Not blockers, but decide before 1.0
 
@@ -264,11 +391,15 @@ will need, from the work above:
 
 ## What is unverified, and why
 
-- **Electron has never launched here.** No display, and electron is not a
-  dependency. `main.cjs`'s built-vs-source pick, the IPC bridge and the window
-  are unexercised code. First run on a real machine is the check.
-- **No installer has ever been produced.** No electron-builder config exists
-  to run.
+- **No Windows or macOS artifact has been produced.** Each needs its own
+  runner. The `win`/`mac` blocks in `electron-builder.yml` are written from
+  the documented option set and have never been executed.
+- **Nothing is signed**, so the Windows build gets SmartScreen and the macOS
+  build will not open.
+- **The app has only run headless**, under `xvfb` with the GPU process
+  failing to start. Menus, native dialogs, window chrome, HiDPI and
+  hardware-accelerated video decode are all unexercised. First run on a real
+  desktop is still the check for those.
 - **No real LGPL ffmpeg has been resolved.** The bundle path was proven with a
   stand-in: two shell scripts reporting a chosen `configuration:` line and
   delegating to the system binary. That exercises resolution, classification,
@@ -282,10 +413,14 @@ will need, from the work above:
 
 ## The order that still makes sense
 
-1. ~~Compile the host to JS~~ — done; prove Electron runs against the built
-   output on a real machine.
-2. ~~Resolve and licence-check ffmpeg~~ — done; **produce and verify a real
+1. ~~Compile the host to JS~~ — done, and proven from inside an asar.
+2. ~~Prove Electron runs against the built output~~ — done headless; **run it
+   on a real Windows and macOS desktop**, where the window chrome, menus and
+   native dialogs are exercised for the first time.
+3. ~~Resolve and licence-check ffmpeg~~ — done; **produce and verify a real
    LGPL build per platform**, with its licence text and source offer.
-3. ~~Model storage, accounting and delete~~ — done; **add the setup-screen UI**
+4. ~~Model storage, accounting and delete~~ — done; **add the setup-screen UI**
    on top of `list_models` / `delete_model`.
-4. Signing, then installers, then updates.
+5. ~~An electron-builder config that has actually run~~ — done on Linux;
+   **produce the Windows and macOS artifacts** on their own runners.
+6. Signing, then published installers, then updates.

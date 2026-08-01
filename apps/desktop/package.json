@@ -2,6 +2,11 @@
   "name": "@sangam/desktop",
   "version": "0.0.1",
   "description": "Sangam desktop app: Premiere-grammar editor UI + built-in Claude panel over the shared command API",
+  "author": "Sangam",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/deepprab07-lgtm/Sangam.git"
+  },
   "type": "module",
   "private": true,
   "scripts": {
@@ -14,17 +19,18 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.host.json --noEmit",
     "test": "vitest run --passWithNoTests",
     "smoke:host": "node scripts/smoke-built-host.mjs",
+    "smoke:electron": "node scripts/smoke-electron.mjs",
+    "smoke:packaged": "node scripts/smoke-electron.mjs --packaged",
     "check:ffmpeg": "node scripts/check-ffmpeg-bundle.mjs",
     "check:models": "node scripts/models-cli.mjs list",
-    "electron": "electron electron/main.cjs"
+    "electron": "electron electron/main.cjs",
+    "package:dir": "electron-builder --dir --config electron-builder.yml",
+    "package": "electron-builder --config electron-builder.yml"
   },
   "dependencies": {
     "@sangam/engine": "workspace:*",
     "@sangam/formats": "workspace:*",
-    "@sangam/mcp": "workspace:*",
-    "lucide-react": "^0.460.0",
-    "react": "^18.3.0",
-    "react-dom": "^18.3.0"
+    "@sangam/mcp": "workspace:*"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.1",
@@ -33,10 +39,16 @@
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",
+    "electron": "^33.4.11",
+    "electron-builder": "^25.1.8",
     "jsdom": "^25.0.0",
+    "lucide-react": "^0.460.0",
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
     "tsx": "^4.23.1",
     "typescript": "^5.6.0",
     "vite": "^6.0.0",
     "vitest": "^3.0.0"
-  }
+  },
+  "main": "electron/main.cjs"
 }

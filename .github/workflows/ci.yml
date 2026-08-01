@@ -50,6 +50,42 @@ jobs:
       - name: Report the resolved ffmpeg
         run: node apps/desktop/scripts/check-ffmpeg-bundle.mjs --any
 
+  installer:
+    name: Installer (Electron shell + electron-builder)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg and a virtual display
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg xvfb
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      # Everything in electron/main.cjs needs Electron's app/BrowserWindow to
+      # exist, so no vitest run can reach it. This boots the real shell under
+      # xvfb and drives window.sangam.invoke — the preload bridge, ipcMain,
+      # the built-vs-source host pick, and that the window actually paints.
+      - name: Electron shell boots and the UI paints
+        run: pnpm -C apps/desktop smoke:electron
+      # Then pack it and run the SAME checks against the packed app, which is
+      # the only way to catch what breaks after packing: the host failing to
+      # import out of the asar, resources not where the resolvers look, an
+      # allow-list that dropped a needed file.
+      - name: Package (unpacked) and smoke the packaged app
+        run: |
+          pnpm -C apps/desktop package:dir
+          pnpm -C apps/desktop smoke:packaged
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: electron-screenshots
+          path: apps/desktop/dist/smoke-electron*.png
+          if-no-files-found: warn
+
   python:
     name: Python (ai-worker)
     runs-on: ubuntu-latest

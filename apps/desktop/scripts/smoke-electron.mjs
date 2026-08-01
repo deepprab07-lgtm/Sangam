@@ -1,0 +1,159 @@
+#!/usr/bin/env node
+/**
+ * Boot the real Electron shell and check it works — the counterpart to
+ * scripts/smoke-built-host.mjs, which proves the same command API over HTTP
+ * with no window.
+ *
+ *   pnpm -C apps/desktop smoke:electron              # the dev tree
+ *   pnpm -C apps/desktop smoke:electron --packaged   # release/linux-unpacked
+ *
+ * What it proves that nothing else does: the preload bridge, contextIsolation,
+ * the 'sangam:invoke' ipcMain channel, the built-vs-source host pick actually
+ * loading, and that the window paints. The checks live in electron/smoke.cjs
+ * and run INSIDE the shell, because that is the only place window.sangam
+ * exists; this file's job is to launch it correctly and report.
+ *
+ * `--packaged` runs the SAME checks against the electron-builder output
+ * instead, which is the only way to catch the class of bug that appears only
+ * after packing: the host failing to import out of an asar, `resourcesPath`
+ * assets not being where the resolvers look, an allow-list in
+ * electron-builder.yml that dropped a file the app needs. It is why the
+ * checks are a hook inside main.cjs rather than a separate harness — the
+ * packaged binary has no scripts, only the app.
+ *
+ * HEADLESS. Electron needs an X display; on a machine without one (CI, this
+ * container) `xvfb-run` supplies a virtual one. Running as root additionally
+ * needs --no-sandbox, which Chromium refuses to assume for you. Both are
+ * detected rather than demanded, so on a developer's laptop this is just
+ * "launch it".
+ *
+ * The dbus, GPU-process and viz errors Chromium prints in a container are
+ * expected noise and are NOT failures — the verdict is the smoke line.
+ */
+
+import { spawn } from 'node:child_process';
+import { access, mkdir } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const APP_DIR = resolve(fileURLToPath(new URL('..', import.meta.url)));
+const MAIN = join(APP_DIR, 'electron', 'main.cjs');
+const PACKAGED = join(APP_DIR, 'release', 'linux-unpacked', 'sangam');
+const packaged = process.argv.includes('--packaged');
+const SHOT = join(APP_DIR, 'dist', packaged ? 'smoke-electron-packaged.png' : 'smoke-electron.png');
+const TIMEOUT_MS = 120_000;
+
+async function exists(path) {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function onPath(command) {
+  return new Promise((resolvePromise) => {
+    const probe = spawn(command, ['--help'], { stdio: 'ignore' });
+    probe.on('error', () => resolvePromise(false));
+    probe.on('close', () => resolvePromise(true));
+  });
+}
+
+const electronBin = packaged ? PACKAGED : join(APP_DIR, 'node_modules', '.bin', 'electron');
+if (!(await exists(electronBin))) {
+  console.error(
+    packaged
+      ? `${PACKAGED} is missing — package it first:\n  pnpm -C apps/desktop package:dir`
+      : 'electron is not installed here. This check needs it:\n  pnpm -C apps/desktop add -D electron',
+  );
+  process.exit(1);
+}
+
+// Only the dev tree loads the UI off disk by path; the packaged app carries
+// its own copy inside the asar, where this check cannot see it.
+const uiEntry = join(APP_DIR, 'dist', 'ui', 'index.html');
+if (!packaged && !(await exists(uiEntry))) {
+  console.error(`${uiEntry} is missing — build the app first:\n  pnpm -C apps/desktop build`);
+  process.exit(1);
+}
+
+await mkdir(dirname(SHOT), { recursive: true });
+
+// A display, one way or another.
+const headless = !process.env.DISPLAY;
+const useXvfb = headless && (await onPath('xvfb-run'));
+if (headless && !useXvfb) {
+  console.error(
+    'no DISPLAY and no xvfb-run — Electron cannot open a window.\n' +
+      'Install xvfb (apt-get install xvfb) or run this on a desktop session.',
+  );
+  process.exit(1);
+}
+
+// Chromium refuses its sandbox as root and says so fatally. Only pass the
+// flag when we really are root: dropping the sandbox unconditionally would
+// weaken every developer's run to suit CI.
+const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+// The packaged binary IS the app — it takes no entry-point argument.
+const electronArgs = [...(packaged ? [] : [MAIN]), ...(asRoot ? ['--no-sandbox'] : [])];
+const command = useXvfb ? 'xvfb-run' : electronBin;
+const args = useXvfb ? ['-a', electronBin, ...electronArgs] : electronArgs;
+
+console.error(`smoke-electron: ${command} ${args.join(' ')}`);
+
+const child = spawn(command, args, {
+  cwd: APP_DIR,
+  env: {
+    ...process.env,
+    SANGAM_SMOKE: SHOT,
+    // The window's own HTTP command API would collide with a dev host already
+    // on 5175. The smoke drives IPC, not HTTP, so it does not need it.
+    SANGAM_NO_HTTP: '1',
+  },
+  // BOTH streams piped, and the verdict is looked for in BOTH: xvfb-run
+  // folds the command's stderr into stdout, so a run that reads only
+  // child.stderr sees nothing at all and calls a passing smoke a failure.
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+let output = '';
+function collect(stream) {
+  stream.on('data', (chunk) => {
+    const text = String(chunk);
+    output += text;
+    // Pass our own lines through live; Chromium's dbus/GPU noise stays buried
+    // unless the run fails, when all of it is printed.
+    for (const line of text.split('\n')) {
+      if (line.startsWith('sangam')) console.error(line);
+    }
+  });
+}
+collect(child.stdout);
+collect(child.stderr);
+
+const timer = setTimeout(() => {
+  console.error(`smoke-electron: no verdict after ${TIMEOUT_MS / 1000}s — killing it`);
+  child.kill('SIGKILL');
+}, TIMEOUT_MS);
+
+const code = await new Promise((resolvePromise) => {
+  child.on('error', (err) => {
+    console.error(`smoke-electron: could not launch: ${err.message}`);
+    resolvePromise(1);
+  });
+  child.on('close', (exitCode) => resolvePromise(exitCode ?? 1));
+});
+clearTimeout(timer);
+
+if (code === 0 && output.includes('sangam-smoke: PASS')) {
+  console.error(`smoke-electron: PASS — screenshot at ${SHOT}`);
+  process.exitCode = 0;
+} else {
+  // process.exitCode, not process.exit: writing to a pipe is asynchronous and
+  // process.exit() truncates it, so the diagnostic dump this line promises
+  // would be thrown away exactly when it is needed.
+  console.error(`smoke-electron: FAIL (exit ${code}). Full output follows.\n`);
+  console.error(output);
+  process.exitCode = 1;
+}

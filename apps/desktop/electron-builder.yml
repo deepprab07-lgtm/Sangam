@@ -1,0 +1,97 @@
+# Installer configuration. See docs/engineering/packaging.md for what each
+# choice is for; this file only says WHAT, the doc says WHY.
+#
+# Run it:  pnpm -C apps/desktop package        (this platform, unpacked + archive)
+#          pnpm -C apps/desktop package:dir    (unpacked only — fastest check)
+#
+# Everything here has been executed on Linux in CI. The Windows and macOS
+# target blocks have NOT been run: producing those needs their own runners,
+# and signing needs certificates nobody has bought yet. They are written from
+# the documented option set, not from a green build, and packaging.md says so
+# in the same words.
+
+appId: com.sangam.editor
+productName: Sangam
+copyright: Copyright © 2026 Sangam
+
+directories:
+  output: release
+  buildResources: build
+
+# The default is ${name}, which here is the SCOPED package name — so the
+# archive landed at `release/@sangam/desktop-0.0.1.tar.gz`, i.e. inside a
+# directory named after the npm scope. Name releases after the product.
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+# WHAT GETS PACKED. An allow-list, not the default catch-all: the default
+# sweeps src/, test/, tsconfigs and every dev dependency into the asar, which
+# both bloats the download and ships the TypeScript sources of a closed app.
+#
+# dist/ui and dist/host are the two build outputs (vite and tsc). dist/shared
+# is the command-API contract the host imports. electron/ is this shell.
+files:
+  - dist/ui/**/*
+  - dist/host/**/*
+  - dist/shared/**/*
+  - electron/**/*
+  - package.json
+  # Workspace dependencies. pnpm symlinks these into node_modules; electron-
+  # builder follows the link and packs the real directory. Only the compiled
+  # dist/ of each — the sources are not shipped.
+  - '!node_modules/@sangam/*/src/**'
+  - '!node_modules/@sangam/*/test/**'
+  - '!node_modules/@sangam/*/tsconfig*.json'
+
+# OUTSIDE THE ASAR, because both are opened by PATH by processes that cannot
+# read an archive: ffmpeg is spawned as a child, and the fonts are handed to
+# ffmpeg's drawtext by absolute path.
+#
+# `from` paths are relative to this file (apps/desktop). vendor/ffmpeg is
+# git-ignored and empty in a checkout — the release pipeline puts a verified
+# LGPL build there first, and `pnpm check:ffmpeg` (no --any) fails the build if
+# it is missing or GPL.
+extraResources:
+  - from: ../../assets/fonts
+    to: fonts
+    filter: ['**/*.ttf', 'OFL.txt']
+  - from: vendor/ffmpeg
+    to: ffmpeg
+    filter: ['**/*', '!README.md']
+
+asar: true
+# The engine spawns ffmpeg and reads .cube/.ttf files by path; nothing it
+# needs lives inside the archive, so no unpack rules are required. If that
+# changes, add asarUnpack rather than turning asar off.
+
+linux:
+  # Without this the binary is named after the package (`@sangamdesktop`),
+  # which is both ugly on a menu and awkward to type in a shell.
+  executableName: sangam
+  category: AudioVideo
+  synopsis: AI-native video editor with a Premiere-grammar timeline
+  target:
+    - dir
+    - tar.gz
+  # AppImage and deb are deliberately absent from the default target list:
+  # both make electron-builder download extra tooling at build time, which
+  # turns an offline build into a network failure. Add them in the release
+  # pipeline, where the download is expected.
+
+win:
+  target:
+    - nsis
+  # signtool settings intentionally absent — see packaging.md §4. An unsigned
+  # NSIS installer builds fine and gets SmartScreen; wiring a certificate here
+  # before one exists would only produce a config that cannot run.
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+
+mac:
+  category: public.app-category.video
+  target:
+    - dmg
+  # Hardened runtime + notarization need an Apple Developer account. Until
+  # then the honest state is an unsigned build that macOS refuses to open.

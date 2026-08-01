@@ -21,3 +21,7 @@ dev-project/
 # release. Only the README that says what goes here is tracked.
 apps/desktop/vendor/ffmpeg/*
 !apps/desktop/vendor/ffmpeg/README.md
+
+# electron-builder output (apps/desktop/release/): a 280 MB unpacked app and
+# its archives, rebuilt from source by `pnpm -C apps/desktop package`.
+apps/desktop/release/

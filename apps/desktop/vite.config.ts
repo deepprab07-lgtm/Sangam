@@ -23,7 +23,18 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist/ui',
+    // RELATIVE asset URLs, or the packaged app is a blank window. Electron
+    // loads the built UI with `loadFile`, i.e. over `file://`, where vite's
+    // default absolute `/assets/index-xxxx.js` resolves to `file:///assets/…`
+    // — off the filesystem root, nowhere near the app. The dev server serves
+    // from `/` either way, so this costs nothing there.
+    //
+    // Found by actually launching Electron (scripts/smoke-electron.mjs): every
+    // test passed, the IPC bridge answered, and the window rendered nothing
+    // but the background colour.
+    assetsDir: 'assets',
   },
+  base: './',
   test: {
     environment: 'jsdom',
   },
