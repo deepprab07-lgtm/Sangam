@@ -53,9 +53,23 @@ The second gate is the one that catches a clip drawn in the wrong place.
 | `10-transition` | a transition is centred on the cut and really mixes two shots |
 | `11-color-grade` | a slider moves the picture in the direction it claims |
 | `12-transform` | scale and rotation actually reach the layer — the second bug that shipped |
+| `13-real-footage` | the same renderer against REAL material: 1916 wide, 24 fps, a dark scene |
 
 Uncovered, and worth adding when someone touches them: speed ramps,
 adjustment layers, shape layers, and the Ultra Key.
+
+## The real clip, and why the synthetic sources stay
+
+`assets/sample/mountain-road.mp4` is available to any case as `sample.mp4`, and
+new cases should reach for it: it is 1916 wide (not 1920), 24 fps (not 30), and
+a dark night scene with fine detail — three things a `testsrc2` pattern cannot
+be.
+
+The synthetic sources are NOT going away, because they do a different job.
+`09-blend-modes` exists to catch an operand swap, and a swap is unmistakable
+over colour bars and invisible over a night sky. A case that cannot be READ
+when it fails is not worth recording. So: real footage where the point is
+realism, a diagnostic pattern where the point is diagnosis, and both in the net.
 
 ## Adding a case
 

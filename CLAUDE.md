@@ -363,6 +363,21 @@ Hard-won, and not obvious from the code:
 - **Report what you cannot do; never approximate silently.** Coded errors and
   warning lists are part of the deliverable, not decoration — `export_otio`'s
   drop list and `import_captions`' estimate warning are the pattern.
+- **`assets/sample/mountain-road.mp4` is THE test video. Use it.** Prabhdeep
+  supplied it and asked for it by default, and it is chosen adversarially:
+  **1916 wide, not 1920** (catches even-dimension assumptions — `yuv420p` needs
+  both axes even and the fit/pad/crop arithmetic rounds), **24 fps, not 30**
+  (every other test runs 30 into 30, so the conform path only ever agreed with
+  itself), and a dark night scene with fine detail where banding and a wrong
+  matrix show up and a lavfi ramp shows nothing. Resolve it through
+  `sampleMediaPath()` — never hard-code the path. `goldens/cases/13-real-footage.mjs`
+  and `engine/test/sample-media.test.ts` are the pattern.
+  Two things it cannot test: **it has no audio track**, so captions,
+  transcription, ducking, beats and the audio half of an export still need real
+  creator audio; and where a case has to be *diagnostic* rather than realistic
+  — blend operand order is obvious over colour bars and invisible over a night
+  sky — the synthetic `testsrc2`/`gradients` sources stay. Add the real clip
+  alongside them, do not replace them.
 - **A capability no document names does not exist.** Not to a reader, and not
   to Claude. An external review listed fifteen shipping features as gaps —
   ripple trim, marker CRUD, LUTs, proxies, `.sgt` templates — because nothing

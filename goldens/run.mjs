@@ -15,7 +15,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ProjectStore, FfmpegRenderer, importMedia } from '@sangam/engine';
+import { ProjectStore, FfmpegRenderer, importMedia, sampleMediaPath } from '@sangam/engine';
 import { fromSeconds } from '@sangam/formats';
 
 const execFileAsync = promisify(execFile);
@@ -95,6 +95,19 @@ const SOURCES = {
   ],
 };
 
+/**
+ * The real clip, available to any case as `sample.mp4`.
+ *
+ * Synthetic bars and gradients stay because they are DIAGNOSTIC — a blend
+ * operand swap is obvious over colour bars and invisible over a night sky, and
+ * a case that cannot be read when it fails is not worth recording. But a net
+ * made only of synthetic frames never sees what real footage does to a
+ * renderer: 1916 is not 1920, 24 fps is not 30, and a dark scene with fine
+ * detail bands where a lavfi ramp does not.
+ *
+ * It is committed to the repo, so it is at least as deterministic as a
+ * regenerated lavfi source — more so, since nothing re-encodes it.
+ */
 async function ensureSources(dir) {
   await mkdir(dir, { recursive: true });
   const paths = {};
@@ -105,6 +118,8 @@ async function ensureSources(dir) {
     }
     paths[name] = path;
   }
+  const sample = sampleMediaPath();
+  if (existsSync(sample)) paths['sample.mp4'] = sample;
   return paths;
 }
 
