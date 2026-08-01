@@ -201,3 +201,97 @@ function setUiLanguageAttributeOnly(lang: 'en' | 'hi' | 'hi-Latn'): void {
   const root = globalThis.document?.documentElement;
   if (root !== undefined) root.lang = lang === 'hi-Latn' ? 'hi-Latn' : lang;
 }
+
+/**
+ * Recent projects — the list the first-run panel offers, and the source of
+ * "reopen what I had open last time".
+ *
+ * PERSON-SCOPED, so it sits here beside the language and UI-scale settings
+ * rather than in a project (a project cannot remember the projects you had
+ * before it) or in the host (which is one process per launch and is also the
+ * thing a second window would share). Doc 02's document rules reserve
+ * `.sangam` for the edit itself, and "which folders I have opened" is not part
+ * of anyone's edit.
+ *
+ * What is stored is only a path, a name and a timestamp. WHETHER THE FOLDER
+ * STILL EXISTS IS NOT STORED and is never assumed: a browser cannot stat a
+ * directory, so the panel asks the host (`probe_project_dirs`) and prunes on
+ * the answer. When that check cannot run, the list is shown with the check
+ * admitted as missing rather than silently trusted or silently emptied.
+ */
+export interface RecentProject {
+  /** Absolute path, exactly as the HOST resolved it — never as typed. */
+  directory: string;
+  name: string;
+  /** ms since the epoch, when it was last opened here. */
+  openedAt: number;
+}
+
+/** Enough to choose from, few enough to read at a glance. */
+export const MAX_RECENT_PROJECTS = 8;
+
+/**
+ * Trailing separators only — no case folding and no `..` resolution.
+ *
+ * The paths in this list come back from `create_project` / `open_project`,
+ * which return what the host resolved, so they are already canonical. Guessing
+ * further here (lower-casing for Windows, say) would make the browser's idea
+ * of identity differ from the host's, and the host is the one that opens files.
+ */
+function samePath(a: string, b: string): boolean {
+  const trim = (p: string): string => p.replace(/[\\/]+$/, '');
+  return trim(a) === trim(b);
+}
+
+export function getRecentProjects(): RecentProject[] {
+  const raw = read(KEYS.recentProjects);
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (e): e is RecentProject =>
+          typeof e === 'object' &&
+          e !== null &&
+          typeof (e as RecentProject).directory === 'string' &&
+          (e as RecentProject).directory !== '',
+      )
+      .map((e) => ({
+        directory: e.directory,
+        name: typeof e.name === 'string' && e.name !== '' ? e.name : e.directory,
+        openedAt: typeof e.openedAt === 'number' && Number.isFinite(e.openedAt) ? e.openedAt : 0,
+      }))
+      .sort((a, b) => b.openedAt - a.openedAt)
+      .slice(0, MAX_RECENT_PROJECTS);
+  } catch {
+    // A hand-edited or half-written value costs the list, never the app.
+    return [];
+  }
+}
+
+/** Move a project to the front of the list (or add it). Call after it opens. */
+export function rememberProject(entry: { directory: string; name: string }): void {
+  const rest = getRecentProjects().filter((e) => !samePath(e.directory, entry.directory));
+  const next: RecentProject[] = [
+    { directory: entry.directory, name: entry.name, openedAt: Date.now() },
+    ...rest,
+  ].slice(0, MAX_RECENT_PROJECTS);
+  write(KEYS.recentProjects, JSON.stringify(next));
+  announce();
+}
+
+/** Drop one entry — a folder that is gone, or one the user removed by hand. */
+export function forgetProject(directory: string): void {
+  const next = getRecentProjects().filter((e) => !samePath(e.directory, directory));
+  write(KEYS.recentProjects, JSON.stringify(next));
+  announce();
+}
+
+/**
+ * The project to reopen at boot, or null. Just the newest entry — the list is
+ * kept in open order, so "last" needs no second piece of state.
+ */
+export function lastProject(): RecentProject | null {
+  return getRecentProjects()[0] ?? null;
+}

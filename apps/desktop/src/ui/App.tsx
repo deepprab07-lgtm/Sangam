@@ -17,6 +17,9 @@ import { ExportWorkspace } from './panels/ExportWorkspace.tsx';
 import { ColorWorkspace } from './panels/ColorWorkspace.tsx';
 import { MotionWorkspace } from './panels/MotionWorkspace.tsx';
 import { MediaWorkspace } from './panels/MediaWorkspace.tsx';
+import { FirstRun } from './panels/FirstRun.tsx';
+import { useStartup } from './hooks/useStartup.ts';
+import { useShellInfo } from './shell.ts';
 
 /** All seven workspaces of Doc 04 §3 are real. */
 const WORKSPACES = ['Media', 'Edit', 'Motion', 'Color', 'Captions', 'AI Tools', 'Export'] as const;
@@ -34,31 +37,56 @@ const WORKSPACE_KEY: Record<Workspace, StringKey> = {
 };
 
 /**
- * Setup banner: everything in the UI is disabled until the engine host is
- * reachable AND a project is open, so say which of the two is missing and the
- * exact command that fixes it — instead of a wall of silently greyed inputs.
+ * The two states in which the editor cannot be used, and what each gets.
+ *
+ *   host down    → a banner. It is a transport failure, and in practice a
+ *                  BROWSER-DEV one: the Electron window reaches the engine
+ *                  over IPC in its own process, and main.cjs turns every
+ *                  handler failure into an error envelope, so "the host is not
+ *                  running" cannot happen while the window exists. That is why
+ *                  this one message may still name a dev command — and why it
+ *                  switches to the app wording if the host ever told us we are
+ *                  the desktop app before it stopped answering.
+ *
+ *   no project   → the FIRST-RUN PANEL, not a banner. This used to be a strip
+ *                  of text telling the user to run `pnpm -C apps/desktop
+ *                  dev:all`, which is a build tool, inside a shipped app, with
+ *                  no other way in. See panels/FirstRun.tsx.
+ *
+ * The panel waits for the boot sequence (hooks/useStartup.ts) to settle, so a
+ * window that is about to reopen the last project does not flash a "no
+ * project" dialog on the way.
  */
-function HostBanner() {
-  const { summary, hostDown } = useProject();
+function ProjectGate({ setupOpen }: { setupOpen: boolean }) {
+  const { summary, hostDown, refresh } = useProject();
+  const { shell } = useShellInfo();
+  const startup = useStartup(refresh);
   const t = useT();
-  const command = 'pnpm -C apps/desktop dev:all';
+
   if (hostDown) {
     return (
       <div className="host-banner down" role="alert">
         <strong>{t('host.down.title')}</strong>
-        <span>{t('host.down.body', { command })}</span>
+        {shell?.kind === 'electron' ? (
+          <span>{t('host.down.body.app')}</span>
+        ) : (
+          <span>{t('host.down.body', { command: 'pnpm -C apps/desktop dev:all' })}</span>
+        )}
       </div>
     );
   }
-  if (summary === null) {
-    return (
-      <div className="host-banner" role="status">
-        <strong>{t('host.noProject.title')}</strong>
-        <span>{t('host.noProject.body', { command })}</span>
-      </div>
-    );
-  }
-  return null;
+  if (summary !== null) return null;
+  // The Doc 04 §6 setup dialog is the welcome and comes first; opening a
+  // project is the next thing you do, not a competing modal.
+  if (setupOpen || !startup.settled) return null;
+  return (
+    <FirstRun
+      shell={shell}
+      reopenDirectory={startup.reopenDirectory}
+      reopenError={startup.reopenError}
+      onOpened={refresh}
+    />
+  );
 }
 
 export function App() {
@@ -83,7 +111,7 @@ export function App() {
       <div className="app">
         {setupOpen && <Onboarding onClose={() => setSetupOpen(false)} />}
         {keymapOpen && <KeymapCard enabled={shortcutsEnabled} onClose={() => setKeymapOpen(false)} />}
-        <HostBanner />
+        <ProjectGate setupOpen={setupOpen} />
         <div className="topbar">
           <div className="brand">
             <span className="brand-mark" />

@@ -62,13 +62,69 @@ const en = {
   'app.workspaces': 'Workspaces',
   'app.settings': 'Settings',
 
-  // Host banner
+  // Host banner. `host.down.body` names a dev command on purpose and only
+  // here: the desktop app cannot reach this state (its engine is in the same
+  // process as the window), so a browser dev session is the only reader —
+  // and `host.down.body.app` covers the case where the host had already told
+  // us we are the desktop app before it stopped answering.
   'host.down.title': 'Engine host not running',
   'host.down.body':
     'Nothing can connect to 127.0.0.1:5175. In a terminal, run {command} — it starts the engine host and the UI together and opens a project automatically.',
+  'host.down.body.app':
+    'Sangam’s engine stopped answering, so nothing you do now will be saved. Close Sangam and open it again.',
   'host.noProject.title': 'No project open',
   'host.noProject.body':
-    'The engine host is running but was started without a project. Restart it as {command} (auto-creates one) or pass a project directory to dev:host.',
+    'A Sangam project is a folder: your media, captions, snapshots and the .sangam file all live in it together. Make a new one, or open one you already have.',
+  'host.noProject.body.devHost':
+    'A Sangam project is a folder holding your media, captions, snapshots and the .sangam file. Make or open one below — or start the dev host with a project directory (pnpm -C apps/desktop dev:all makes one for you).',
+
+  // Getting into a project (panels/FirstRun.tsx)
+  'project.title': 'Open a project',
+  'project.new': 'New project…',
+  'project.open': 'Open project…',
+  'project.openByPath': 'Open by path…',
+  'project.openNow': 'Open',
+  'project.openPath.placeholder': 'Full path to a project folder',
+  'project.openPath.hint': 'The folder that holds project.sangam — not the file itself.',
+  'project.noPicker':
+    'This window is a browser page, and a browser cannot be handed a folder from your computer. Type or paste the full path instead.',
+  'project.recent': 'Recent projects',
+  'project.recent.none': 'Nothing yet — the projects you open will show up here.',
+  'project.recent.justNow': 'just now',
+  'project.recent.minutes': '{count} min ago',
+  'project.recent.hours': '{count} h ago',
+  'project.recent.days': '{count} d ago',
+  'project.recent.missing': 'folder not found',
+  'project.recent.notAProject': 'no project in that folder',
+  'project.recent.unreadable': 'could not be read',
+  'project.recent.forget': 'Remove {name} from this list',
+  'project.recent.unchecked':
+    'These folders could not be checked, so some may no longer be there: {message}',
+  'project.envFailed': 'Sangam was told to open a project and could not: {message}',
+  'project.reopenFailed': 'Could not reopen {directory}: {message}',
+  'project.folder': 'Folder',
+  'project.folder.placeholder': 'Full path to an empty folder',
+  'project.folder.hint': 'A new folder is best — Sangam fills it with the project’s own files.',
+  'project.browse': 'Choose…',
+  'project.name': 'Project name',
+  'project.name.placeholder': 'Named after the folder unless you change it',
+  'project.format': 'Frame format',
+  'project.preset.short': 'Vertical Short — 1080×1920, 30 fps',
+  'project.preset.short.hint':
+    'Fixed at 9:16. Landscape clips you import are fitted into it instead of reshaping it.',
+  'project.preset.landscape': 'Landscape — 1920×1080, 30 fps',
+  'project.preset.landscape.hint': 'Fixed at 16:9. Imported clips are fitted into it.',
+  'project.preset.auto': 'Match my first clip',
+  'project.preset.auto.hint':
+    'The first clip you import sets the size and frame rate, the way Premiere and Resolve do.',
+  'project.create': 'Create project',
+  'project.back': 'Back',
+  'project.alreadyThere': 'There is already a project in that folder.',
+  'project.openThatOne': 'Open it instead',
+  'project.pick.newTitle': 'Choose a folder for the new project',
+  'project.pick.newButton': 'Use this folder',
+  'project.pick.openTitle': 'Open a Sangam project',
+  'project.pick.openButton': 'Open',
 
   // Settings
   'settings.shortcuts': 'Editor keyboard shortcuts',
@@ -1056,9 +1112,60 @@ const hi: Catalogue = {
   'host.down.title': 'इंजन होस्ट नहीं चल रहा',
   'host.down.body':
     '127.0.0.1:5175 से कोई कनेक्शन नहीं हो पा रहा। टर्मिनल में {command} चलाइए — यह इंजन होस्ट और UI दोनों शुरू करता है और प्रोजेक्ट अपने आप खोल देता है।',
+  'host.down.body.app':
+    'Sangam का इंजन जवाब देना बंद कर चुका है, इसलिए अब आप जो भी करेंगे वह सेव नहीं होगा। Sangam बंद करके दोबारा खोलिए।',
   'host.noProject.title': 'कोई प्रोजेक्ट खुला नहीं है',
   'host.noProject.body':
-    'इंजन होस्ट चल रहा है लेकिन बिना प्रोजेक्ट के शुरू हुआ था। {command} से दोबारा शुरू कीजिए, या dev:host को प्रोजेक्ट फ़ोल्डर दीजिए।',
+    'Sangam प्रोजेक्ट एक फ़ोल्डर होता है: आपका मीडिया, कैप्शन, स्नैपशॉट और .sangam फ़ाइल सब उसी में रहते हैं। नया बनाइए, या पहले से बना हुआ खोलिए।',
+  'host.noProject.body.devHost':
+    'Sangam प्रोजेक्ट एक फ़ोल्डर होता है जिसमें मीडिया, कैप्शन, स्नैपशॉट और .sangam फ़ाइल रहती है। नीचे से बनाइए या खोलिए — या dev host को प्रोजेक्ट फ़ोल्डर देकर चलाइए (pnpm -C apps/desktop dev:all खुद एक बना देता है)।',
+
+  'project.title': 'प्रोजेक्ट खोलिए',
+  'project.new': 'नया प्रोजेक्ट…',
+  'project.open': 'प्रोजेक्ट खोलिए…',
+  'project.openByPath': 'पाथ से खोलिए…',
+  'project.openNow': 'खोलिए',
+  'project.openPath.placeholder': 'प्रोजेक्ट फ़ोल्डर का पूरा पाथ',
+  'project.openPath.hint': 'वह फ़ोल्डर जिसमें project.sangam है — फ़ाइल नहीं, फ़ोल्डर।',
+  'project.noPicker':
+    'यह विंडो एक ब्राउज़र पेज है, और ब्राउज़र को आपके कंप्यूटर का फ़ोल्डर नहीं दिया जा सकता। पूरा पाथ टाइप या पेस्ट कीजिए।',
+  'project.recent': 'हाल के प्रोजेक्ट',
+  'project.recent.none': 'अभी कुछ नहीं — आप जो प्रोजेक्ट खोलेंगे वे यहाँ दिखेंगे।',
+  'project.recent.justNow': 'अभी-अभी',
+  'project.recent.minutes': '{count} मिनट पहले',
+  'project.recent.hours': '{count} घंटे पहले',
+  'project.recent.days': '{count} दिन पहले',
+  'project.recent.missing': 'फ़ोल्डर नहीं मिला',
+  'project.recent.notAProject': 'उस फ़ोल्डर में कोई प्रोजेक्ट नहीं है',
+  'project.recent.unreadable': 'पढ़ा नहीं जा सका',
+  'project.recent.forget': '{name} को इस सूची से हटाइए',
+  'project.recent.unchecked':
+    'ये फ़ोल्डर जाँचे नहीं जा सके, इसलिए हो सकता है इनमें से कुछ अब मौजूद न हों: {message}',
+  'project.envFailed': 'Sangam को एक प्रोजेक्ट खोलने को कहा गया था पर वह खुला नहीं: {message}',
+  'project.reopenFailed': '{directory} दोबारा नहीं खुल सका: {message}',
+  'project.folder': 'फ़ोल्डर',
+  'project.folder.placeholder': 'किसी ख़ाली फ़ोल्डर का पूरा पाथ',
+  'project.folder.hint': 'नया फ़ोल्डर सबसे अच्छा रहता है — Sangam उसमें प्रोजेक्ट की अपनी फ़ाइलें भर देता है।',
+  'project.browse': 'चुनिए…',
+  'project.name': 'प्रोजेक्ट का नाम',
+  'project.name.placeholder': 'बदलिए नहीं तो फ़ोल्डर के नाम पर रखा जाएगा',
+  'project.format': 'फ़्रेम फ़ॉर्मैट',
+  'project.preset.short': 'वर्टिकल Short — 1080×1920, 30 fps',
+  'project.preset.short.hint':
+    '9:16 पर तय। इम्पोर्ट की गई लैंडस्केप क्लिप उसी में फ़िट होती हैं, फ़ॉर्मैट नहीं बदलतीं।',
+  'project.preset.landscape': 'लैंडस्केप — 1920×1080, 30 fps',
+  'project.preset.landscape.hint': '16:9 पर तय। इम्पोर्ट की गई क्लिप उसी में फ़िट होती हैं।',
+  'project.preset.auto': 'पहली क्लिप जैसा',
+  'project.preset.auto.hint':
+    'आप जो पहली क्लिप इम्पोर्ट करेंगे वही साइज़ और फ़्रेम रेट तय करेगी — जैसे Premiere और Resolve में होता है।',
+  'project.create': 'प्रोजेक्ट बनाइए',
+  'project.back': 'वापस',
+  'project.alreadyThere': 'उस फ़ोल्डर में पहले से एक प्रोजेक्ट है।',
+  'project.openThatOne': 'वही खोलिए',
+  'project.pick.newTitle': 'नए प्रोजेक्ट के लिए फ़ोल्डर चुनिए',
+  'project.pick.newButton': 'यही फ़ोल्डर लीजिए',
+  'project.pick.openTitle': 'Sangam प्रोजेक्ट खोलिए',
+  'project.pick.openButton': 'खोलिए',
 
   'settings.shortcuts': 'एडिटर कीबोर्ड शॉर्टकट',
   'settings.shortcuts.hint': 'JKL, I/O, C/V, रेज़र, ज़ूम',
@@ -2004,9 +2111,60 @@ const hiLatn: Catalogue = {
   'host.down.title': 'Engine host chal nahi raha',
   'host.down.body':
     '127.0.0.1:5175 se connection nahi ho pa raha. Terminal mein {command} chalaiye — yeh engine host aur UI dono start karta hai aur project apne aap khol deta hai.',
+  'host.down.body.app':
+    'Sangam ka engine jawab dena band kar chuka hai, is liye ab aap jo bhi karenge woh save nahi hoga. Sangam band karke dobara kholiye.',
   'host.noProject.title': 'Koi project khula nahi hai',
   'host.noProject.body':
-    'Engine host chal raha hai par bina project ke start hua tha. {command} se dobara start kijiye, ya dev:host ko project folder dijiye.',
+    'Sangam project ek folder hota hai: aapka media, captions, snapshots aur .sangam file sab usi mein rehte hain. Naya banaiye, ya pehle se bana hua kholiye.',
+  'host.noProject.body.devHost':
+    'Sangam project ek folder hota hai jismein media, captions, snapshots aur .sangam file rehti hai. Neeche se banaiye ya kholiye — ya dev host ko project folder dekar chalaiye (pnpm -C apps/desktop dev:all khud ek bana deta hai).',
+
+  'project.title': 'Project kholiye',
+  'project.new': 'Naya project…',
+  'project.open': 'Project kholiye…',
+  'project.openByPath': 'Path se kholiye…',
+  'project.openNow': 'Kholiye',
+  'project.openPath.placeholder': 'Project folder ka poora path',
+  'project.openPath.hint': 'Woh folder jismein project.sangam hai — file nahi, folder.',
+  'project.noPicker':
+    'Yeh window ek browser page hai, aur browser ko aapke computer ka folder nahi diya ja sakta. Poora path type ya paste kijiye.',
+  'project.recent': 'Haal ke projects',
+  'project.recent.none': 'Abhi kuch nahi — aap jo projects kholenge woh yahan dikhenge.',
+  'project.recent.justNow': 'abhi-abhi',
+  'project.recent.minutes': '{count} min pehle',
+  'project.recent.hours': '{count} ghante pehle',
+  'project.recent.days': '{count} din pehle',
+  'project.recent.missing': 'folder nahi mila',
+  'project.recent.notAProject': 'us folder mein koi project nahi hai',
+  'project.recent.unreadable': 'padha nahi ja saka',
+  'project.recent.forget': '{name} ko is list se hataiye',
+  'project.recent.unchecked':
+    'Yeh folders jaanche nahi ja sake, is liye ho sakta hai inmein se kuch ab maujood na hon: {message}',
+  'project.envFailed': 'Sangam ko ek project kholne ko kaha gaya tha par woh khula nahi: {message}',
+  'project.reopenFailed': '{directory} dobara khul nahi saka: {message}',
+  'project.folder': 'Folder',
+  'project.folder.placeholder': 'Kisi khaali folder ka poora path',
+  'project.folder.hint': 'Naya folder sabse achha rehta hai — Sangam usmein project ki apni files bhar deta hai.',
+  'project.browse': 'Chuniye…',
+  'project.name': 'Project ka naam',
+  'project.name.placeholder': 'Badliye nahi to folder ke naam par rakha jayega',
+  'project.format': 'Frame format',
+  'project.preset.short': 'Vertical Short — 1080×1920, 30 fps',
+  'project.preset.short.hint':
+    '9:16 par tay. Import ki gayi landscape clips usi mein fit hoti hain, format nahi badalti.',
+  'project.preset.landscape': 'Landscape — 1920×1080, 30 fps',
+  'project.preset.landscape.hint': '16:9 par tay. Import ki gayi clips usi mein fit hoti hain.',
+  'project.preset.auto': 'Pehli clip jaisa',
+  'project.preset.auto.hint':
+    'Aap jo pehli clip import karenge wahi size aur frame rate tay karegi — jaise Premiere aur Resolve mein hota hai.',
+  'project.create': 'Project banaiye',
+  'project.back': 'Wapas',
+  'project.alreadyThere': 'Us folder mein pehle se ek project hai.',
+  'project.openThatOne': 'Wahi kholiye',
+  'project.pick.newTitle': 'Naye project ke liye folder chuniye',
+  'project.pick.newButton': 'Yahi folder lijiye',
+  'project.pick.openTitle': 'Sangam project kholiye',
+  'project.pick.openButton': 'Kholiye',
 
   'settings.shortcuts': 'Editor keyboard shortcuts',
   'settings.shortcuts.hint': 'JKL, I/O, C/V, razor, zoom',
