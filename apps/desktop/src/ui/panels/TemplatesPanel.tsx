@@ -32,6 +32,7 @@ import { useProject } from '../store.tsx';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { useMediaList } from '../hooks/useMediaList.ts';
 import type { CommandMap } from '../../shared/commands.ts';
+import { useT } from '../i18n.ts';
 
 type TemplateSummary = CommandMap['list_templates']['result']['templates'][number];
 type SlotSummary = TemplateSummary['slots'][number];
@@ -47,6 +48,7 @@ interface ClipChoice {
 }
 
 export function TemplatesPanel() {
+  const t = useT();
   const { summary, playhead, selectedClipId, mutate, refresh, revision } = useProject();
   const { items: media, byId: mediaById } = useMediaList();
 
@@ -102,18 +104,18 @@ export function TemplatesPanel() {
           item === undefined
             ? clip.id
             : item.kind === 'text'
-              ? 'Text layer'
+              ? t('templates.textLayer')
               : item.kind === 'shape'
-                ? 'Shape layer'
+                ? t('templates.shapeLayer')
                 : item.kind === 'adjustment'
-                  ? 'Adjustment layer'
+                  ? t('templates.adjustmentLayer')
                   : item.name;
         out.push({ id: clip.id, label, trackName: track.name, startSeconds: clip.startSeconds });
       }
     }
     out.sort((a, b) => a.startSeconds - b.startSeconds);
     return out;
-  }, [summary, mediaById]);
+  }, [summary, mediaById, t]);
 
   // The current selection is the starting point — that is what "save this as a
   // template" means — but a design is usually more than one clip, so the list
@@ -170,10 +172,11 @@ export function TemplatesPanel() {
         return;
       }
       const warnings = res.results?.flatMap((r) => r.warnings) ?? [];
-      setNote(
-        `Placed “${template.name}” at ${round3(Math.max(0, playhead))}s.` +
-          (warnings.length > 0 ? ` ${warnings.join(' ')}` : ''),
-      );
+      const placed = t('templates.placed', {
+        name: template.name,
+        time: round3(Math.max(0, playhead)),
+      });
+      setNote(placed + (warnings.length > 0 ? ` ${warnings.join(' ')}` : ''));
     } catch (err) {
       setIssue(describeError(err));
     } finally {
@@ -188,10 +191,11 @@ export function TemplatesPanel() {
     setNote(null);
     try {
       const res = await invoke('create_template', { clips: picked, name: name.trim() });
-      setNote(
-        `Saved ${res.fileName} — ${res.slots.length} slot${res.slots.length === 1 ? '' : 's'}` +
-          (res.warnings.length > 0 ? `. ${res.warnings.join(' ')}` : '.'),
-      );
+      const saved = t(res.slots.length === 1 ? 'templates.savedOne' : 'templates.savedMany', {
+        file: res.fileName,
+        count: res.slots.length,
+      });
+      setNote(saved + (res.warnings.length > 0 ? `. ${res.warnings.join(' ')}` : '.'));
       setName('');
       await loadTemplates();
       setChosen(res.fileName);
@@ -209,11 +213,11 @@ export function TemplatesPanel() {
     <div className="motion-section motion-templates" data-testid="templates-panel">
       <div className="motion-section-title">
         <LayoutTemplate size={13} />
-        <span>Templates</span>
+        <span>{t('templates.title')}</span>
         <button
           className="ghost motion-section-remove"
-          aria-label="Reload templates"
-          title="Re-read <project>/templates/"
+          aria-label={t('templates.reload')}
+          title={t('templates.reload.title')}
           onClick={() => void loadTemplates()}
         >
           <RefreshCw size={12} />
@@ -222,19 +226,24 @@ export function TemplatesPanel() {
 
       <div className="motion-template-block">
         <label className="motion-template-field">
-          <span>Use a template</span>
+          <span>{t('templates.use')}</span>
           <select
-            aria-label="Template"
+            aria-label={t('templates.select')}
             value={chosen}
             disabled={busy || templates.length === 0}
             onChange={(e) => setChosen(e.target.value)}
           >
             <option value="">
-              {templates.length === 0 ? 'No templates saved yet' : 'Choose a template…'}
+              {templates.length === 0 ? t('templates.none') : t('templates.choose')}
             </option>
-            {templates.map((t) => (
-              <option key={t.fileName} value={t.fileName}>
-                {t.name} ({t.slots.length} slot{t.slots.length === 1 ? '' : 's'})
+            {templates.map((item) => (
+              <option key={item.fileName} value={item.fileName}>
+                {t('templates.optionLabel', {
+                  name: item.name,
+                  slots: t(item.slots.length === 1 ? 'templates.slots.one' : 'templates.slots.many', {
+                    count: item.slots.length,
+                  }),
+                })}
               </option>
             ))}
           </select>
@@ -243,10 +252,14 @@ export function TemplatesPanel() {
         {template !== null && (
           <>
             <p className="muted motion-hint">
-              {template.design.width}×{template.design.height} · {template.durationSeconds.toFixed(2)}s.
+              {t('templates.design', {
+                width: template.design.width,
+                height: template.design.height,
+                duration: template.durationSeconds.toFixed(2),
+              })}
               {(template.design.width !== summary.settings.width ||
                 template.design.height !== summary.settings.height) &&
-                ' Designed at a different frame size — positions and font sizes are absolute and are not rescaled.'}
+                ` ${t('templates.rescale')}`}
             </p>
             {template.slots.map((slot) => (
               <label key={slot.key} className="motion-template-field">
@@ -261,7 +274,7 @@ export function TemplatesPanel() {
                     disabled={busy}
                     onChange={(e) => setValues((v) => ({ ...v, [slot.key]: e.target.value }))}
                   >
-                    <option value="">Choose media…</option>
+                    <option value="">{t('templates.chooseMedia')}</option>
                     {mediaFor(slot).map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.name}
@@ -274,7 +287,7 @@ export function TemplatesPanel() {
                     aria-label={slot.label}
                     value={values[slot.key] ?? ''}
                     disabled={busy}
-                    placeholder={slot.default === undefined ? 'required' : String(slot.default)}
+                    placeholder={slot.default === undefined ? t('templates.required') : String(slot.default)}
                     onChange={(e) => setValues((v) => ({ ...v, [slot.key]: e.target.value }))}
                   />
                 )}
@@ -285,34 +298,34 @@ export function TemplatesPanel() {
               disabled={busy || missing.length > 0}
               title={
                 missing.length > 0
-                  ? `Fill in: ${missing.map((s) => s.label).join(', ')}`
-                  : 'Instantiate at the playhead, on new tracks'
+                  ? t('templates.fillIn', { fields: missing.map((slot) => slot.label).join(', ') })
+                  : t('templates.addTitle')
               }
               onClick={() => void instantiate()}
             >
               <LayoutTemplate size={13} />
-              Add at playhead
+              {t('templates.add')}
             </button>
           </>
         )}
       </div>
 
       <div className="motion-template-block">
-        <span className="motion-template-heading">Save a design as a template</span>
+        <span className="motion-template-heading">{t('templates.saveHeading')}</span>
         <label className="motion-template-field">
-          <span>Name</span>
+          <span>{t('templates.name')}</span>
           <input
             type="text"
-            aria-label="Template name"
+            aria-label={t('templates.nameLabel')}
             value={name}
             disabled={busy}
-            placeholder="Podcast lower third"
+            placeholder={t('templates.namePlaceholder')}
             onChange={(e) => setName(e.target.value)}
           />
         </label>
-        <div className="motion-template-clips" role="group" aria-label="Clips in this template">
+        <div className="motion-template-clips" role="group" aria-label={t('templates.clipsGroup')}>
           {clipChoices.length === 0 ? (
-            <span className="muted">Nothing on the timeline yet.</span>
+            <span className="muted">{t('templates.emptyTimeline')}</span>
           ) : (
             clipChoices.map((c) => (
               <label key={c.id} className="motion-template-clip">
@@ -335,22 +348,21 @@ export function TemplatesPanel() {
         <button
           className="ghost motion-template-btn"
           disabled={busy || picked.length === 0 || name.trim() === ''}
-          title="Write a .sgt into <project>/templates/ — media files never travel with it"
+          title={t('templates.saveTitle')}
           onClick={() => void save()}
         >
           <FilePlus2 size={13} />
-          Save {picked.length} clip{picked.length === 1 ? '' : 's'} as template
+          {t(picked.length === 1 ? 'templates.saveOne' : 'templates.saveMany', { count: picked.length })}
         </button>
-        <p className="muted motion-hint">
-          A template carries no media: footage clips become slots the next person fills, text layers become
-          text slots, and colours are grouped by value so re-branding is one field.
-        </p>
+        <p className="muted motion-hint">{t('templates.note')}</p>
       </div>
 
       {invalid.length > 0 && (
         <p className="muted motion-hint">
-          {invalid.length} file{invalid.length === 1 ? '' : 's'} in templates/ could not be read:{' '}
-          {invalid.map((i) => i.fileName).join(', ')}
+          {t(invalid.length === 1 ? 'templates.invalidOne' : 'templates.invalidMany', {
+            count: invalid.length,
+            names: invalid.map((entry) => entry.fileName).join(', '),
+          })}
         </p>
       )}
       {note !== null && <p className="muted motion-hint">{note}</p>}

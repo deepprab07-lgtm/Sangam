@@ -38,31 +38,39 @@ import { describeError, describeIssues } from '../hooks/errors.ts';
 import { planSilenceRemoval, asSeconds, type TimelineClipLite } from '../hooks/silenceOps.ts';
 import { planCutRemoval, type TimelineClipForCuts } from '../hooks/fillerOps.ts';
 import type { AiJobKind, CommandMap, WireEditOp } from '../../shared/commands.ts';
+import { useT, type StringKey, type Translator } from '../i18n.ts';
 import './aitools.css';
 
 type ModuleId = AiJobKind;
 
-const MODULES: Array<{ id: ModuleId; label: string; icon: LucideIcon }> = [
-  { id: 'enhance', label: 'Enhance', icon: Sparkles },
-  { id: 'voice', label: 'Voice', icon: Mic },
-  { id: 'reframe', label: 'Reframe', icon: Crop },
-  { id: 'background', label: 'Background', icon: Eraser },
-  { id: 'beats', label: 'Beats', icon: Music },
-  { id: 'clips', label: 'Viral Clips', icon: Flame },
-  { id: 'silence', label: 'Silence', icon: VolumeX },
-  { id: 'fillers', label: 'Fillers', icon: Scissors },
-  { id: 'tts', label: 'Voiceover', icon: AudioLines },
+const MODULES: Array<{ id: ModuleId; labelKey: StringKey; icon: LucideIcon }> = [
+  { id: 'enhance', labelKey: 'ai.module.enhance', icon: Sparkles },
+  { id: 'voice', labelKey: 'ai.module.voice', icon: Mic },
+  { id: 'reframe', labelKey: 'ai.module.reframe', icon: Crop },
+  { id: 'background', labelKey: 'ai.module.background', icon: Eraser },
+  { id: 'beats', labelKey: 'ai.module.beats', icon: Music },
+  { id: 'clips', labelKey: 'ai.module.clips', icon: Flame },
+  { id: 'silence', labelKey: 'ai.module.silence', icon: VolumeX },
+  { id: 'fillers', labelKey: 'ai.module.fillers', icon: Scissors },
+  { id: 'tts', labelKey: 'ai.module.tts', icon: AudioLines },
 ];
+
+const JOB_STATE_LABELS: Record<string, StringKey> = {
+  queued: 'ai.state.queued',
+  running: 'ai.state.running',
+  done: 'ai.state.done',
+  error: 'ai.state.error',
+};
 
 /** Modules that need no input media (a voiceover is written, not processed). */
 const SOURCELESS_MODULES: ReadonlySet<ModuleId> = new Set<ModuleId>(['tts']);
 
-function formatEta(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return 'unknown';
-  if (seconds < 60) return `${Math.round(seconds)}s`;
+function formatEta(t: Translator, seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return t('ai.eta.unknown');
+  if (seconds < 60) return t('ai.eta.seconds', { value: Math.round(seconds) });
   const mins = seconds / 60;
-  if (mins < 60) return `${mins < 10 ? mins.toFixed(1) : Math.round(mins)} min`;
-  return `${(mins / 60).toFixed(1)} hr`;
+  if (mins < 60) return t('ai.eta.minutes', { value: mins < 10 ? mins.toFixed(1) : Math.round(mins) });
+  return t('ai.eta.hours', { value: (mins / 60).toFixed(1) });
 }
 
 function formatClock(seconds: number): string {
@@ -96,9 +104,10 @@ function MediaSelect({
   value: string;
   onChange: (id: string) => void;
 }) {
+  const t = useT();
   return (
-    <select aria-label="Media" value={value} onChange={(e) => onChange(e.target.value)}>
-      <option value="">Select media…</option>
+    <select aria-label={t('media.title')} value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{t('ai.selectMedia')}</option>
       {items
         .filter((m) => m.kind !== 'image')
         .map((m) => (
@@ -111,13 +120,15 @@ function MediaSelect({
 }
 
 function JobProgress({ status }: { status: AiJobStatus }) {
+  const t = useT();
+  const stateKey = JOB_STATE_LABELS[status.state];
   return (
     <div className="aitools-progress">
       <div className="aitools-progress-track">
         <div className="aitools-progress-fill" style={{ width: `${Math.round(status.progress * 100)}%` }} />
       </div>
       <span className="muted">
-        {status.state} · {Math.round(status.progress * 100)}%
+        {stateKey === undefined ? status.state : t(stateKey)} · {Math.round(status.progress * 100)}%
       </span>
     </div>
   );
@@ -137,13 +148,14 @@ function ErrorRow({ text }: { text: string }) {
 /* ------------------------------------------------------------------ */
 
 const ENHANCE_MODES = [
-  { id: 'smooth60', label: 'Smooth 60fps' },
-  { id: 'smooth90', label: 'Smooth 90fps' },
-  { id: 'denoise', label: 'Denoise' },
-  { id: 'upscale2x', label: 'Upscale 2x' },
-] as const;
+  { id: 'smooth60', labelKey: 'ai.enhance.smooth60' },
+  { id: 'smooth90', labelKey: 'ai.enhance.smooth90' },
+  { id: 'denoise', labelKey: 'ai.enhance.denoise' },
+  { id: 'upscale2x', labelKey: 'ai.enhance.upscale2x' },
+] as const satisfies ReadonlyArray<{ id: string; labelKey: StringKey }>;
 
 function EnhanceModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const { refresh } = useProject();
   const [mode, setMode] = useState<(typeof ENHANCE_MODES)[number]['id']>('smooth60');
   const [estimate, setEstimate] = useState<{ etaSeconds: number; backend: string } | null>(null);
@@ -201,17 +213,14 @@ function EnhanceModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">
-        Motion-compensated fps smoothing, denoise, or 2x upscale — ffmpeg on CPU by default, RIFE /
-        Real-ESRGAN when a GPU backend is configured. Output is new media; the original is never touched.
-      </p>
+      <p className="muted">{t('ai.enhance.desc')}</p>
       <div className="aitools-controls">
         <label>
-          Mode
+          {t('ai.enhance.mode')}
           <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} disabled={busy}>
             {ENHANCE_MODES.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.label}
+                {t(m.labelKey)}
               </option>
             ))}
           </select>
@@ -220,29 +229,33 @@ function EnhanceModule({ mediaId }: { mediaId: string }) {
       <div className="aitools-estimate muted">
         <Clock size={12} />
         {mediaId === '' ? (
-          <span>Select media to see a time estimate.</span>
+          <span>{t('ai.needMedia')}</span>
         ) : estimating ? (
           <span>
-            <Loader2 size={12} className="claude-spin" /> estimating…
+            <Loader2 size={12} className="claude-spin" /> {t('ai.estimating')}
           </span>
         ) : estimate ? (
           <span>
-            ~{formatEta(estimate.etaSeconds)} on this machine ({estimate.backend})
+            {t('ai.estimate', { eta: formatEta(t, estimate.etaSeconds), backend: estimate.backend })}
           </span>
         ) : (
-          <span>No estimate available.</span>
+          <span>{t('ai.noEstimate')}</span>
         )}
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Run
+        {t('ai.run')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && (
         <div className="aitools-result">
           <Check size={13} className="ok" />
-          <span>Added to bin as {typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—'}</span>
+          <span>
+            {t('ai.result.addedToBin', {
+              id: typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—',
+            })}
+          </span>
         </div>
       )}
       {error && <ErrorRow text={error} />}
@@ -255,6 +268,7 @@ function EnhanceModule({ mediaId }: { mediaId: string }) {
 /* ------------------------------------------------------------------ */
 
 function VoiceModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const { refresh } = useProject();
   const [profile, setProfile] = useState<'clean' | 'podcast'>('clean');
   const [targetLufs, setTargetLufs] = useState(-14);
@@ -286,17 +300,17 @@ function VoiceModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">Denoise, high/low-pass, and loudness-normalize a clip's audio. Video is untouched.</p>
+      <p className="muted">{t('ai.voice.desc')}</p>
       <div className="aitools-controls">
         <label>
-          Profile
+          {t('ai.voice.profile')}
           <select value={profile} onChange={(e) => setProfile(e.target.value as typeof profile)} disabled={busy}>
-            <option value="clean">Clean</option>
-            <option value="podcast">Podcast</option>
+            <option value="clean">{t('ai.voice.clean')}</option>
+            <option value="podcast">{t('ai.voice.podcast')}</option>
           </select>
         </label>
         <label>
-          Target LUFS
+          {t('ai.voice.lufs')}
           <input
             type="number"
             value={targetLufs}
@@ -308,14 +322,18 @@ function VoiceModule({ mediaId }: { mediaId: string }) {
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Run
+        {t('ai.run')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && (
         <div className="aitools-result">
           <Check size={13} className="ok" />
-          <span>Added to bin as {typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—'}</span>
+          <span>
+            {t('ai.result.addedToBin', {
+              id: typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—',
+            })}
+          </span>
         </div>
       )}
       {error && <ErrorRow text={error} />}
@@ -328,6 +346,7 @@ function VoiceModule({ mediaId }: { mediaId: string }) {
 /* ------------------------------------------------------------------ */
 
 function ReframeModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const { refresh } = useProject();
   const [target, setTarget] = useState<'9x16' | '1x1' | '4x5'>('9x16');
   const [strategy, setStrategy] = useState<'auto' | 'center'>('auto');
@@ -359,37 +378,38 @@ function ReframeModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">
-        Auto-reframe to 9:16 / 1:1 / 4:5 — centered crop by default, face-tracked when a MediaPipe backend is
-        available (strategy "auto").
-      </p>
+      <p className="muted">{t('ai.reframe.desc')}</p>
       <div className="aitools-controls">
         <label>
-          Target ratio
+          {t('ai.reframe.target')}
           <select value={target} onChange={(e) => setTarget(e.target.value as typeof target)} disabled={busy}>
-            <option value="9x16">9:16 (Shorts/Reels)</option>
-            <option value="1x1">1:1 (Square)</option>
-            <option value="4x5">4:5 (Portrait)</option>
+            <option value="9x16">{t('ai.reframe.9x16')}</option>
+            <option value="1x1">{t('ai.reframe.1x1')}</option>
+            <option value="4x5">{t('ai.reframe.4x5')}</option>
           </select>
         </label>
         <label>
-          Strategy
+          {t('ai.reframe.strategy')}
           <select value={strategy} onChange={(e) => setStrategy(e.target.value as typeof strategy)} disabled={busy}>
-            <option value="auto">Auto (face-tracked)</option>
-            <option value="center">Center crop</option>
+            <option value="auto">{t('ai.reframe.auto')}</option>
+            <option value="center">{t('ai.reframe.center')}</option>
           </select>
         </label>
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Run
+        {t('ai.run')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && (
         <div className="aitools-result">
           <Check size={13} className="ok" />
-          <span>Added to bin as {typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—'}</span>
+          <span>
+            {t('ai.result.addedToBin', {
+              id: typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—',
+            })}
+          </span>
         </div>
       )}
       {error && <ErrorRow text={error} />}
@@ -402,6 +422,7 @@ function ReframeModule({ mediaId }: { mediaId: string }) {
 /* ------------------------------------------------------------------ */
 
 function BackgroundModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const { refresh } = useProject();
   const [mode, setMode] = useState<'blur' | 'color' | 'remove'>('blur');
   const [quality, setQuality] = useState<'best' | 'balanced' | 'fast' | 'auto'>('auto');
@@ -504,40 +525,40 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">
-        AI background removal — no green screen. Blur the background, replace it with a color, or export a
-        transparent WebM. Uses the rembg/BiRefNet model on a GPU machine; without it a deterministic mock
-        matte runs that only proves the pipeline (the result says which backend ran).
-      </p>
-      {probe?.state === 'checking' && <p className="muted">Checking AI backend (imports the model stack — can take a moment)…</p>}
-      {probe?.state === 'failed' && <ErrorRow text={`Backend check failed: ${probe.message}`} />}
+      <p className="muted">{t('ai.bg.desc')}</p>
+      {probe?.state === 'checking' && <p className="muted">{t('ai.bg.checking')}</p>}
+      {probe?.state === 'failed' && <ErrorRow text={t('ai.bg.checkFailed', { message: probe.message })} />}
       {probe?.state === 'ready' && probe.backend === 'mock' && (
         <ErrorRow
-          text={
-            'Real AI matte NOT available — running would use the placeholder rectangle matte. ' +
-            (probe.backendDetail ?? 'Install rembg into the same Python the app launches.')
-          }
+          text={t('ai.bg.mockWarning', { detail: probe.backendDetail ?? t('ai.bg.installHint') })}
         />
       )}
       {probe?.state === 'ready' && probe.backend !== 'mock' && (
         <p className={probe.device === 'cuda' ? 'muted' : ''}>
           {probe.device === 'cuda'
-            ? `Model ready: ${probe.backend} on GPU (CUDA). Estimated ~${formatEta(probe.etaSeconds)} for this clip` +
-              (probe.model !== undefined ? ` (${probe.model} model, every ${probe.stride ?? 1} frame${(probe.stride ?? 1) > 1 ? 's' : ''}).` : '.')
-            : `Model found but will run on CPU (slow) — estimated ~${formatEta(probe.etaSeconds)}. ${probe.backendDetail ?? ''}`}
+            ? probe.model === undefined
+              ? t('ai.bg.readyGpu', {
+                  backend: probe.backend,
+                  eta: formatEta(t, probe.etaSeconds),
+                })
+              : t((probe.stride ?? 1) > 1 ? 'ai.bg.readyGpuStride' : 'ai.bg.readyGpuFrame', {
+                  backend: probe.backend,
+                  eta: formatEta(t, probe.etaSeconds),
+                  model: probe.model,
+                  stride: probe.stride ?? 1,
+                })
+            : t('ai.bg.readyCpu', {
+                eta: formatEta(t, probe.etaSeconds),
+                detail: probe.backendDetail ?? '',
+              })}
         </p>
       )}
       {probe?.state === 'ready' && probe.backend !== 'mock' && probe.etaSeconds > 600 && (
-        <ErrorRow
-          text={
-            `This is per-frame AI on a long clip (~${formatEta(probe.etaSeconds)}). ` +
-            'Tip: razor a 10-20s test cut on the timeline, export it, and run Background on that first.'
-          }
-        />
+        <ErrorRow text={t('ai.bg.longClip', { eta: formatEta(t, probe.etaSeconds) })} />
       )}
       <div>
         <button className="ghost" disabled={doctor?.state === 'running'} onClick={() => void runDoctor()}>
-          {doctor?.state === 'running' ? 'Checking GPU setup…' : 'Check GPU setup'}
+          {doctor?.state === 'running' ? t('ai.bg.checkingGpu') : t('ai.bg.checkGpu')}
         </button>
       </div>
       {doctor?.state === 'failed' && <ErrorRow text={doctor.message} />}
@@ -553,31 +574,31 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
       )}
       <div className="aitools-controls">
         <label>
-          Mode
+          {t('ai.bg.mode')}
           <select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)} disabled={busy}>
-            <option value="blur">Blur background</option>
-            <option value="color">Solid color background</option>
-            <option value="remove">Remove (transparent WebM)</option>
+            <option value="blur">{t('ai.bg.blur')}</option>
+            <option value="color">{t('ai.bg.color')}</option>
+            <option value="remove">{t('ai.bg.removeBg')}</option>
           </select>
         </label>
         <label>
-          Quality / speed
+          {t('ai.bg.quality')}
           <select value={quality} onChange={(e) => setQuality(e.target.value as typeof quality)} disabled={busy}>
-            <option value="auto">Auto (fit ~5 min)</option>
-            <option value="best">Best (every frame)</option>
-            <option value="balanced">Balanced (every 2nd frame)</option>
-            <option value="fast">Fast (small model)</option>
+            <option value="auto">{t('ai.bg.quality.auto')}</option>
+            <option value="best">{t('ai.bg.quality.best')}</option>
+            <option value="balanced">{t('ai.bg.quality.balanced')}</option>
+            <option value="fast">{t('ai.bg.quality.fast')}</option>
           </select>
         </label>
         {mode === 'color' && (
           <label>
-            Color (0xRRGGBB)
+            {t('ai.bg.colorField')}
             <input value={bgColor} onChange={(e) => setBgColor(e.target.value)} disabled={busy} />
           </label>
         )}
         {mode === 'blur' && (
           <label>
-            Blur strength
+            {t('ai.bg.blurStrength')}
             <input
               type="number"
               min={2}
@@ -591,17 +612,21 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Run
+        {t('ai.run')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && (
         <div className="aitools-result">
           <Check size={13} className="ok" />
           <span>
-            Added to bin as {typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—'}
-            {ranBackend !== null && ` · backend: ${ranBackend}`}
-            {ranBackend === 'mock' && ' (pipeline test only — install rembg on a GPU machine for real mattes)'}
+            {[
+              t('ai.result.addedToBin', {
+                id: typeof result['newMediaId'] === 'string' ? result['newMediaId'] : '—',
+              }),
+              ...(ranBackend !== null ? [t('ai.result.backend', { backend: ranBackend })] : []),
+            ].join(' · ')}
+            {ranBackend === 'mock' && ` ${t('ai.bg.mockNote')}`}
           </span>
         </div>
       )}
@@ -611,6 +636,7 @@ function BackgroundModule({ mediaId }: { mediaId: string }) {
 }
 
 function BeatsModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const [minBpm, setMinBpm] = useState(60);
   const [maxBpm, setMaxBpm] = useState(200);
   const [error, setError] = useState<string | null>(null);
@@ -639,28 +665,31 @@ function BeatsModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">Detect the beat grid of a clip's audio — deterministic PCM onset picker, librosa when available.</p>
+      <p className="muted">{t('ai.beats.desc')}</p>
       <div className="aitools-controls">
         <label>
-          Min BPM
+          {t('ai.beats.minBpm')}
           <input type="number" value={minBpm} disabled={busy} onChange={(e) => setMinBpm(Number(e.target.value))} />
         </label>
         <label>
-          Max BPM
+          {t('ai.beats.maxBpm')}
           <input type="number" value={maxBpm} disabled={busy} onChange={(e) => setMaxBpm(Number(e.target.value))} />
         </label>
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Run
+        {t('ai.run')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && bpm !== null && (
         <div className="aitools-result">
           <Check size={13} className="ok" />
           <span>
-            BPM: {bpm.toFixed(1)} · {beats.length} beat{beats.length === 1 ? '' : 's'} detected
+            {t(beats.length === 1 ? 'ai.beats.resultOne' : 'ai.beats.resultMany', {
+              bpm: bpm.toFixed(1),
+              count: beats.length,
+            })}
           </span>
         </div>
       )}
@@ -682,6 +711,7 @@ interface ClipCandidate {
 }
 
 function ClipsModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const { summary, mutate } = useProject();
   const [count, setCount] = useState(6);
   const [minDur, setMinDur] = useState(15);
@@ -750,30 +780,27 @@ function ClipsModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">
-        Transcript → heuristic virality scoring → ranked clip candidates. Omit a transcript and Sangam
-        auto-transcribes first. Every clip is a real, editable timeline sequence once added.
-      </p>
+      <p className="muted">{t('ai.clips.desc')}</p>
       <div className="aitools-controls">
         <label>
-          Candidates
+          {t('ai.clips.count')}
           <input type="number" min={1} value={count} disabled={busy} onChange={(e) => setCount(Number(e.target.value))} />
         </label>
         <label>
-          Min duration (s)
+          {t('ai.clips.minDur')}
           <input type="number" min={1} value={minDur} disabled={busy} onChange={(e) => setMinDur(Number(e.target.value))} />
         </label>
         <label>
-          Max duration (s)
+          {t('ai.clips.maxDur')}
           <input type="number" min={1} value={maxDur} disabled={busy} onChange={(e) => setMaxDur(Number(e.target.value))} />
         </label>
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Run
+        {t('ai.run')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && candidates.length > 0 && (
         <div className="aitools-candidates">
           {candidates.map((c, i) => {
@@ -794,10 +821,10 @@ function ClipsModule({ mediaId }: { mediaId: string }) {
                 <button
                   disabled={addedIndices.has(i)}
                   onClick={() => void addToTimeline(c, i)}
-                  title="apply_edits add_clip on the first video track at the sequence end"
+                  title={t('ai.clips.addTitle')}
                 >
                   {addedIndices.has(i) ? <Check size={13} /> : <Plus size={13} />}
-                  {addedIndices.has(i) ? 'Added' : 'Create sequence clip'}
+                  {addedIndices.has(i) ? t('ai.clips.added') : t('ai.clips.create')}
                 </button>
               </div>
             );
@@ -819,6 +846,7 @@ interface SilenceEntry {
 }
 
 function SilenceModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const { summary, mutate } = useProject();
   const [threshold, setThreshold] = useState(-35);
   const [minDuration, setMinDuration] = useState(0.45);
@@ -910,14 +938,14 @@ function SilenceModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">Detect silences via ffmpeg silencedetect, then remove them from clips of this media on the timeline.</p>
+      <p className="muted">{t('ai.silence.desc')}</p>
       <div className="aitools-controls">
         <label>
-          Threshold (dB)
+          {t('ai.silence.threshold')}
           <input type="number" value={threshold} disabled={busy} onChange={(e) => setThreshold(Number(e.target.value))} />
         </label>
         <label>
-          Min duration (s)
+          {t('ai.silence.minDur')}
           <input
             type="number"
             step={0.05}
@@ -930,22 +958,29 @@ function SilenceModule({ mediaId }: { mediaId: string }) {
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Run
+        {t('ai.run')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && (
         <div className="aitools-silence-result">
           <div className="aitools-result">
             <Check size={13} className="ok" />
             <span>
-              {silences.length} silence{silences.length === 1 ? '' : 's'} detected · {totalDeadAir.toFixed(1)}s dead air
+              {t(silences.length === 1 ? 'ai.silence.resultOne' : 'ai.silence.resultMany', {
+                count: silences.length,
+                seconds: totalDeadAir.toFixed(1),
+              })}
             </span>
           </div>
           {silences.length > 0 && (
             <button disabled={removing || removed} onClick={() => void removeFromTimeline()}>
               <Trash2 size={13} />
-              {removed ? 'Removed from timeline' : removing ? 'Removing…' : 'Remove from timeline'}
+              {removed
+                ? t('ai.silence.removed')
+                : removing
+                  ? t('ai.silence.removing')
+                  : t('ai.silence.remove')}
             </button>
           )}
         </div>
@@ -968,6 +1003,7 @@ interface FillerHit {
 }
 
 function FillersModule({ mediaId }: { mediaId: string }) {
+  const t = useT();
   const { summary, mutate } = useProject();
   const [aggressive, setAggressive] = useState(false);
   const [includeStutters, setIncludeStutters] = useState(true);
@@ -1069,7 +1105,12 @@ function FillersModule({ mediaId }: { mediaId: string }) {
         }),
       );
       if (!res.ok) throw new Error(describeIssues(res.issues));
-      setApplied(`Removed ${plan.cutCount} cut(s) · ${plan.removedSeconds.toFixed(2)}s`);
+      setApplied(
+        t('ai.fillers.applied', {
+          count: plan.cutCount,
+          seconds: plan.removedSeconds.toFixed(2),
+        }),
+      );
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -1079,25 +1120,21 @@ function FillersModule({ mediaId }: { mediaId: string }) {
 
   return (
     <div className="aitools-module">
-      <p className="muted">
-        Hinglish-aware filler and stutter detection — matlab, yaar, umm, basically, plus repeated words. It
-        reads the transcript, not the audio, so it is instant; no transcript yet means one is made first.
-        Nothing is cut until you press apply.
-      </p>
+      <p className="muted">{t('ai.fillers.desc')}</p>
       <div className="aitools-controls">
         <label>
-          Ambiguous markers
+          {t('ai.fillers.ambiguous')}
           <select
             value={aggressive ? 'aggressive' : 'careful'}
             disabled={busy}
             onChange={(e) => setAggressive(e.target.value === 'aggressive')}
           >
-            <option value="careful">Careful (needs a pause)</option>
-            <option value="aggressive">Aggressive (cut to, so, na, right…)</option>
+            <option value="careful">{t('ai.fillers.careful')}</option>
+            <option value="aggressive">{t('ai.fillers.aggressive')}</option>
           </select>
         </label>
         <label>
-          Pause threshold (s)
+          {t('ai.fillers.gap')}
           <input
             type="number"
             step={0.02}
@@ -1108,39 +1145,50 @@ function FillersModule({ mediaId }: { mediaId: string }) {
           />
         </label>
         <label>
-          Stutters
+          {t('ai.fillers.stutters')}
           <select
             value={includeStutters ? 'on' : 'off'}
             disabled={busy}
             onChange={(e) => setIncludeStutters(e.target.value === 'on')}
           >
-            <option value="on">Cut repeated words</option>
-            <option value="off">Leave repeated words</option>
+            <option value="on">{t('ai.fillers.cutRepeats')}</option>
+            <option value="off">{t('ai.fillers.leaveRepeats')}</option>
           </select>
         </label>
         <label>
-          Also cut (comma-separated)
+          {t('ai.fillers.alsoCut')}
           <input value={extra} disabled={busy} onChange={(e) => setExtra(e.target.value)} />
         </label>
         <label>
-          Never cut (comma-separated)
+          {t('ai.fillers.neverCut')}
           <input value={keep} disabled={busy} onChange={(e) => setKeep(e.target.value)} />
         </label>
       </div>
       <button className="primary aitools-run" disabled={mediaId === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Find fillers
+        {t('ai.fillers.find')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && (
         <div className="aitools-silence-result">
           <div className="aitools-result">
             <Check size={13} className="ok" />
             <span>
-              {hits.length} hit{hits.length === 1 ? '' : 's'} · {selected.length} selected ·{' '}
-              {selectedSeconds.toFixed(2)}s
-              {autoTranscribed && ' · transcribed for you'}
+              {t(
+                hits.length === 1
+                  ? autoTranscribed
+                    ? 'ai.fillers.summaryOneTranscribed'
+                    : 'ai.fillers.summaryOne'
+                  : autoTranscribed
+                    ? 'ai.fillers.summaryManyTranscribed'
+                    : 'ai.fillers.summaryMany',
+                {
+                  hits: hits.length,
+                  selected: selected.length,
+                  seconds: selectedSeconds.toFixed(2),
+                },
+              )}
             </span>
           </div>
           {hits.length > 0 && (
@@ -1151,7 +1199,9 @@ function FillersModule({ mediaId }: { mediaId: string }) {
                   <label className={`aitools-hit ${dropped.has(i) ? 'dropped' : ''}`} key={`${hit.index}-${i}`} role="listitem">
                     <input type="checkbox" checked={!dropped.has(i)} onChange={() => toggle(i)} />
                     <span className="aitools-hit-word">{hit.text}</span>
-                    <span className={`aitools-hit-reason ${hit.reason}`}>{hit.reason}</span>
+                    <span className={`aitools-hit-reason ${hit.reason}`}>
+                      {t(hit.reason === 'stutter' ? 'ai.fillers.reason.stutter' : 'ai.fillers.reason.filler')}
+                    </span>
                     <span className="timecode muted">
                       {formatClock(startS)} · {asSeconds(hit.dur).toFixed(2)}s
                     </span>
@@ -1163,9 +1213,7 @@ function FillersModule({ mediaId }: { mediaId: string }) {
           {plan !== null &&
             plan.warnings.map((w) => <ErrorRow key={w} text={w} />)}
           {plan !== null && plan.ops.length === 0 && selected.length > 0 && (
-            <p className="muted">
-              None of these words land on a clip of this media on the timeline — nothing to cut.
-            </p>
+            <p className="muted">{t('ai.fillers.nothingToCut')}</p>
           )}
           {plan !== null && plan.ops.length > 0 && (
             <button disabled={applying || applied !== null} onClick={() => void applyCuts()}>
@@ -1173,8 +1221,11 @@ function FillersModule({ mediaId }: { mediaId: string }) {
               {applied !== null
                 ? applied
                 : applying
-                  ? 'Removing…'
-                  : `Remove ${plan.cutCount} cut(s) · ${plan.removedSeconds.toFixed(2)}s`}
+                  ? t('ai.fillers.applying')
+                  : t('ai.fillers.apply', {
+                      count: plan.cutCount,
+                      seconds: plan.removedSeconds.toFixed(2),
+                    })}
             </button>
           )}
         </div>
@@ -1189,13 +1240,14 @@ function FillersModule({ mediaId }: { mediaId: string }) {
 /* ------------------------------------------------------------------ */
 
 const VOICES = [
-  { id: 'hi_female', label: 'Hindi · female' },
-  { id: 'hi_male', label: 'Hindi · male' },
-  { id: 'en_female', label: 'English · female' },
-  { id: 'en_male', label: 'English · male' },
-] as const;
+  { id: 'hi_female', labelKey: 'ai.tts.voice.hiFemale' },
+  { id: 'hi_male', labelKey: 'ai.tts.voice.hiMale' },
+  { id: 'en_female', labelKey: 'ai.tts.voice.enFemale' },
+  { id: 'en_male', labelKey: 'ai.tts.voice.enMale' },
+] as const satisfies ReadonlyArray<{ id: string; labelKey: StringKey }>;
 
 function VoiceoverModule() {
+  const t = useT();
   const { summary, playhead, refresh, mutate } = useProject();
   const [text, setText] = useState('');
   const [voice, setVoice] = useState<(typeof VOICES)[number]['id']>('hi_female');
@@ -1289,7 +1341,7 @@ function VoiceoverModule() {
         }),
       );
       if (!res.ok) throw new Error(describeIssues(res.issues));
-      setPlaced(`Placed at ${formatClock(playhead)}`);
+      setPlaced(t('ai.tts.placed', { time: formatClock(playhead) }));
     } catch (err) {
       setError(describeError(err));
     } finally {
@@ -1299,34 +1351,31 @@ function VoiceoverModule() {
 
   return (
     <div className="aitools-module">
-      <p className="muted">
-        Local voiceover from a script — Kokoro (Apache-2.0), which speaks Hindi and English. Output is a WAV
-        in the bin; place it on an audio track at the playhead when you like the take.
-      </p>
+      <p className="muted">{t('ai.tts.desc')}</p>
       <label className="aitools-script">
-        Script
+        {t('ai.tts.script')}
         <textarea
-          aria-label="Script"
+          aria-label={t('ai.tts.script')}
           rows={5}
           value={text}
           disabled={busy}
-          placeholder="Aaj hum baat karenge…"
+          placeholder={t('ai.tts.placeholder')}
           onChange={(e) => setText(e.target.value)}
         />
       </label>
       <div className="aitools-controls">
         <label>
-          Voice
+          {t('ai.tts.voice')}
           <select value={voice} onChange={(e) => setVoice(e.target.value as typeof voice)} disabled={busy}>
             {VOICES.map((v) => (
               <option key={v.id} value={v.id}>
-                {v.label}
+                {t(v.labelKey)}
               </option>
             ))}
           </select>
         </label>
         <label>
-          Speed
+          {t('ai.tts.speed')}
           <input
             type="number"
             step={0.05}
@@ -1341,57 +1390,52 @@ function VoiceoverModule() {
       <div className="aitools-estimate muted">
         <Clock size={12} />
         {text.trim() === '' ? (
-          <span>Write a script to see a time estimate.</span>
+          <span>{t('ai.tts.needScript')}</span>
         ) : estimating ? (
           <span>
-            <Loader2 size={12} className="claude-spin" /> estimating…
+            <Loader2 size={12} className="claude-spin" /> {t('ai.estimating')}
           </span>
         ) : estimate ? (
           <span>
-            {estimate.words ?? 0} words · ~{formatEta(estimate.audioSeconds ?? 0)} of audio · ~
-            {formatEta(estimate.etaSeconds)} to generate ({estimate.backend})
+            {t('ai.tts.estimate', {
+              words: estimate.words ?? 0,
+              audio: formatEta(t, estimate.audioSeconds ?? 0),
+              eta: formatEta(t, estimate.etaSeconds),
+              backend: estimate.backend,
+            })}
           </span>
         ) : (
-          <span>No estimate available.</span>
+          <span>{t('ai.noEstimate')}</span>
         )}
       </div>
       {estimate?.speech === false && (
-        <ErrorRow
-          text={
-            'No speech model here: running would generate word-shaped TONE BURSTS, not a voice — useful only ' +
-            `for timing. ${estimate.note ?? 'Install kokoro into the Python the app launches.'}`
-          }
-        />
+        <ErrorRow text={t('ai.tts.noSpeech', { detail: estimate.note ?? t('ai.tts.installHint') })} />
       )}
       <button className="primary aitools-run" disabled={text.trim() === '' || busy} onClick={() => void run()}>
         <Play size={14} />
-        Generate
+        {t('ai.tts.generate')}
       </button>
       {status && busy && <JobProgress status={status} />}
-      {status?.state === 'error' && <ErrorRow text={status.error ?? 'job failed'} />}
+      {status?.state === 'error' && <ErrorRow text={status.error ?? t('ai.jobFailed')} />}
       {status?.state === 'done' && (
         <div className="aitools-silence-result">
           <div className="aitools-result">
             <Check size={13} className="ok" />
             <span>
-              {isSpeech ? 'Voiceover generated' : 'Tone bursts generated (NOT speech)'}
-              {durationSeconds !== null && ` · ${durationSeconds.toFixed(2)}s`}
-              {ranBackend !== null && ` · backend: ${ranBackend}`} · in the bin as {newMediaId ?? '—'}
+              {[
+                isSpeech ? t('ai.tts.generated') : t('ai.tts.generatedTones'),
+                ...(durationSeconds !== null ? [`${durationSeconds.toFixed(2)}s`] : []),
+                ...(ranBackend !== null ? [t('ai.result.backend', { backend: ranBackend })] : []),
+                t('ai.tts.inBin', { id: newMediaId ?? '—' }),
+              ].join(' · ')}
             </span>
           </div>
-          {!isSpeech && (
-            <ErrorRow
-              text={
-                note ??
-                'The mock backend ran: this file is word-shaped tone bursts, not a voice. It is here so ' +
-                  'placement and timing can be checked — install kokoro for real speech.'
-              }
-            />
-          )}
+          {!isSpeech && <ErrorRow text={note ?? t('ai.tts.mockNote')} />}
           {newMediaId !== null && (
             <button disabled={placing || placed !== null || summary === null} onClick={() => void placeAtPlayhead()}>
               <Plus size={13} />
-              {placed ?? (placing ? 'Placing…' : `Place on an audio track at ${formatClock(playhead)}`)}
+              {placed ??
+                (placing ? t('ai.tts.placing') : t('ai.tts.place', { time: formatClock(playhead) }))}
             </button>
           )}
         </div>
@@ -1406,6 +1450,7 @@ function VoiceoverModule() {
 /* ------------------------------------------------------------------ */
 
 export function AiToolsWorkspace() {
+  const t = useT();
   const { summary } = useProject();
   const { items } = useMediaList();
   const [activeModule, setActiveModule] = useState<ModuleId>('enhance');
@@ -1414,7 +1459,7 @@ export function AiToolsWorkspace() {
   return (
     <div className="workspace-grid" style={{ gridTemplateColumns: '1fr' }}>
       <div className="panel aitools-shell">
-        <nav className="aitools-rail" aria-label="AI Tools modules">
+        <nav className="aitools-rail" aria-label={t('ai.modules')}>
           {MODULES.map((m) => (
             <button
               key={m.id}
@@ -1422,20 +1467,20 @@ export function AiToolsWorkspace() {
               onClick={() => setActiveModule(m.id)}
             >
               <m.icon size={16} />
-              {m.label}
+              {t(m.labelKey)}
             </button>
           ))}
         </nav>
         <div className="aitools-main">
           {summary === null ? (
             <div className="empty-state">
-              <span>No project open.</span>
+              <span>{t('common.noProject')}</span>
             </div>
           ) : (
             <>
               {!SOURCELESS_MODULES.has(activeModule) && (
                 <div className="panel-header aitools-media-header">
-                  Media
+                  {t('media.title')}
                   <MediaSelect items={items} value={mediaId} onChange={setMediaId} />
                 </div>
               )}

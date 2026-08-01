@@ -74,41 +74,56 @@ import {
   type WheelsParams,
 } from '../hooks/useClipEffects.ts';
 import type { CommandMap } from '../../shared/commands.ts';
+import { useT, type StringKey, type Translator } from '../i18n.ts';
 import './color.css';
 
 type ScopeKind = CommandMap['get_scope']['args']['kind'];
 
-const SCOPE_TABS: Array<{ id: ScopeKind; label: string }> = [
-  { id: 'waveform', label: 'Waveform' },
-  { id: 'vectorscope', label: 'Vectorscope' },
-  { id: 'histogram', label: 'Histogram' },
+const SCOPE_TABS: Array<{ id: ScopeKind; labelKey: StringKey }> = [
+  { id: 'waveform', labelKey: 'color.scope.waveform' },
+  { id: 'vectorscope', labelKey: 'color.scope.vectorscope' },
+  { id: 'histogram', labelKey: 'color.scope.histogram' },
 ];
 
-const BASIC_SLIDERS: Array<{ key: keyof BasicParams; label: string; min: number; max: number; step: number }> = [
-  { key: 'temperature', label: 'Temperature', min: -100, max: 100, step: 1 },
-  { key: 'tint', label: 'Tint', min: -100, max: 100, step: 1 },
-  { key: 'exposure', label: 'Exposure', min: -5, max: 5, step: 0.1 },
-  { key: 'contrast', label: 'Contrast', min: -100, max: 100, step: 1 },
-  { key: 'saturation', label: 'Saturation', min: -100, max: 100, step: 1 },
+const BASIC_SLIDERS: Array<{
+  key: keyof BasicParams;
+  labelKey: StringKey;
+  min: number;
+  max: number;
+  step: number;
+}> = [
+  { key: 'temperature', labelKey: 'color.basic.temperature', min: -100, max: 100, step: 1 },
+  { key: 'tint', labelKey: 'color.basic.tint', min: -100, max: 100, step: 1 },
+  { key: 'exposure', labelKey: 'color.basic.exposure', min: -5, max: 5, step: 0.1 },
+  { key: 'contrast', labelKey: 'color.basic.contrast', min: -100, max: 100, step: 1 },
+  { key: 'saturation', labelKey: 'color.basic.saturation', min: -100, max: 100, step: 1 },
 ];
 
-const CREATIVE_SLIDERS: Array<{ key: keyof CreativeParams; label: string; min: number; max: number }> = [
-  { key: 'fadedFilm', label: 'Faded Film', min: 0, max: 100 },
-  { key: 'sharpen', label: 'Sharpen', min: 0, max: 100 },
-  { key: 'vibrance', label: 'Vibrance', min: -100, max: 100 },
+const CREATIVE_SLIDERS: Array<{ key: keyof CreativeParams; labelKey: StringKey; min: number; max: number }> = [
+  { key: 'fadedFilm', labelKey: 'color.creative.fadedFilm', min: 0, max: 100 },
+  { key: 'sharpen', labelKey: 'color.creative.sharpen', min: 0, max: 100 },
+  { key: 'vibrance', labelKey: 'color.creative.vibrance', min: -100, max: 100 },
 ];
 
-const CURVES_SLIDERS: Array<{ key: keyof CurvesParams; label: string }> = [
-  { key: 'blacks', label: 'Blacks' },
-  { key: 'shadows', label: 'Shadows' },
-  { key: 'mids', label: 'Mids' },
-  { key: 'highlights', label: 'Highlights' },
-  { key: 'whites', label: 'Whites' },
+const CURVES_SLIDERS: Array<{ key: keyof CurvesParams; labelKey: StringKey }> = [
+  { key: 'blacks', labelKey: 'color.curves.blacks' },
+  { key: 'shadows', labelKey: 'color.curves.shadows' },
+  { key: 'mids', labelKey: 'color.curves.mids' },
+  { key: 'highlights', labelKey: 'color.curves.highlights' },
+  { key: 'whites', labelKey: 'color.curves.whites' },
 ];
 
-const WHEEL_GROUPS: Array<{ title: string; keys: Array<{ key: keyof WheelsParams; label: string }> }> = [
+/** `id` is the React key and never changes with the language; `titleKey` is
+ *  what the user reads. R/G/B stay literal — a channel letter is the same in
+ *  every language, and the group name beside it carries the meaning. */
+const WHEEL_GROUPS: Array<{
+  id: string;
+  titleKey: StringKey;
+  keys: Array<{ key: keyof WheelsParams; label: string }>;
+}> = [
   {
-    title: 'Shadows',
+    id: 'shadows',
+    titleKey: 'color.wheels.shadows',
     keys: [
       { key: 'shadowR', label: 'R' },
       { key: 'shadowG', label: 'G' },
@@ -116,7 +131,8 @@ const WHEEL_GROUPS: Array<{ title: string; keys: Array<{ key: keyof WheelsParams
     ],
   },
   {
-    title: 'Midtones',
+    id: 'midtones',
+    titleKey: 'color.wheels.midtones',
     keys: [
       { key: 'midR', label: 'R' },
       { key: 'midG', label: 'G' },
@@ -124,7 +140,8 @@ const WHEEL_GROUPS: Array<{ title: string; keys: Array<{ key: keyof WheelsParams
     ],
   },
   {
-    title: 'Highlights',
+    id: 'highlights',
+    titleKey: 'color.wheels.highlights',
     keys: [
       { key: 'highR', label: 'R' },
       { key: 'highG', label: 'G' },
@@ -137,82 +154,117 @@ const WHEEL_GROUPS: Array<{ title: string; keys: Array<{ key: keyof WheelsParams
  * The six hue-wheel nodes every hue curve is built from — the primaries and
  * secondaries, in wheel order. Mirrors HUE_NODES in engine/src/render/luts.ts.
  */
-const HUE_NODE_LABELS: Array<{ suffix: string; label: string }> = [
-  { suffix: 'R', label: 'Red' },
-  { suffix: 'Y', label: 'Yellow' },
-  { suffix: 'G', label: 'Green' },
-  { suffix: 'C', label: 'Cyan' },
-  { suffix: 'B', label: 'Blue' },
-  { suffix: 'M', label: 'Magenta' },
+const HUE_NODE_LABELS: Array<{ suffix: string; labelKey: StringKey }> = [
+  { suffix: 'R', labelKey: 'color.hue.red' },
+  { suffix: 'Y', labelKey: 'color.hue.yellow' },
+  { suffix: 'G', labelKey: 'color.hue.green' },
+  { suffix: 'C', labelKey: 'color.hue.cyan' },
+  { suffix: 'B', labelKey: 'color.hue.blue' },
+  { suffix: 'M', labelKey: 'color.hue.magenta' },
 ];
 
-const HUE_CURVE_GROUPS: Array<{ prefix: 'sat' | 'hue' | 'luma'; title: string; hint: string }> = [
-  { prefix: 'sat', title: 'Hue vs Sat', hint: '−100 fully desaturates that hue, +100 doubles it.' },
-  { prefix: 'hue', title: 'Hue vs Hue', hint: '±100 rotates that hue by ±60°.' },
-  { prefix: 'luma', title: 'Hue vs Luma', hint: '±100 scales that hue’s lightness by ±50%.' },
+const HUE_CURVE_GROUPS: Array<{
+  prefix: 'sat' | 'hue' | 'luma';
+  titleKey: StringKey;
+  hintKey: StringKey;
+}> = [
+  { prefix: 'sat', titleKey: 'color.hue.sat', hintKey: 'color.hue.sat.hint' },
+  { prefix: 'hue', titleKey: 'color.hue.hue', hintKey: 'color.hue.hue.hint' },
+  { prefix: 'luma', titleKey: 'color.hue.luma', hintKey: 'color.hue.luma.hint' },
 ];
 
-const HSL_KEY_SLIDERS: Array<{ key: keyof HslSecondaryParams; label: string; min: number; max: number }> = [
-  { key: 'hue', label: 'Hue centre', min: 0, max: 360 },
-  { key: 'hueRange', label: 'Hue range', min: 0, max: 180 },
-  { key: 'satMin', label: 'Sat min', min: 0, max: 100 },
-  { key: 'satMax', label: 'Sat max', min: 0, max: 100 },
-  { key: 'lumaMin', label: 'Luma min', min: 0, max: 100 },
-  { key: 'lumaMax', label: 'Luma max', min: 0, max: 100 },
-  { key: 'softness', label: 'Softness', min: 0, max: 100 },
+const HSL_KEY_SLIDERS: Array<{
+  key: keyof HslSecondaryParams;
+  labelKey: StringKey;
+  min: number;
+  max: number;
+}> = [
+  { key: 'hue', labelKey: 'color.hsl.hue', min: 0, max: 360 },
+  { key: 'hueRange', labelKey: 'color.hsl.hueRange', min: 0, max: 180 },
+  { key: 'satMin', labelKey: 'color.hsl.satMin', min: 0, max: 100 },
+  { key: 'satMax', labelKey: 'color.hsl.satMax', min: 0, max: 100 },
+  { key: 'lumaMin', labelKey: 'color.hsl.lumaMin', min: 0, max: 100 },
+  { key: 'lumaMax', labelKey: 'color.hsl.lumaMax', min: 0, max: 100 },
+  { key: 'softness', labelKey: 'color.hsl.softness', min: 0, max: 100 },
 ];
 
-const HSL_REFINE_SLIDERS: Array<{ key: keyof HslSecondaryParams; label: string }> = [
-  { key: 'denoise', label: 'Denoise' },
-  { key: 'blur', label: 'Blur' },
+const HSL_REFINE_SLIDERS: Array<{ key: keyof HslSecondaryParams; labelKey: StringKey }> = [
+  { key: 'denoise', labelKey: 'color.hsl.denoise' },
+  { key: 'blur', labelKey: 'color.hsl.blur' },
 ];
 
-const HSL_CORRECTION_SLIDERS: Array<{ key: keyof HslSecondaryParams; label: string; min: number; max: number }> = [
-  { key: 'temperature', label: 'Temperature', min: -100, max: 100 },
-  { key: 'tint', label: 'Tint', min: -100, max: 100 },
-  { key: 'contrast', label: 'Contrast', min: -100, max: 100 },
-  { key: 'saturation', label: 'Saturation', min: -100, max: 100 },
-  { key: 'sharpen', label: 'Sharpen', min: 0, max: 100 },
+const HSL_CORRECTION_SLIDERS: Array<{
+  key: keyof HslSecondaryParams;
+  labelKey: StringKey;
+  min: number;
+  max: number;
+}> = [
+  { key: 'temperature', labelKey: 'color.basic.temperature', min: -100, max: 100 },
+  { key: 'tint', labelKey: 'color.basic.tint', min: -100, max: 100 },
+  { key: 'contrast', labelKey: 'color.basic.contrast', min: -100, max: 100 },
+  { key: 'saturation', labelKey: 'color.basic.saturation', min: -100, max: 100 },
+  { key: 'sharpen', labelKey: 'color.creative.sharpen', min: 0, max: 100 },
 ];
 
 /** Ultra Key, Premiere's three groups in Premiere's order. */
 const KEY_GROUPS: Array<{
-  title: string;
-  keys: Array<{ key: keyof KeyParams; label: string; min: number; max: number }>;
+  id: string;
+  titleKey: StringKey;
+  keys: Array<{ key: keyof KeyParams; labelKey: StringKey; min: number; max: number }>;
 }> = [
   {
-    title: 'Matte Generation',
+    id: 'generation',
+    titleKey: 'color.key.group.generation',
     keys: [
-      { key: 'transparency', label: 'Transparency', min: 0, max: 100 },
-      { key: 'highlight', label: 'Highlight', min: 0, max: 100 },
-      { key: 'shadow', label: 'Shadow', min: 0, max: 100 },
-      { key: 'tolerance', label: 'Tolerance', min: 0, max: 100 },
-      { key: 'pedestal', label: 'Pedestal', min: 0, max: 100 },
+      { key: 'transparency', labelKey: 'color.key.transparency', min: 0, max: 100 },
+      { key: 'highlight', labelKey: 'color.key.highlight', min: 0, max: 100 },
+      { key: 'shadow', labelKey: 'color.key.shadow', min: 0, max: 100 },
+      { key: 'tolerance', labelKey: 'color.key.tolerance', min: 0, max: 100 },
+      { key: 'pedestal', labelKey: 'color.key.pedestal', min: 0, max: 100 },
     ],
   },
   {
-    title: 'Matte Cleanup',
+    id: 'cleanup',
+    titleKey: 'color.key.group.cleanup',
     keys: [
-      { key: 'choke', label: 'Choke', min: -100, max: 100 },
-      { key: 'soften', label: 'Soften', min: 0, max: 100 },
-      { key: 'contrast', label: 'Contrast', min: 0, max: 100 },
-      { key: 'midPoint', label: 'Mid Point', min: 0, max: 100 },
+      { key: 'choke', labelKey: 'color.key.choke', min: -100, max: 100 },
+      { key: 'soften', labelKey: 'color.key.soften', min: 0, max: 100 },
+      { key: 'contrast', labelKey: 'color.key.contrast', min: 0, max: 100 },
+      { key: 'midPoint', labelKey: 'color.key.midPoint', min: 0, max: 100 },
     ],
   },
   {
-    title: 'Spill Suppression',
+    id: 'spill',
+    titleKey: 'color.key.group.spill',
     keys: [
-      { key: 'desaturate', label: 'Desaturate', min: 0, max: 100 },
-      { key: 'range', label: 'Range', min: 0, max: 100 },
-      { key: 'spill', label: 'Spill', min: 0, max: 100 },
-      { key: 'luma', label: 'Luma', min: 0, max: 100 },
+      { key: 'desaturate', labelKey: 'color.key.desaturate', min: 0, max: 100 },
+      { key: 'range', labelKey: 'color.key.range', min: 0, max: 100 },
+      { key: 'spill', labelKey: 'color.key.spill', min: 0, max: 100 },
+      { key: 'luma', labelKey: 'color.key.luma', min: 0, max: 100 },
     ],
   },
   {
-    title: 'Edge Blend',
-    keys: [{ key: 'softness', label: 'Softness', min: 0, max: 100 }],
+    id: 'edge',
+    titleKey: 'color.key.group.edge',
+    keys: [{ key: 'softness', labelKey: 'color.key.softness', min: 0, max: 100 }],
   },
 ];
+
+/**
+ * KEY_PRESETS is keyed by name in hooks/useClipEffects.ts (which this panel
+ * does not own), so the display name is looked up here and falls back to the
+ * raw name if a preset is ever added without a string.
+ */
+const KEY_PRESET_LABELS: Record<string, StringKey> = {
+  Default: 'color.key.preset.default',
+  Relaxed: 'color.key.preset.relaxed',
+  Aggressive: 'color.key.preset.aggressive',
+};
+
+function presetLabel(t: Translator, name: string): string {
+  const key = KEY_PRESET_LABELS[name];
+  return key === undefined ? name : t(key);
+}
 
 const HEX_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -458,6 +510,7 @@ function useDraft<T extends Record<string, number | string | boolean>>(
 /* ------------------------------------------------------------------ */
 
 export function ColorWorkspace() {
+  const t = useT();
   const { summary, selectedClipId, setSelectedClipId, playhead, setPlayhead, revision } = useProject();
   const { byId: mediaById } = useMediaList();
 
@@ -628,7 +681,7 @@ export function ColorWorkspace() {
         <div className="panel">
           <div className="empty-state">
             <Palette size={20} />
-            <span>No project open.</span>
+            <span>{t('common.noProject')}</span>
           </div>
         </div>
       </div>
@@ -638,12 +691,12 @@ export function ColorWorkspace() {
   return (
     <div className="workspace-grid color-ws">
       <div className="panel color-clips">
-        <div className="panel-header">Clips</div>
+        <div className="panel-header">{t('color.clips')}</div>
         <div className="panel-body color-clip-list">
           {videoClips.length === 0 ? (
             <div className="empty-state">
               <Film size={18} />
-              <span>No video clips on the timeline yet.</span>
+              <span>{t('color.noVideoClips')}</span>
             </div>
           ) : (
             videoClips.map((c) => (
@@ -671,7 +724,7 @@ export function ColorWorkspace() {
       <div className="color-center">
         <div className="panel color-monitor">
           <div className="panel-header">
-            Program monitor
+            {t('color.monitor')}
             {frame && (
               <span className="timecode" style={{ marginLeft: 'auto' }}>
                 {frame.atSeconds.toFixed(2)}s
@@ -679,9 +732,9 @@ export function ColorWorkspace() {
             )}
           </div>
           <div className="color-monitor-stage">
-            {!monitorEnabled && <span className="muted">Select a clip to grade — or ask Claude to match colors.</span>}
-            {monitorEnabled && frameLoading && !frame && <span className="muted">Loading…</span>}
-            {monitorEnabled && frame && <img src={frame.src} alt="Graded frame at the playhead" />}
+            {!monitorEnabled && <span className="muted">{t('color.selectClip')}</span>}
+            {monitorEnabled && frameLoading && !frame && <span className="muted">{t('common.loading')}</span>}
+            {monitorEnabled && frame && <img src={frame.src} alt={t('color.frameAlt')} />}
             {monitorEnabled && frameError && <span className="color-error">{frameError}</span>}
           </div>
         </div>
@@ -695,14 +748,21 @@ export function ColorWorkspace() {
                 onClick={() => setScopeTab(tab.id)}
                 disabled={!monitorEnabled}
               >
-                {tab.label}
+                {t(tab.labelKey)}
               </button>
             ))}
           </div>
           <div className="color-scope-stage">
-            {!monitorEnabled && <span className="muted">No scope to show.</span>}
-            {monitorEnabled && scopeLoading && !scopeSrc && <span className="muted">Loading…</span>}
-            {monitorEnabled && scopeSrc && <img src={scopeSrc} alt={`${scopeTab} scope`} />}
+            {!monitorEnabled && <span className="muted">{t('color.noScope')}</span>}
+            {monitorEnabled && scopeLoading && !scopeSrc && <span className="muted">{t('common.loading')}</span>}
+            {monitorEnabled && scopeSrc && (
+              <img
+                src={scopeSrc}
+                alt={t('color.scopeAlt', {
+                  kind: t(SCOPE_TABS.find((tab) => tab.id === scopeTab)!.labelKey),
+                })}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -712,17 +772,17 @@ export function ColorWorkspace() {
           <div className="panel">
             <div className="empty-state">
               <Palette size={18} />
-              <span>Select a clip to grade — or ask Claude to match colors.</span>
+              <span>{t('color.selectClip')}</span>
             </div>
           </div>
         ) : (
           <>
-            <Section icon={<FileUp size={13} />} title="Input LUT">
+            <Section icon={<FileUp size={13} />} title={t('color.section.lut')}>
               <label className="color-lut-upload">
                 <input
                   type="file"
                   accept=".cube"
-                  aria-label="Upload .cube"
+                  aria-label={t('color.lut.upload')}
                   disabled={lutBusy || fxLoading}
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -730,17 +790,21 @@ export function ColorWorkspace() {
                     if (file) void handleLutUpload(file);
                   }}
                 />
-                <span className="color-lut-upload-btn">{lutBusy ? 'Importing…' : 'Upload .cube'}</span>
+                <span className="color-lut-upload-btn">
+                  {lutBusy ? t('color.lut.importing') : t('color.lut.upload')}
+                </span>
               </label>
               <select
-                aria-label="Imported LUTs"
+                aria-label={t('color.lut.list')}
                 value=""
                 disabled={lutBusy || fxLoading || luts.length === 0}
                 onChange={(e) => {
                   if (e.target.value !== '') void applyLutPath(e.target.value);
                 }}
               >
-                <option value="">{luts.length > 0 ? 'Apply an imported LUT…' : 'No LUTs imported yet'}</option>
+                <option value="">
+                  {luts.length > 0 ? t('color.lut.apply') : t('color.lut.none')}
+                </option>
                 {luts.map((l) => (
                   <option key={l.path} value={l.path}>
                     {l.fileName}
@@ -749,19 +813,19 @@ export function ColorWorkspace() {
               </select>
               {fx.lut.hasEffect ? (
                 <div className="color-lut-applied">
-                  <span className="color-param-label">Applied</span>
+                  <span className="color-param-label">{t('color.lut.applied')}</span>
                   <span className="color-lut-name">{baseName(fx.lut.params.path)}</span>
                   <button
                     className="ghost color-lut-remove"
-                    aria-label="Remove LUT"
+                    aria-label={t('color.lut.remove')}
                     disabled={fxLoading}
                     onClick={() => void fx.lut.remove()}
                   >
-                    Remove
+                    {t('common.remove')}
                   </button>
                 </div>
               ) : (
-                <p className="muted color-hint">No LUT on this clip — upload a .cube or pick one above.</p>
+                <p className="muted color-hint">{t('color.lut.empty')}</p>
               )}
               {lutError && (
                 <div className="color-error-row">
@@ -773,18 +837,18 @@ export function ColorWorkspace() {
 
             <Section
               icon={<Palette size={13} />}
-              title="Basic Correction"
+              title={t('color.section.basic')}
               defaultOpen
               headerExtra={
                 <button className="ghost color-reset-all" onClick={resetAllBasic} disabled={fxLoading}>
-                  Reset All
+                  {t('common.resetAll')}
                 </button>
               }
             >
               {BASIC_SLIDERS.map((s) => (
                 <ParamSlider
                   key={s.key}
-                  label={s.label}
+                  label={t(s.labelKey)}
                   min={s.min}
                   max={s.max}
                   step={s.step}
@@ -795,22 +859,19 @@ export function ColorWorkspace() {
                   onReset={() => resetBasicField(s.key)}
                 />
               ))}
-              <p className="muted color-hint">Double-click a slider to reset it to 0.</p>
+              <p className="muted color-hint">{t('color.basic.doubleClick')}</p>
             </Section>
 
-            <Section icon={<Pipette size={13} />} title="Color Match">
-              <p className="muted color-hint">
-                Measures a reference shot and this clip, then writes the Basic Correction that closes
-                the gap — as ordinary sliders you can keep editing.
-              </p>
+            <Section icon={<Pipette size={13} />} title={t('color.section.match')}>
+              <p className="muted color-hint">{t('color.match.hint')}</p>
               <select
-                aria-label="Reference clip"
+                aria-label={t('color.match.reference')}
                 value={matchRef}
                 disabled={matchBusy || fxLoading || referenceChoices.length === 0}
                 onChange={(e) => setMatchRef(e.target.value)}
               >
                 <option value="">
-                  {referenceChoices.length > 0 ? 'Pick a reference clip…' : 'No other clip to match against'}
+                  {referenceChoices.length > 0 ? t('color.match.pick') : t('color.match.noOther')}
                 </option>
                 {referenceChoices.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -823,7 +884,7 @@ export function ColorWorkspace() {
                 disabled={matchBusy || fxLoading || matchRef === ''}
                 onClick={() => void runMatch()}
               >
-                {matchBusy ? 'Matching…' : 'Match to reference'}
+                {matchBusy ? t('color.match.running') : t('color.match.run')}
               </button>
               {matchExplain && (
                 <ul className="muted color-hint">
@@ -842,7 +903,7 @@ export function ColorWorkspace() {
 
             <Section
               icon={<Sparkles size={13} />}
-              title="Creative"
+              title={t('color.section.creative')}
               headerExtra={
                 <button
                   className="ghost color-reset-all"
@@ -852,14 +913,14 @@ export function ColorWorkspace() {
                     void fx.creative.commit(DEFAULT_CREATIVE);
                   }}
                 >
-                  Reset
+                  {t('common.reset')}
                 </button>
               }
             >
               {CREATIVE_SLIDERS.map((s) => (
                 <ParamSlider
                   key={s.key}
-                  label={s.label}
+                  label={t(s.labelKey)}
                   min={s.min}
                   max={s.max}
                   step={1}
@@ -878,7 +939,7 @@ export function ColorWorkspace() {
 
             <Section
               icon={<Spline size={13} />}
-              title="Curves"
+              title={t('color.section.curves')}
               headerExtra={
                 <button
                   className="ghost color-reset-all"
@@ -888,15 +949,15 @@ export function ColorWorkspace() {
                     void fx.curves.commit(DEFAULT_CURVES);
                   }}
                 >
-                  Reset
+                  {t('common.reset')}
                 </button>
               }
             >
-              <p className="muted color-hint">Bends a 5-point master luma curve — blacks through whites.</p>
+              <p className="muted color-hint">{t('color.curves.hint')}</p>
               {CURVES_SLIDERS.map((s) => (
                 <ParamSlider
                   key={s.key}
-                  label={s.label}
+                  label={t(s.labelKey)}
                   min={-100}
                   max={100}
                   step={1}
@@ -915,7 +976,7 @@ export function ColorWorkspace() {
 
             <Section
               icon={<Rainbow size={13} />}
-              title="Hue Curves"
+              title={t('color.section.hueCurves')}
               headerExtra={
                 <button
                   className="ghost color-reset-all"
@@ -925,20 +986,23 @@ export function ColorWorkspace() {
                     void fx.hueCurves.commit(DEFAULT_HUE_CURVES);
                   }}
                 >
-                  Reset
+                  {t('common.reset')}
                 </button>
               }
             >
               {HUE_CURVE_GROUPS.map((group) => (
                 <div key={group.prefix} className="color-wheel-block">
-                  <span className="color-param-label">{group.title}</span>
-                  <p className="muted color-hint">{group.hint}</p>
+                  <span className="color-param-label">{t(group.titleKey)}</span>
+                  <p className="muted color-hint">{t(group.hintKey)}</p>
                   {HUE_NODE_LABELS.map((node) => {
                     const key = `${group.prefix}${node.suffix}` as keyof HueCurvesParams;
                     return (
                       <ParamSlider
                         key={key}
-                        label={`${group.title} ${node.label}`}
+                        label={t('color.groupedParam', {
+                          group: t(group.titleKey),
+                          param: t(node.labelKey),
+                        })}
                         min={-100}
                         max={100}
                         step={1}
@@ -960,7 +1024,7 @@ export function ColorWorkspace() {
 
             <Section
               icon={<CircleDot size={13} />}
-              title="Color Wheels"
+              title={t('color.section.wheels')}
               headerExtra={
                 <button
                   className="ghost color-reset-all"
@@ -970,18 +1034,18 @@ export function ColorWorkspace() {
                     void fx.wheels.commit(DEFAULT_WHEELS);
                   }}
                 >
-                  Reset
+                  {t('common.reset')}
                 </button>
               }
             >
               {WHEEL_GROUPS.map((group) => (
-                <div key={group.title} className="color-wheel-block">
-                  <span className="color-param-label">{group.title}</span>
+                <div key={group.id} className="color-wheel-block">
+                  <span className="color-param-label">{t(group.titleKey)}</span>
                   <div className="color-wheel-group">
                     {group.keys.map((s) => (
                       <ParamSlider
                         key={s.key}
-                        label={`${group.title} ${s.label}`}
+                        label={t('color.groupedParam', { group: t(group.titleKey), param: s.label })}
                         min={-100}
                         max={100}
                         step={1}
@@ -1003,26 +1067,23 @@ export function ColorWorkspace() {
 
             <Section
               icon={<Contrast size={13} />}
-              title="HSL Secondary"
+              title={t('color.section.hsl')}
               headerExtra={
                 <button
                   className="ghost color-reset-all"
-                  aria-label="Remove HSL Secondary"
+                  aria-label={t('color.hsl.remove')}
                   disabled={fxLoading || !fx.hslSecondary.hasEffect}
                   onClick={() => void fx.hslSecondary.remove()}
                 >
-                  Remove
+                  {t('common.remove')}
                 </button>
               }
             >
-              <p className="muted color-hint">
-                Keys a hue/saturation/lightness range, then corrects only that region. Show Mask
-                renders the matte itself so you can dial the key in by looking at it.
-              </p>
+              <p className="muted color-hint">{t('color.hsl.hint')}</p>
               <label className="color-key-enable">
                 <input
                   type="checkbox"
-                  aria-label="Show Mask"
+                  aria-label={t('color.hsl.showMask')}
                   checked={hslDraft.showMask}
                   disabled={fxLoading}
                   onChange={(e) => {
@@ -1031,14 +1092,14 @@ export function ColorWorkspace() {
                     void fx.hslSecondary.commit(merged);
                   }}
                 />
-                Show Mask
+                {t('color.hsl.showMask')}
               </label>
               <div className="color-wheel-block">
-                <span className="color-param-label">Key</span>
+                <span className="color-param-label">{t('color.hsl.key')}</span>
                 {HSL_KEY_SLIDERS.map((s) => (
                   <ParamSlider
                     key={s.key}
-                    label={s.label}
+                    label={t(s.labelKey)}
                     min={s.min}
                     max={s.max}
                     step={1}
@@ -1050,11 +1111,11 @@ export function ColorWorkspace() {
                 ))}
               </div>
               <div className="color-wheel-block">
-                <span className="color-param-label">Refine</span>
+                <span className="color-param-label">{t('color.hsl.refine')}</span>
                 {HSL_REFINE_SLIDERS.map((s) => (
                   <ParamSlider
                     key={s.key}
-                    label={s.label}
+                    label={t(s.labelKey)}
                     min={0}
                     max={100}
                     step={1}
@@ -1066,11 +1127,11 @@ export function ColorWorkspace() {
                 ))}
               </div>
               <div className="color-wheel-block">
-                <span className="color-param-label">Correction</span>
+                <span className="color-param-label">{t('color.hsl.correction')}</span>
                 {HSL_CORRECTION_SLIDERS.map((s) => (
                   <ParamSlider
                     key={s.key}
-                    label={`Secondary ${s.label}`}
+                    label={t('color.hsl.secondaryParam', { param: t(s.labelKey) })}
                     min={s.min}
                     max={s.max}
                     step={1}
@@ -1085,7 +1146,7 @@ export function ColorWorkspace() {
 
             <Section
               icon={<Aperture size={13} />}
-              title="Vignette"
+              title={t('color.section.vignette')}
               headerExtra={
                 <button
                   className="ghost color-reset-all"
@@ -1095,12 +1156,12 @@ export function ColorWorkspace() {
                     void fx.vignette.commit(DEFAULT_VIGNETTE);
                   }}
                 >
-                  Reset
+                  {t('common.reset')}
                 </button>
               }
             >
               <ParamSlider
-                label="Amount"
+                label={t('color.vignette.amount')}
                 min={0}
                 max={100}
                 step={1}
@@ -1117,7 +1178,7 @@ export function ColorWorkspace() {
 
             <Section
               icon={<Wand2 size={13} />}
-              title="Ultra Key"
+              title={t('color.section.key')}
               headerExtra={
                 <label className="color-key-enable">
                   <input
@@ -1126,30 +1187,28 @@ export function ColorWorkspace() {
                     disabled={fx.key.hasEffect || fxLoading}
                     onChange={() => void fx.key.commit(keyDraft)}
                   />
-                  Enabled
+                  {t('color.key.enabled')}
                 </label>
               }
             >
               {!fx.key.hasEffect && (
-                <p className="muted color-hint">
-                  Enable Ultra Key to apply chroma keying to this clip with the defaults below.
-                </p>
+                <p className="muted color-hint">{t('color.key.enableHint')}</p>
               )}
               {fx.key.hasEffect && (
                 <div className="color-lut-applied">
-                  <p className="muted color-hint">Ultra Key applied — Remove takes it off this clip.</p>
+                  <p className="muted color-hint">{t('color.key.applied')}</p>
                   <button
                     className="ghost color-lut-remove"
-                    aria-label="Remove Ultra Key"
+                    aria-label={t('color.key.remove')}
                     disabled={fxLoading}
                     onClick={() => void fx.key.remove()}
                   >
-                    Remove
+                    {t('common.remove')}
                   </button>
                 </div>
               )}
               <label className="color-key-color">
-                <span className="color-param-label">Key Color</span>
+                <span className="color-param-label">{t('color.key.color')}</span>
                 <span className="color-key-color-row">
                   <span
                     className="color-swatch"
@@ -1157,7 +1216,7 @@ export function ColorWorkspace() {
                   />
                   <input
                     type="text"
-                    aria-label="Key Color"
+                    aria-label={t('color.key.color')}
                     value={keyDraft.keyColor}
                     disabled={!fx.key.hasEffect || fxLoading}
                     onChange={(e) => setKeyDraft((prev) => ({ ...prev, keyColor: e.target.value }))}
@@ -1166,7 +1225,7 @@ export function ColorWorkspace() {
                 </span>
               </label>
               <div className="color-key-presets">
-                <span className="color-param-label">Preset</span>
+                <span className="color-param-label">{t('color.key.preset')}</span>
                 {Object.keys(KEY_PRESETS).map((name) => (
                   <button
                     key={name}
@@ -1178,14 +1237,14 @@ export function ColorWorkspace() {
                       void fx.key.commit(merged);
                     }}
                   >
-                    {name}
+                    {presetLabel(t, name)}
                   </button>
                 ))}
               </div>
               <label className="color-key-enable">
                 <input
                   type="checkbox"
-                  aria-label="Alpha matte view"
+                  aria-label={t('color.key.alphaView')}
                   checked={keyDraft.output === 'alpha'}
                   disabled={!fx.key.hasEffect || fxLoading}
                   onChange={(e) => {
@@ -1194,15 +1253,18 @@ export function ColorWorkspace() {
                     void fx.key.commit(merged);
                   }}
                 />
-                Alpha matte view
+                {t('color.key.alphaView')}
               </label>
               {KEY_GROUPS.map((group) => (
-                <div key={group.title} className="color-wheel-block">
-                  <span className="color-param-label">{group.title}</span>
+                <div key={group.id} className="color-wheel-block">
+                  <span className="color-param-label">{t(group.titleKey)}</span>
                   {group.keys.map((s) => (
                     <ParamSlider
                       key={s.key}
-                      label={`${group.title} ${s.label}`}
+                      label={t('color.groupedParam', {
+                        group: t(group.titleKey),
+                        param: t(s.labelKey),
+                      })}
                       min={s.min}
                       max={s.max}
                       step={1}
@@ -1224,9 +1286,7 @@ export function ColorWorkspace() {
           </div>
         )}
         {!selectedClip && selectedClipId !== null && (
-          <p className="muted color-hint">
-            The selected clip isn't a video clip on this timeline — pick one from the list on the left.
-          </p>
+          <p className="muted color-hint">{t('color.notVideoClip')}</p>
         )}
       </div>
     </div>

@@ -8,7 +8,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { UI_LANGUAGES, missingKeys, translate } from '../src/ui/i18n.ts';
+import { UI_LANGUAGES, missingKeys, stringKeys, translate } from '../src/ui/i18n.ts';
+
+/** `{name}` placeholders a string declares, as a sorted set. */
+function placeholders(text: string): string[] {
+  return [...new Set([...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!))].sort();
+}
 
 describe('translate', () => {
   it('returns the catalogue string when the language has one', () => {
@@ -61,8 +66,23 @@ describe('Hinglish', () => {
   });
 
   it('uses no Devanagari — that is the point of the romanization', () => {
-    for (const key of ['setup.start', 'setup.next', 'media.addAtPlayhead'] as const) {
-      expect(translate('hi-Latn', key)).not.toMatch(/[ऀ-ॿ]/);
+    // The whole catalogue, not a sample: one Devanagari word slipping into the
+    // romanized catalogue is exactly the mistake this language exists to avoid.
+    for (const key of stringKeys()) {
+      expect(translate('hi-Latn', key), key).not.toMatch(/[ऀ-ॿ]/);
+    }
+  });
+});
+
+describe('placeholders', () => {
+  it('every translation carries the same placeholders as its English original', () => {
+    // A dropped `{count}` is silent: the sentence still reads, it just lies
+    // about the number. A stray one prints a literal `{eta}` on screen.
+    for (const key of stringKeys()) {
+      const expected = placeholders(translate('en', key));
+      for (const { id } of UI_LANGUAGES) {
+        expect(placeholders(translate(id, key)), `${id} / ${key}`).toEqual(expected);
+      }
     }
   });
 });

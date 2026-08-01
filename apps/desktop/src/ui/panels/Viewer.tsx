@@ -26,6 +26,7 @@ import { useProgramFrame } from '../hooks/useProgramFrame.ts';
 import { describeError } from '../hooks/errors.ts';
 import { formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { SafeZoneOverlay } from '../components/SafeZoneOverlay.tsx';
+import { useT } from '../i18n.ts';
 import './panels.css';
 
 const CHUNK_SECONDS = 6;
@@ -56,6 +57,7 @@ interface PlaybackState {
 }
 
 export function Viewer() {
+  const t = useT();
   const { summary, playhead, setPlayhead, revision } = useProject();
   const fps = parseFps(summary?.settings.fps);
   const duration = summary?.durationSeconds ?? 0;
@@ -110,7 +112,7 @@ export function Viewer() {
   const startPreview = useCallback(async (): Promise<void> => {
     if (!hasContent || previewBusy || playbackRef.current) return;
     if (playhead >= duration) {
-      setStatus('Playhead is past the end of the sequence.');
+      setStatus(t('viewer.pastEnd'));
       return;
     }
     setStatus(null);
@@ -188,9 +190,9 @@ export function Viewer() {
       try {
         v.muted = true;
         await v.play();
-        setStatus('Playing muted — the browser blocked audio autoplay.');
+        setStatus(t('viewer.mutedAutoplay'));
       } catch (err) {
-        setStatus(`Playback failed in this browser: ${describeError(err)}`);
+        setStatus(t('viewer.playbackFailed', { reason: describeError(err) }));
         stopPreview();
       }
     });
@@ -257,36 +259,36 @@ export function Viewer() {
   return (
     <>
       <div className="panel-header">
-        Program
+        {t('viewer.title')}
         <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6, alignItems: 'center' }}>
           <button
             className={`ghost ${safeZones ? 'toggled' : ''}`}
-            aria-label="Toggle safe zones"
+            aria-label={t('viewer.safeZones')}
             aria-pressed={safeZones}
-            title="Safe-zone overlay (9:16 action/title guides)"
+            title={t('viewer.safeZones.title')}
             onClick={() => setSafeZones(!safeZones)}
           >
             <Frame size={13} />
           </button>
           <select
-            aria-label="Monitor quality"
+            aria-label={t('viewer.quality')}
             value={quality}
             onChange={(e) => setQuality(e.target.value === 'half' ? 'half' : 'full')}
             style={{ padding: '2px 6px', fontSize: 11 }}
           >
-            <option value="full">Full</option>
-            <option value="half">Half</option>
+            <option value="full">{t('viewer.quality.full')}</option>
+            <option value="half">{t('viewer.quality.half')}</option>
           </select>
         </span>
       </div>
       <div className="viewer-stage" onClick={preview !== null ? stopPreview : undefined}>
         {summary === null ? (
           <div className="empty-state">
-            <span>No project open.</span>
+            <span>{t('common.noProject')}</span>
           </div>
         ) : !hasContent ? (
           <div className="empty-state">
-            <span>Timeline is empty — add a clip from the bin to light up the monitor.</span>
+            <span>{t('viewer.empty')}</span>
           </div>
         ) : (
           <div
@@ -294,9 +296,13 @@ export function Viewer() {
             style={{ aspectRatio: `${summary.settings.width} / ${summary.settings.height}` }}
           >
             {frame !== null ? (
-              <img src={frame.src} alt={`Program frame at ${formatTimecode(frame.atSeconds, fps)}`} draggable={false} />
+              <img
+                src={frame.src}
+                alt={t('viewer.frameAlt', { time: formatTimecode(frame.atSeconds, fps) })}
+                draggable={false}
+              />
             ) : (
-              <div className="viewer-loading muted">Rendering frame…</div>
+              <div className="viewer-loading muted">{t('viewer.rendering')}</div>
             )}
             {safeZones && <SafeZoneOverlay />}
             {preview !== null && (
@@ -322,7 +328,7 @@ export function Viewer() {
             {preview !== null && (
               <span className="chip-red viewer-preview-chip">
                 <span className="presence-dot" />
-                {buffering ? 'Buffering…' : 'Playing · Esc stops'}
+                {buffering ? t('viewer.buffering') : t('viewer.playing')}
               </span>
             )}
           </div>
@@ -330,20 +336,20 @@ export function Viewer() {
         {claudeViewing && (
           <span className="chip-red viewer-claude-chip">
             <span className="presence-dot" />
-            Claude is viewing this frame
+            {t('viewer.claudeViewing')}
           </span>
         )}
       </div>
       <div className="viewer-transport">
-        <button className="ghost" aria-label="Step back 1 second" disabled={!hasContent} onClick={() => step(-1)}>
+        <button className="ghost" aria-label={t('viewer.stepBackSecond')} disabled={!hasContent} onClick={() => step(-1)}>
           <ChevronsLeft size={14} />
         </button>
-        <button className="ghost" aria-label="Step back 1 frame" disabled={!hasContent} onClick={() => step(-1 / fps)}>
+        <button className="ghost" aria-label={t('viewer.stepBackFrame')} disabled={!hasContent} onClick={() => step(-1 / fps)}>
           <ChevronLeft size={14} />
         </button>
         <button
           className="primary"
-          aria-label={preview !== null ? 'Stop preview (Space)' : 'Play preview (Space)'}
+          aria-label={preview !== null ? t('viewer.stop') : t('viewer.play')}
           disabled={!hasContent || previewBusy}
           onClick={() => {
             if (preview !== null) stopPreview();
@@ -352,10 +358,10 @@ export function Viewer() {
         >
           {previewBusy ? <Loader2 size={14} className="spin" /> : preview !== null ? <Square size={14} /> : <Play size={14} />}
         </button>
-        <button className="ghost" aria-label="Step forward 1 frame" disabled={!hasContent} onClick={() => step(1 / fps)}>
+        <button className="ghost" aria-label={t('viewer.stepForwardFrame')} disabled={!hasContent} onClick={() => step(1 / fps)}>
           <ChevronRight size={14} />
         </button>
-        <button className="ghost" aria-label="Step forward 1 second" disabled={!hasContent} onClick={() => step(1)}>
+        <button className="ghost" aria-label={t('viewer.stepForwardSecond')} disabled={!hasContent} onClick={() => step(1)}>
           <ChevronsRight size={14} />
         </button>
         <span className="timecode" style={{ marginLeft: 'auto' }}>

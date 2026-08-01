@@ -301,12 +301,14 @@
   font-size: 12px;
 }
 
+/* The label column keeps its fixed 96px basis so every field's control lines
+   up, but it WRAPS instead of ellipsising: "Use a template" fits on one line,
+   its Hindi and Hinglish equivalents do not, and a field label that has been
+   cut to "Koi template …" tells the user nothing. */
 .motion-template-field > span {
   flex: 0 0 96px;
   color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
 .motion-template-field input,
