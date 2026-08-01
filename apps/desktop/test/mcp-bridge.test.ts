@@ -97,8 +97,13 @@ describe('the loopback command API switch', () => {
 
     // Measured, not reported: a fresh TCP connection is refused.
     expect(await portAnswers(port)).toBe(false);
-    // And a fresh HTTP request fails at the transport — it is not a 404 from a
-    // server that is still up with fewer routes.
+    // And the CALLER'S OWN connection is gone too. This is the assertion that
+    // found the real bug: closing the listening socket refuses new connections
+    // but leaves an established keep-alive socket serving the entire command
+    // API, and fetch pools exactly such a socket from the two requests above.
+    // "Off" has to mean off for the client that was already talking to us.
+    // A rejection here is a transport failure, not a 404 from a server that is
+    // still up with fewer routes.
     await expect(post(port, 'poll_state', {})).rejects.toThrow();
 
     // Re-opening is only reachable from the app window (IPC / the handler map),

@@ -248,7 +248,23 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
   }
 
   const handlers = options.handlers ?? createHandlers(state);
+  /**
+   * Set by stopListening(). Closing the listening socket only refuses NEW
+   * connections — an HTTP client that already has a keep-alive socket keeps
+   * the whole command API. That is not "off", and a test caught it doing
+   * exactly that: `set_mcp_enabled { enabled: false }` came back with the port
+   * refusing fresh connections while the very next request on the caller's
+   * pooled socket was still served in full.
+   */
+  let draining = false;
   const server = createServer((req, res) => {
+    // The last thing this server does on a socket, once it is draining, is
+    // finish the reply already in flight — including the reply that ordered
+    // the shutdown, which is why this is a 'finish' hook and not a destroy
+    // inside stopListening().
+    res.on('finish', () => {
+      if (draining) req.socket.destroy();
+    });
     handleRequest(handlers, state, req, res).catch((err: unknown) => {
       // Late failure (e.g. client hung up mid-body): answer if we still can.
       if (!res.headersSent) {
@@ -271,10 +287,13 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
       server.close((err) => (err ? reject(err) : resolveClose()));
     });
   const stopListening = (): void => {
+    draining = true;
     // A callback (even an empty one) rather than none: closing an already
     // closed server passes ERR_SERVER_NOT_RUNNING to the callback, and with no
     // callback that becomes an unhandled 'error' event on the server.
     server.close(() => {});
+    // Sockets sitting between requests die now; sockets mid-request die as
+    // soon as their reply is out (the 'finish' hook above).
     server.closeIdleConnections();
   };
   return { server, port: boundPort, state, close, stopListening };
