@@ -14,15 +14,23 @@
  *   SANGAM_DEV_URL=http://localhost:5173 pnpm -C apps/desktop electron
  *
  * The renderer talks to the engine through window.sangam.invoke (preload.cjs)
- * → ipcMain 'sangam:invoke' → the SAME handler map the HTTP dev host serves
- * (src/host/handlers.ts, loaded from TS source via the tsx loader).
+ * → ipcMain 'sangam:invoke' → the SAME handler map the HTTP dev host serves.
  * SANGAM_PROJECT_DIR auto-opens a project at boot, mirroring the dev host.
+ *
+ * WHERE THE HOST COMES FROM (docs/engineering/packaging.md, blocker 1): the
+ * BUILT host at dist/host/*.js is preferred whenever it exists, and a
+ * packaged app ships only that — no TypeScript loader, no
+ * --experimental-strip-types. TS source via the tsx loader is the fallback,
+ * so `pnpm -C apps/desktop electron` still works mid-edit without a rebuild.
+ * Which one was used is printed at boot; SANGAM_HOST_FROM=source|built forces
+ * a choice (and forcing `built` with nothing built is a hard, honest failure
+ * rather than a silent fall back to a loader that will not exist in the
+ * installer).
  */
 
 'use strict';
 
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 
 let electron = null;
 try {
@@ -51,23 +59,55 @@ if (!electron || typeof electron !== 'object' || !electron.app) {
 
 const { app, BrowserWindow, ipcMain } = electron;
 
+const { pickHostFlavour, hostModuleUrl } = require('./host-flavour.cjs');
+
+const HOST_DIRS = {
+  builtDir: path.join(__dirname, '..', 'dist', 'host'),
+  sourceDir: path.join(__dirname, '..', 'src', 'host'),
+};
+
 /**
- * Load the TS handler map from source. tsx (a devDependency) registers an ESM
- * loader hook, so this works at dev time without a separate host build step —
- * the simplest thing that keeps Electron IPC and the HTTP host serving the
- * exact same code.
+ * Register the tsx ESM loader — ONLY on the source path. A packaged app has
+ * no tsx, and asking for it there must fail loudly rather than half-work.
  */
-async function loadHost() {
-  const tsx = await import('tsx/esm/api');
-  tsx.register();
-  const handlersUrl = pathToFileURL(path.join(__dirname, '..', 'src', 'host', 'handlers.ts')).href;
-  return import(handlersUrl);
+async function registerTsLoader() {
+  try {
+    const tsx = await import('tsx/esm/api');
+    tsx.register();
+  } catch (err) {
+    throw new Error(
+      'the host is being loaded from TypeScript source but the tsx loader is not installed. ' +
+        'Build the host instead: pnpm -C apps/desktop build:host\n' +
+        `(underlying error: ${(err && err.message) || String(err)})`,
+    );
+  }
 }
 
 async function main() {
   await app.whenReady();
 
-  const { createHandlers, dispatchCommand } = await loadHost();
+  const flavour = pickHostFlavour(HOST_DIRS);
+  if (flavour === 'source') await registerTsLoader();
+  console.error(
+    `sangam: host loaded from ${flavour === 'built' ? HOST_DIRS.builtDir : `${HOST_DIRS.sourceDir} (TypeScript source, dev only)`}`,
+  );
+
+  const load = (name) => import(hostModuleUrl(HOST_DIRS, flavour, name));
+  const { createHandlers, dispatchCommand } = await load('handlers');
+
+  // ffmpeg/ffprobe: point the whole process at a bundled build when one is
+  // present (docs/engineering/packaging.md, blocker 2). Must happen before
+  // any handler spawns anything.
+  const { applyFfmpegRuntime } = await load('ffmpeg-runtime');
+  const ffmpeg = await applyFfmpegRuntime();
+  console.error(`sangam: ${ffmpeg.summary}`);
+
+  // Model weights go in one place outside the app directory so an update
+  // leaves them alone (packaging.md, blocker 3).
+  const { applyModelEnv } = await load('models');
+  const models = await applyModelEnv();
+  console.error(`sangam: model weights in ${models.root}`);
+
   const state = { session: null };
   const handlers = createHandlers(state);
 
@@ -95,8 +135,7 @@ async function main() {
   // user watches. Loopback only; disable with SANGAM_NO_HTTP=1.
   if (process.env.SANGAM_NO_HTTP !== '1') {
     try {
-      const devServerUrl = pathToFileURL(path.join(__dirname, '..', 'src', 'host', 'dev-server.ts')).href;
-      const { startDevServer } = await import(devServerUrl);
+      const { startDevServer } = await load('dev-server');
       const port = Number(process.env.PORT || 5175);
       const handle = await startDevServer({ port, state, handlers });
       console.error(`sangam: command API for MCP clients on http://127.0.0.1:${handle.port}/api/command`);

@@ -1,0 +1,329 @@
+// @vitest-environment node
+/**
+ * Packaging: the two pieces of machinery an installer depends on
+ * (docs/engineering/packaging.md).
+ *
+ *   - ffmpeg-runtime.ts — which ffmpeg the app will spawn, and whether that
+ *     binary is one we are allowed to ship.
+ *   - models.ts — where gigabytes of weights live, what is installed, and
+ *     what deleting them actually deletes.
+ *
+ * Both are tested against real directories and, where it matters, a real
+ * executable: `classifyConfiguration` reading a string is not enough evidence
+ * that a bundled build would be picked up, so the resolver tests build a
+ * stand-in bundle on disk and make it run.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import {
+  applyFfmpegRuntime,
+  bundleSearchDirs,
+  classifyConfiguration,
+  inspectFfmpeg,
+  resetFfmpegRuntime,
+  resolveFfmpegRuntime,
+} from '../src/host/ffmpeg-runtime.ts';
+import {
+  MODEL_REGISTRY,
+  deleteModel,
+  formatBytes,
+  listModels,
+  modelEnv,
+  modelsRoot,
+  applyModelEnv,
+} from '../src/host/models.ts';
+
+// The Electron shell's one packaging-critical decision, split into its own
+// CJS module precisely so it is reachable from here (main.cjs exits when it
+// is not run by Electron, so nothing defined inside it can be tested).
+import { createRequire } from 'node:module';
+const requireCjs = createRequire(import.meta.url);
+const { pickHostFlavour, hostModuleUrl } = requireCjs('../electron/host-flavour.cjs') as {
+  pickHostFlavour: (o: { builtDir: string; sourceDir: string; env?: NodeJS.ProcessEnv }) => 'built' | 'source';
+  hostModuleUrl: (o: { builtDir: string; sourceDir: string }, f: 'built' | 'source', n: string) => string;
+};
+
+let work: string;
+
+beforeEach(async () => {
+  work = await mkdtemp(join(tmpdir(), 'sangam-packaging-'));
+  resetFfmpegRuntime();
+});
+
+afterEach(async () => {
+  resetFfmpegRuntime();
+  await rm(work, { recursive: true, force: true });
+});
+
+/**
+ * A stand-in bundle: two shell scripts that answer `-version` with a chosen
+ * configuration line. Enough to exercise resolution, classification and the
+ * PATH prepend without a 100 MB download.
+ */
+async function makeBundle(dir: string, configuration: string, opts: { licenseText?: boolean } = {}): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const script = (name: string): string =>
+    `#!/bin/sh\nif [ "$1" = "-version" ]; then\n  echo "ffmpeg version 9.9-test Copyright (c) the FFmpeg developers"\n  echo "configuration: ${configuration}"\n  exit 0\nfi\necho "${name} ran: $@"\n`;
+  for (const name of ['ffmpeg', 'ffprobe']) {
+    const path = join(dir, name);
+    await writeFile(path, script(name));
+    await chmod(path, 0o755);
+  }
+  if (opts.licenseText !== false) {
+    await writeFile(join(dir, 'COPYING.LGPLv2.1'), 'stand-in licence text');
+  }
+  return dir;
+}
+
+describe('the Electron shell picks a host flavour', () => {
+  const dirs = (): { builtDir: string; sourceDir: string } => ({
+    builtDir: join(work, 'dist', 'host'),
+    sourceDir: join(work, 'src', 'host'),
+  });
+
+  const withBuilt = async (): Promise<void> => {
+    await mkdir(join(work, 'dist', 'host'), { recursive: true });
+    await writeFile(join(work, 'dist', 'host', 'handlers.js'), 'export const createHandlers = () => ({});\n');
+  };
+
+  it('prefers the built host when it exists', async () => {
+    await withBuilt();
+    expect(pickHostFlavour({ ...dirs(), env: {} })).toBe('built');
+  });
+
+  it('falls back to TypeScript source in a checkout with nothing built', () => {
+    expect(pickHostFlavour({ ...dirs(), env: {} })).toBe('source');
+  });
+
+  it('SANGAM_HOST_FROM=built with nothing built is a hard error, not a silent fallback', () => {
+    // Silently loading TS here would "work" in development and fail in the
+    // installer — the worst possible place to discover it.
+    expect(() => pickHostFlavour({ ...dirs(), env: { SANGAM_HOST_FROM: 'built' } })).toThrow(/build:host/);
+  });
+
+  it('SANGAM_HOST_FROM=source keeps source even when built output exists', async () => {
+    await withBuilt();
+    expect(pickHostFlavour({ ...dirs(), env: { SANGAM_HOST_FROM: 'source' } })).toBe('source');
+  });
+
+  it('rejects a value that is neither', () => {
+    expect(() => pickHostFlavour({ ...dirs(), env: { SANGAM_HOST_FROM: 'dist' } })).toThrow(/must be "built" or "source"/);
+  });
+
+  it('resolves every host module from the SAME flavour', () => {
+    // handlers from dist and dev-server from src would give the MCP live
+    // proxy a different handler map than the window.
+    for (const name of ['handlers', 'dev-server', 'ffmpeg-runtime', 'models']) {
+      expect(hostModuleUrl(dirs(), 'built', name)).toContain(`/dist/host/${name}.js`);
+      expect(hostModuleUrl(dirs(), 'source', name)).toContain(`/src/host/${name}.ts`);
+    }
+  });
+});
+
+describe('ffmpeg licence classification', () => {
+  it('reads the flags that decide whether a build may be shipped', () => {
+    expect(classifyConfiguration('--prefix=/usr --disable-gpl --enable-shared')).toBe('lgpl');
+    expect(classifyConfiguration('--prefix=/usr --enable-gpl --enable-libx264')).toBe('gpl');
+    expect(classifyConfiguration('--enable-gpl --enable-nonfree --enable-libfdk-aac')).toBe('nonfree');
+    expect(classifyConfiguration(null)).toBe('unknown');
+  });
+
+  it('does not mistake --enable-version3 for GPL', () => {
+    // version3 alone is LGPLv3 — rejecting it would throw away a perfectly
+    // shippable build, which is a costlier mistake than it looks.
+    expect(classifyConfiguration('--disable-gpl --enable-version3 --enable-libopus')).toBe('lgpl');
+    expect(classifyConfiguration('--enable-gpl --enable-version3')).toBe('gpl');
+  });
+
+  it('does not match a flag that merely contains the word', () => {
+    expect(classifyConfiguration('--enable-gpl-stub-thing --disable-gpl')).toBe('lgpl');
+  });
+});
+
+describe('ffmpeg resolution', () => {
+  it('prefers a bundle over PATH and reports it as bundled', async () => {
+    const dir = await makeBundle(join(work, 'bundle'), '--disable-gpl --disable-nonfree --enable-shared');
+    const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: process.env['PATH'] ?? '' } });
+    expect(runtime.ffmpeg.source).toBe('bundle');
+    expect(runtime.ffmpeg.path).toBe(join(dir, 'ffmpeg'));
+    expect(runtime.ffprobe.path).toBe(join(dir, 'ffprobe'));
+    expect(runtime.build.license).toBe('lgpl');
+    expect(runtime.build.bundleable).toBe(true);
+    expect(runtime.licenseTextPath).toBe(join(dir, 'COPYING.LGPLv2.1'));
+    expect(runtime.present).toBe(true);
+  });
+
+  it('refuses to call a half-bundle a bundle', async () => {
+    // ffmpeg present, ffprobe missing: falling back to PATH for ffprobe alone
+    // would mean imports and renders came from two different ffmpeg builds.
+    const dir = join(work, 'half');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'ffmpeg'), '#!/bin/sh\nexit 0\n');
+    await chmod(join(dir, 'ffmpeg'), 0o755);
+    const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: '' } });
+    expect(runtime.bundleDir).toBeNull();
+    expect(runtime.ffmpeg.source).not.toBe('bundle');
+  });
+
+  it('flags a GPL build as not shippable while still using it', async () => {
+    const dir = await makeBundle(join(work, 'gpl'), '--enable-gpl --enable-libx264 --enable-libx265');
+    const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: '' } });
+    // A developer's GPL ffmpeg is fine to RUN — it is only bundling that is
+    // forbidden, so this must not degrade into "ffmpeg missing".
+    expect(runtime.present).toBe(true);
+    expect(runtime.build.license).toBe('gpl');
+    expect(runtime.build.bundleable).toBe(false);
+    expect(runtime.summary).toContain('must not be bundled');
+  });
+
+  it('reports a missing ffmpeg as a normal state with a reason, never a throw', async () => {
+    const runtime = await resolveFfmpegRuntime({ env: { PATH: join(work, 'nothing-here') } });
+    expect(runtime.present).toBe(false);
+    expect(runtime.ffmpeg.source).toBe('missing');
+    expect(runtime.ffmpeg.reason).toContain('no ffmpeg on PATH');
+    expect(runtime.summary).toContain('Rendering, import and export will fail');
+  });
+
+  it('SANGAM_FFMPEG wins, and finds ffprobe beside it', async () => {
+    const dir = await makeBundle(join(work, 'env'), '--disable-gpl');
+    const runtime = await resolveFfmpegRuntime({
+      env: { SANGAM_FFMPEG: join(dir, 'ffmpeg'), PATH: '' },
+    });
+    expect(runtime.ffmpeg.source).toBe('env');
+    expect(runtime.ffprobe.path).toBe(join(dir, 'ffprobe'));
+  });
+
+  it('names every documented bundle location it will search', () => {
+    const dirs = bundleSearchDirs({ SANGAM_FFMPEG_DIR: '/opt/x' });
+    expect(dirs[0]).toBe('/opt/x');
+    expect(dirs.some((d) => d.endsWith(join('vendor', 'ffmpeg')))).toBe(true);
+  });
+
+  it('inspecting a binary that cannot run answers unknown rather than throwing', async () => {
+    const info = await inspectFfmpeg(join(work, 'not-a-binary'));
+    expect(info.version).toBeNull();
+    expect(info.license).toBe('unknown');
+    expect(info.bundleable).toBe(false);
+  });
+
+  it('applying a bundle prepends it to PATH so bare `ffprobe` spawns resolve to it', async () => {
+    // This is the mechanism that reaches engine/src/probe.ts and
+    // mcp/src/ffmpeg.ts, which spawn the bare names.
+    const dir = await makeBundle(join(work, 'apply'), '--disable-gpl');
+    const env: NodeJS.ProcessEnv = { SANGAM_FFMPEG_DIR: dir, PATH: '/usr/bin' };
+    await applyFfmpegRuntime({ env });
+    expect((env['PATH'] ?? '').split(delimiter)[0]).toBe(dir);
+    expect(env['SANGAM_FFMPEG']).toBe(join(dir, 'ffmpeg'));
+    expect(env['SANGAM_FFPROBE']).toBe(join(dir, 'ffprobe'));
+  });
+
+  it('applying twice does not stack the directory onto PATH', async () => {
+    const dir = await makeBundle(join(work, 'twice'), '--disable-gpl');
+    const env: NodeJS.ProcessEnv = { SANGAM_FFMPEG_DIR: dir, PATH: '/usr/bin' };
+    await applyFfmpegRuntime({ env });
+    const once = env['PATH'];
+    await applyFfmpegRuntime({ env });
+    expect(env['PATH']).toBe(once);
+  });
+});
+
+describe('model storage', () => {
+  it('puts weights outside the application directory', () => {
+    const root = modelsRoot({ SANGAM_MODELS_DIR: join(work, 'models') });
+    expect(root).toBe(join(work, 'models'));
+    // Without an override it is a per-user data directory, never next to the
+    // app: an update replaces the app folder and must not take 5 GB with it.
+    const defaultRoot = modelsRoot({ HOME: '/home/someone', XDG_DATA_HOME: '/home/someone/.local/share' });
+    expect(defaultRoot.includes('node_modules')).toBe(false);
+    expect(defaultRoot.length).toBeGreaterThan(0);
+  });
+
+  it('only sets cache variables a library we use actually reads', () => {
+    const env = modelEnv('/models');
+    expect(Object.keys(env).sort()).toEqual(['HF_HOME', 'HF_HUB_CACHE', 'TORCH_HOME', 'U2NET_HOME']);
+  });
+
+  it('an empty root is the first-run state, not an error', async () => {
+    const root = join(work, 'empty-models');
+    await mkdir(root, { recursive: true });
+    const report = await listModels({ SANGAM_MODELS_DIR: root });
+    expect(report.empty).toBe(true);
+    expect(report.totalBytesOnDisk).toBe(0);
+    expect(report.note).toContain('mock backend');
+    expect(report.models.every((m) => !m.installed)).toBe(true);
+  });
+
+  it('a root that does not exist at all still answers', async () => {
+    const report = await listModels({ SANGAM_MODELS_DIR: join(work, 'never-created') });
+    expect(report.empty).toBe(true);
+    expect(report.models.length).toBe(MODEL_REGISTRY.length);
+  });
+
+  it('counts real bytes on disk and never double-counts a shared cache', async () => {
+    const root = join(work, 'models');
+    await mkdir(join(root, 'rembg'), { recursive: true });
+    await writeFile(join(root, 'rembg', 'birefnet.onnx'), Buffer.alloc(2048));
+    const report = await listModels({ SANGAM_MODELS_DIR: root });
+    const birefnet = report.models.find((m) => m.id === 'matte-birefnet');
+    const u2netp = report.models.find((m) => m.id === 'matte-u2netp');
+    expect(birefnet?.bytesOnDisk).toBe(2048);
+    expect(u2netp?.bytesOnDisk).toBe(2048);
+    // Both entries live in one directory; the total counts it once.
+    expect(report.totalBytesOnDisk).toBe(2048);
+    expect(birefnet?.sharesStorageWith).toContain('matte-u2netp');
+  });
+
+  it('every registry entry states a size honestly — a number with a source, or words', () => {
+    for (const model of MODEL_REGISTRY) {
+      expect(model.sizeLabel.length).toBeGreaterThan(10);
+      if (model.approxBytes === null) {
+        // No number means the label must say so rather than imply small.
+        expect(model.sizeSource).toBe('');
+      } else {
+        expect(model.sizeSource.length).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('deletes a model and reports the bytes it actually freed', async () => {
+    const root = join(work, 'models2');
+    await mkdir(join(root, 'rembg'), { recursive: true });
+    await writeFile(join(root, 'rembg', 'w.onnx'), Buffer.alloc(4096));
+    const result = await deleteModel('matte-birefnet', { SANGAM_MODELS_DIR: root });
+    expect(result.freedBytes).toBe(4096);
+    expect(result.removed).toEqual([join(root, 'rembg')]);
+    const after = await listModels({ SANGAM_MODELS_DIR: root });
+    expect(after.totalBytesOnDisk).toBe(0);
+  });
+
+  it('deleting something that is not there is quiet, not an error', async () => {
+    const root = join(work, 'models3');
+    await mkdir(root, { recursive: true });
+    const result = await deleteModel('matte-birefnet', { SANGAM_MODELS_DIR: root });
+    expect(result.removed).toEqual([]);
+    expect(result.freedBytes).toBe(0);
+  });
+
+  it('an unknown id names the ones that exist', async () => {
+    await expect(deleteModel('nope', { SANGAM_MODELS_DIR: work })).rejects.toThrow(/unknown model "nope"/);
+  });
+
+  it('leaves a cache variable the user already set alone', async () => {
+    const root = join(work, 'models4');
+    const env: NodeJS.ProcessEnv = { SANGAM_MODELS_DIR: root, HF_HOME: '/big/drive/hf' };
+    const applied = await applyModelEnv(env);
+    expect(applied.kept).toContain('HF_HOME');
+    expect(env['HF_HOME']).toBe('/big/drive/hf');
+    expect(env['U2NET_HOME']).toBe(join(root, 'rembg'));
+  });
+
+  it('formats sizes without pretending to know an unknown one', () => {
+    expect(formatBytes(null)).toBe('unknown');
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(900 * 1024 * 1024)).toBe('900 MB');
+    expect(formatBytes(3 * 1024 * 1024 * 1024)).toBe('3.0 GB');
+  });
+});

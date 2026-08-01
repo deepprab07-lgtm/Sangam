@@ -15,3 +15,9 @@ engine-rs/target/
 
 # Auto-created dev project (pnpm -C apps/desktop dev:all)
 dev-project/
+
+# Bundled ffmpeg (docs/engineering/packaging.md): the binaries are never
+# committed — they are hundreds of MB, platform-specific, and re-verified per
+# release. Only the README that says what goes here is tracked.
+apps/desktop/vendor/ffmpeg/*
+!apps/desktop/vendor/ffmpeg/README.md

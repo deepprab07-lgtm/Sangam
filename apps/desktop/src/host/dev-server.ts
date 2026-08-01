@@ -21,6 +21,8 @@ import { basename, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ProjectSession } from '@sangam/mcp/session';
 import { isCommandError } from '../shared/commands.ts';
+import { applyFfmpegRuntime } from './ffmpeg-runtime.ts';
+import { applyModelEnv } from './models.ts';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
 
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -178,6 +180,19 @@ async function handleRequest(
 
 export async function startDevServer(options: DevServerOptions = {}): Promise<DevServerHandle> {
   const state: HostState = options.state ?? { session: null };
+  // Point this process (and the Python sidecar it spawns) at a bundled ffmpeg
+  // when there is one. Electron does the same before creating its handlers;
+  // when it hands us its state+handlers it has already done it, and
+  // applyFfmpegRuntime is idempotent, so calling it twice is harmless.
+  if (options.state === undefined) {
+    const ffmpeg = await applyFfmpegRuntime();
+    console.error(`sangam-host: ${ffmpeg.summary}`);
+    // Model caches live in one place outside the app directory, so an update
+    // cannot take a user's gigabytes with it and `delete_model` has something
+    // it can actually delete.
+    const models = await applyModelEnv();
+    console.error(`sangam-host: model weights in ${models.root}`);
+  }
   if (options.projectDir !== undefined && state.session === null) {
     try {
       state.session = await ProjectSession.open(options.projectDir);
@@ -264,7 +279,7 @@ if (isMain) {
           'sangam-host: port 5175 is already in use — another engine host is probably still running.\n' +
             '  Close its terminal, or kill stale node processes and retry:\n' +
             '    Windows:    taskkill /F /IM node.exe\n' +
-            '    macOS/Linux: pkill -f dev-server.ts',
+            '    macOS/Linux: pkill -f dev-server',
         );
       } else {
         console.error('sangam-host: fatal:', err);

@@ -1,0 +1,32 @@
+{
+  // The host, compiled to plain JS so a packaged app never needs a TypeScript
+  // loader at runtime (docs/engineering/packaging.md, blocker 1).
+  //
+  // `src/host` + `src/shared` only: the host is deliberately free of any
+  // import from `src/ui`, which is what makes this a separate, DOM-free
+  // program rather than a slice of the renderer. Output lands beside the
+  // vite bundle — dist/host/*.js and dist/shared/*.js next to dist/ui — and
+  // `vite build` only ever empties dist/ui, so the two builds do not fight.
+  //
+  // `rewriteRelativeImportExtensions` is why the source can keep writing
+  // `./ai-jobs.ts`: node --experimental-strip-types requires the real .ts
+  // specifier, and this rewrites it to .js on the way out. That is the whole
+  // reason the constraint at the top of handlers.ts (types only, no enums, no
+  // parameter properties, no namespaces) is worth keeping — with it, shipping
+  // the host is a tsc invocation and nothing else.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "src",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "declaration": false,
+    "sourceMap": true,
+    "lib": ["ES2022"],
+    "types": ["node"]
+  },
+  "include": ["src/host", "src/shared"]
+}

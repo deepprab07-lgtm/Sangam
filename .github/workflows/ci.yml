@@ -22,6 +22,34 @@ jobs:
       - run: pnpm -r build
       - run: pnpm -r test
 
+  packaging:
+    name: Packaging (built host, ffmpeg licence)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r build
+      # The host must run as plain JS: the smoke script spawns the BUILT host
+      # with --no-experimental-strip-types (loading any .ts file becomes a hard
+      # error) and drives create_project → import → edit → get_frame through
+      # the real command API. A packaged app has no tsx and cannot depend on
+      # Node's strip-types staying experimental.
+      - name: Built host serves the command API with no TypeScript loader
+        run: node apps/desktop/scripts/smoke-built-host.mjs
+      # Reports which ffmpeg CI resolved and what licence it is. Not gated:
+      # the runner's ffmpeg is a GPL distro build, which is fine to develop
+      # against. `check:ffmpeg` without --any is the release gate, and it
+      # fails unless a bundled LGPL build with its licence text is present.
+      - name: Report the resolved ffmpeg
+        run: node apps/desktop/scripts/check-ffmpeg-bundle.mjs --any
+
   python:
     name: Python (ai-worker)
     runs-on: ubuntu-latest

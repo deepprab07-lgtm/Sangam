@@ -506,10 +506,31 @@ export interface CommandMap {
    * Which export encoders the local ffmpeg actually has (NVENC exists only
    * on NVIDIA machines with a matching driver). Probed once and cached for
    * the host's lifetime.
+   *
+   * `ffmpeg` describes the binary those answers came from — including the
+   * case where there is no binary at all, which is an ordinary state in a
+   * freshly installed app (docs/engineering/packaging.md). When
+   * `ffmpeg.present` is false every encoder is false and `ffmpeg.reason`
+   * says why, so a UI can explain rather than show four unexplained noes.
+   * The field is additive: callers that only read `encoders` are unaffected.
    */
   get_export_capabilities: {
     args: Record<string, never>;
-    result: { encoders: { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean } };
+    result: {
+      encoders: { x264: boolean; h264_nvenc: boolean; hevc_nvenc: boolean; vp9: boolean };
+      ffmpeg: {
+        present: boolean;
+        /** 'bundle' | 'env' | 'path' | 'missing' — where the binary came from. */
+        source: string;
+        path: string | null;
+        version: string | null;
+        /** 'lgpl' | 'gpl' | 'nonfree' | 'unknown', read off ffmpeg's own configuration line. */
+        license: string;
+        /** One line naming what was found, or what was looked for and missing. */
+        summary: string;
+        reason?: string;
+      };
+    };
   };
   /**
    * Lumetri's colour match (Doc 01 §4.5): measure a reference picture and a
@@ -580,6 +601,52 @@ export interface CommandMap {
       rembg: string;
       advice: string[];
     };
+  };
+  /**
+   * Model weights on this machine (docs/engineering/packaging.md, blocker 3).
+   * `ai_doctor` answers "can this environment run a model at all"; this
+   * answers "which weights are on disk, how much room are they taking, and
+   * how big is the one I have not downloaded yet". The two are meant to be
+   * read together on the setup screen.
+   *
+   * `approxBytes` is null wherever the size is genuinely unknown — the
+   * honesty rule: `sizeLabel` then says so in words rather than implying
+   * something small. `bytesOnDisk` is always walked, never estimated.
+   */
+  list_models: {
+    args: Record<string, never>;
+    result: {
+      root: string;
+      /** No weights at all — the ordinary first-run state, not an error. */
+      empty: boolean;
+      totalBytesOnDisk: number;
+      note: string;
+      models: Array<{
+        id: string;
+        name: string;
+        purpose: string;
+        license: string;
+        provider: string;
+        requires: string;
+        approxBytes: number | null;
+        sizeSource: string;
+        sizeLabel: string;
+        installed: boolean;
+        bytesOnDisk: number;
+        absolutePaths: string[];
+        /** Ids that share a cache directory with this one — deleting takes them too. */
+        sharesStorageWith: string[];
+        note?: string;
+      }>;
+    };
+  };
+  /**
+   * Delete one model's weights. Refuses any path outside the models root.
+   * Freed bytes are measured before the delete, so the number is real.
+   */
+  delete_model: {
+    args: { id: string };
+    result: { id: string; removed: string[]; freedBytes: number };
   };
   /**
    * "enhance", "background" and "tts" support estimates

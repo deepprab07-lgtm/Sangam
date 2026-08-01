@@ -25,7 +25,11 @@ ramps, adjustment layers, snapping, drag-and-drop import), a frame-server
 program monitor with chunked playback, and the built-in Claude panel.
 
 Not done: an installer. See `docs/engineering/packaging.md` — four concrete
-blockers, none of them started.
+blockers. Three now have working machinery (the host compiles to plain JS and
+is CI-smoke-tested with no TypeScript loader; ffmpeg resolves from a bundle
+with its licence checked against the binary; model weights have a root that
+survives updates, an inventory and a delete). Producing an actual installer,
+and signing it, has not started.
 
 ## Phase 2 — AI suite · **done in software, unproven on a GPU**
 
@@ -62,8 +66,15 @@ whole-line animation because they must be shaped as one run.
 Done: first-run setup with a live capability check, Settings, the keyboard
 card, a getting-started guide, the pricing spec, and the golden-frame CI net.
 
+Also done, 1 August 2026 (`docs/engineering/packaging.md`): the host builds to
+plain JS and runs with type stripping switched off, ffmpeg resolves from a
+bundle with an LGPL gate that reads the binary's own configuration line, and
+model storage has a per-user root, a real inventory and a delete — with sizes
+stated honestly, including "unknown" where nobody has measured.
+
 Not done: installers, signing, licence enforcement, cloud metering, the
-bundled sample project, and the marketing surface.
+bundled sample project, the models section of the setup screen, and the
+marketing surface.
 
 ## The Rust engine, which does not map to a phase
 

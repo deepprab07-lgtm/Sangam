@@ -11,6 +11,14 @@
  * This file (and everything it imports from src/host) must stay runnable
  * under `node --experimental-strip-types`: types only — no enums, no
  * namespaces, no parameter properties.
+ *
+ * That constraint is also what makes SHIPPING cheap. `tsconfig.host.json`
+ * compiles src/host + src/shared to dist/host/*.js with
+ * `rewriteRelativeImportExtensions`, so the `./x.ts` specifiers strip-types
+ * requires become `./x.js` on the way out and a packaged app needs no
+ * TypeScript loader at all (docs/engineering/packaging.md, blocker 1). Keep
+ * the constraint and shipping the host stays one `tsc` invocation; break it
+ * and the emit stops matching the source.
  */
 
 import { execFile } from 'node:child_process';
@@ -52,6 +60,8 @@ import {
 } from '@sangam/mcp/templates';
 import { timeInput, toRational } from '@sangam/mcp/time-input';
 import { estimateAiJobCommand, isAiJobKind, runAiJobCommand } from './ai-jobs.ts';
+import { resolveFfmpegRuntime } from './ffmpeg-runtime.ts';
+import { ModelError, deleteModel, listModels } from './models.ts';
 import type { CommandError, CommandMap, CommandName, CommandResponse } from '../shared/commands.ts';
 
 /**
@@ -791,11 +801,28 @@ export function createHandlers(state: HostState): CommandHandlers {
 
     get_export_capabilities: guarded(async (_args: Args<'get_export_capabilities'>) => {
       encoderCapabilities ??= (async () => {
-        const { stdout } = await execFileAsync('ffmpeg', ['-hide_banner', '-encoders'], {
-          maxBuffer: 4 * 1024 * 1024,
-        }).catch(() => ({ stdout: '' }));
+        // Ask the SAME binary the renderer will spawn, not whatever `ffmpeg`
+        // means on PATH: in a packaged app that is the bundled LGPL build
+        // (docs/engineering/packaging.md). A missing ffmpeg is reported, not
+        // thrown — every encoder is simply false and the reason travels with
+        // the answer.
+        const runtime = await resolveFfmpegRuntime();
+        const { stdout } = runtime.ffmpeg.path
+          ? await execFileAsync(runtime.ffmpeg.path, ['-hide_banner', '-encoders'], {
+              maxBuffer: 4 * 1024 * 1024,
+            }).catch(() => ({ stdout: '' }))
+          : { stdout: '' };
         const has = (name: string): boolean => new RegExp(`\\s${name}\\s`).test(stdout);
         return {
+          ffmpeg: {
+            present: runtime.present,
+            source: runtime.ffmpeg.source,
+            path: runtime.ffmpeg.path,
+            version: runtime.build.version,
+            license: runtime.build.license,
+            summary: runtime.summary,
+            ...(runtime.ffmpeg.reason !== undefined ? { reason: runtime.ffmpeg.reason } : {}),
+          },
           encoders: {
             x264: has('libx264'),
             // ffmpeg lists NVENC when compiled in, but the encoder still fails
@@ -860,6 +887,23 @@ export function createHandlers(state: HostState): CommandHandlers {
         return await runAiDoctor();
       } catch (err) {
         if (err instanceof AiJobError) return commandError(err.code, err.message);
+        throw err;
+      }
+    }),
+
+    // Model storage — deliberately NOT session-scoped: weights are a property
+    // of the machine, so these answer with no project open (which is exactly
+    // when a first-run setup screen asks).
+    list_models: guarded(async (_args: Args<'list_models'>) => listModels()),
+
+    delete_model: guarded(async (args: Args<'delete_model'>) => {
+      if (typeof args.id !== 'string' || args.id === '') {
+        throw new HostError('bad_args', 'id must be a model id (see list_models)');
+      }
+      try {
+        return await deleteModel(args.id);
+      } catch (err) {
+        if (err instanceof ModelError) return commandError(err.code, err.message);
         throw err;
       }
     }),

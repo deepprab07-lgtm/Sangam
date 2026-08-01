@@ -8,9 +8,14 @@
     "dev:host": "node --experimental-strip-types src/host/dev-server.ts",
     "dev": "vite",
     "dev:all": "node scripts/dev-all.mjs",
-    "build": "tsc -p tsconfig.json --noEmit && vite build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build:host": "tsc -p tsconfig.host.json",
+    "build": "pnpm run build:host && tsc -p tsconfig.json --noEmit && vite build",
+    "start:host": "node dist/host/dev-server.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.host.json --noEmit",
     "test": "vitest run --passWithNoTests",
+    "smoke:host": "node scripts/smoke-built-host.mjs",
+    "check:ffmpeg": "node scripts/check-ffmpeg-bundle.mjs",
+    "check:models": "node scripts/models-cli.mjs list",
     "electron": "electron electron/main.cjs"
   },
   "dependencies": {
