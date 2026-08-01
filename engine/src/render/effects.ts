@@ -59,7 +59,7 @@
  */
 
 import { join } from 'node:path';
-import type { Effect } from '@sangam/formats';
+import { SHAPE_KINDS, type Effect, type ShapeKind } from '@sangam/formats';
 import {
   HUE_NODES,
   hslKeyMaskCube,
@@ -70,6 +70,10 @@ import {
   type HslKeyParams,
   type HueCurvesParams,
 } from './luts.js';
+import { encodePngRgba } from './png.js';
+import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './shapes.js';
+import type { TextLayout } from './textlayout.js';
+import type { UnitState } from './textanim.js';
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
@@ -540,12 +544,129 @@ function ultraKeyV2Build(effect: Effect, opts: EffectBuildOptions): EffectBuild 
 }
 
 /* ------------------------------------------------------------------------ */
+/* Shape layers (Doc 01 §4.10)                                              */
+/* ------------------------------------------------------------------------ */
+
+/** Colour params are authored "0xRRGGBB" or "#RRGGBB"; the raster wants an int. */
+function colorInt(params: Effect['params'], key: string, fallback: number): number {
+  const v = params[key];
+  if (typeof v !== 'string') return fallback;
+  const parsed = Number.parseInt(v.replace(/^0x/i, '').replace(/^#/, '').slice(0, 6), 16);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function shapeKindOf(effect: Effect): ShapeKind {
+  const v = effect.params['shape'];
+  // Unknown kinds degrade to a rectangle rather than failing the render —
+  // the same forward-compatibility rule unknown EFFECT types get.
+  return (SHAPE_KINDS as readonly string[]).includes(v as string) ? (v as ShapeKind) : 'rectangle';
+}
+
+/**
+ * `shape.basic` params → rasterizer params. `radius` is a uniform shorthand;
+ * a per-corner value overrides it for that corner only.
+ */
+export function shapeRasterParams(effect: Effect): ShapeRasterParams {
+  const p = effect.params;
+  const radius = Math.max(0, numOr(p, 'radius', 0));
+  return {
+    kind: shapeKindOf(effect),
+    width: clamp(numOr(p, 'width', 320), 1, 8192),
+    height: clamp(numOr(p, 'height', 200), 1, 8192),
+    fillColor: colorInt(p, 'fillColor', 0xe5484d),
+    fillOpacity: clamp(numOr(p, 'fillOpacity', 100), 0, 100) / 100,
+    strokeColor: colorInt(p, 'strokeColor', 0x000000),
+    strokeWidth: clamp(numOr(p, 'strokeWidth', 0), 0, 512),
+    radiusTopLeft: Math.max(0, numOr(p, 'radiusTopLeft', radius)),
+    radiusTopRight: Math.max(0, numOr(p, 'radiusTopRight', radius)),
+    radiusBottomRight: Math.max(0, numOr(p, 'radiusBottomRight', radius)),
+    radiusBottomLeft: Math.max(0, numOr(p, 'radiusBottomLeft', radius)),
+    points: clamp(numOr(p, 'points', 5), 3, 64),
+    innerRadius: clamp(numOr(p, 'innerRadius', 45), 5, 100) / 100,
+  };
+}
+
+/** Expressions (over clip-relative `t`) driving a shape's filter-side params. */
+export interface ShapeExprs {
+  x?: string;
+  y?: string;
+  rotation?: string;
+}
+
+/**
+ * `shape.basic` — a parametric shape composited onto whatever the clip chain
+ * is carrying (a shape clip's transparent canvas, or a picture, if you put
+ * the effect on a video clip).
+ *
+ * The geometry is RASTERIZED (see shapes.ts for why, with the measurement) and
+ * pulled into the filter graph with a looping `movie` source, so the graph is
+ *
+ *   [in] null                                             [base]
+ *        movie=<raster>:loop=0, setpts, format=rgba,
+ *          [pad + rotate]?, colorchannelmixer@…_op        [layer]
+ *   [base][layer] overlay=x=…:y=…:format=auto             [out]
+ *
+ * which puts POSITION on the overlay (an expression of `t`, so it exports
+ * exactly), ROTATION on `rotate` (whose angle is also an expression of `t`),
+ * and OPACITY on a named `colorchannelmixer` that `sendcmd` can drive. Padding
+ * before the rotate is what keeps the corners from being clipped as the angle
+ * sweeps: `rotate`'s ow/oh are fixed at configuration time, so we size them to
+ * the raster's diagonal once instead.
+ */
+function shapeBuild(effect: Effect, opts: EffectBuildOptions, exprs: ShapeExprs = {}): EffectBuild {
+  const raster = rasterizeShape(shapeRasterParams(effect));
+  const fileName = `${effect.id}_shape.png`;
+  const asset: GeneratedAsset = {
+    fileName,
+    content: encodePngRgba(raster.rgba, raster.width, raster.height),
+  };
+
+  const fps = opts.fps && opts.fps > 0 ? opts.fps : 30;
+  const rotation = numOr(effect.params, 'rotation', 0);
+  const opacity = clamp(numOr(effect.params, 'opacity', 100), 0, 100);
+  const x = exprs.x ?? numOr(effect.params, 'x', 0).toFixed(3);
+  const y = exprs.y ?? numOr(effect.params, 'y', 0).toFixed(3);
+
+  const L = `sh_${effect.id}_${opts.scope}`;
+  const layer: string[] = [
+    `movie=filename='${filterPath(join(opts.lutDir, fileName))}':loop=0`,
+    `setpts=N/${fps}/TB`,
+    'format=rgba',
+  ];
+  if (exprs.rotation !== undefined || rotation !== 0) {
+    const diag = Math.ceil(Math.hypot(raster.width, raster.height));
+    // Params are degrees (what a user types); `rotate` wants radians.
+    const angle =
+      exprs.rotation !== undefined
+        ? `(${exprs.rotation})*PI/180`
+        : ((rotation * Math.PI) / 180).toFixed(6);
+    layer.push(
+      `pad=w=${diag}:h=${diag}:x=(ow-iw)/2:y=(oh-ih)/2:color=black@0`,
+      `rotate=a='${angle}':c=none:ow=${diag}:oh=${diag}`,
+    );
+  }
+  // ALWAYS emitted, even at full opacity: `sendcmd` can only address a filter
+  // that is already in the graph, and an animated opacity may well start at
+  // 100. An identity colorchannelmixer costs a copy, not a decision.
+  layer.push(`colorchannelmixer@${effect.id}_op=aa=${(opacity / 100).toFixed(4)}`);
+
+  const step =
+    `null[${L}b];` +
+    `${layer.join(',')}[${L}s];` +
+    `[${L}b][${L}s]overlay=x='(W-w)/2+(${x})':y='(H-h)/2+(${y})':format=auto:shortest=1`;
+  return { steps: [step], luts: [], assets: [asset] };
+}
+
+/* ------------------------------------------------------------------------ */
 /* Dispatch                                                                 */
 /* ------------------------------------------------------------------------ */
 
-/** Where generated LUTs land, and how branch labels stay unique in one graph. */
+/** Where generated files land, and how branch labels stay unique in one graph. */
 export interface EffectBuildOptions {
-  /** Directory the renderer will write generated .cube files into. */
+  /**
+   * Directory the renderer will write generated files into — .cube LUTs and
+   * shape-layer .png rasters both land in the render's scratch dir.
+   */
   lutDir: string;
   /**
    * Unique-per-clip label scope. Effects that branch the graph mint filter
@@ -553,12 +674,21 @@ export interface EffectBuildOptions {
    * otherwise collide. Callers pass the clip id.
    */
   scope: string;
+  /**
+   * Sequence frame rate. A shape layer pulls its raster in with a LOOPING
+   * `movie` source, which carries no timestamps of its own — without a time
+   * axis nothing in that branch can animate (measured the hard way: a
+   * single-frame `movie` swallows every sendcmd after the first).
+   */
+  fps?: number;
 }
 
-/** Filter steps for one effect plus any .cube files they reference. */
+/** Filter steps for one effect plus any files they reference. */
 export interface EffectBuild {
   steps: string[];
   luts: GeneratedLut[];
+  /** Generated binary files (shape-layer rasters) to write into `lutDir`. */
+  assets?: GeneratedAsset[];
 }
 
 /**
@@ -601,9 +731,25 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
       return { steps: transformFilters(effect), luts: [] };
     case 'text.basic':
       return { steps: textFilters(effect), luts: [] };
+    case 'shape.basic':
+      return shapeBuild(effect, opts);
+    // 'text.animator' carries range-selector + property params only; it draws
+    // nothing on its own. The renderer collects a clip's animators and hands
+    // them to buildTextLayerSteps together with the text.basic they modify.
+    case 'text.animator':
+      return empty();
     default:
       return empty();
   }
+}
+
+/** Static shape build with export-side expressions for position and rotation. */
+export function shapeFiltersAnimated(
+  effect: Effect,
+  exprs: ShapeExprs,
+  opts: EffectBuildOptions,
+): EffectBuild {
+  return shapeBuild(effect, opts, exprs);
 }
 
 /**
@@ -698,6 +844,18 @@ const ANIMATABLE: Record<string, Record<string, AnimatableParam>> = {
       format: (v) => ((clamp(v, 0, 100) / 100) * 8).toFixed(3),
     },
   },
+  // A shape layer's opacity is a named colorchannelmixer the shape builder
+  // ALWAYS emits (inline), inside the shape's own overlay branch — sendcmd
+  // reaches it graph-wide, which was measured, not assumed.
+  'shape.basic': {
+    opacity: {
+      slot: 'op',
+      filter: 'colorchannelmixer',
+      option: 'aa',
+      inline: true,
+      format: (v) => (clamp(v, 0, 100) / 100).toFixed(4),
+    },
+  },
 };
 
 /**
@@ -708,6 +866,32 @@ const ANIMATABLE: Record<string, Record<string, AnimatableParam>> = {
 const EXTERNALLY_DRIVEN: Record<string, readonly string[]> = {
   transform: ['x', 'y'],
 };
+
+/**
+ * Params the effect's OWN builder emits as an ffmpeg expression over `t`, so
+ * they are exact in export and must not be reported as baked either. A shape
+ * layer's position rides its overlay and its rotation rides `rotate`, both of
+ * which evaluate per frame.
+ */
+const EXPRESSION_DRIVEN: Record<string, readonly string[]> = {
+  'shape.basic': ['x', 'y', 'rotation'],
+  // Mirrors TEXT_EXPR_PARAMS below (declared after this table, so spelled out
+  // rather than referenced — a const initialised at module load cannot reach
+  // forward into its own temporal dead zone).
+  'text.basic': ['opacity', 'x', 'y', 'fontSize'],
+};
+
+/** Which lane an animated param takes in export (docs/engineering/animation.md). */
+export function exportLane(effectType: string, param: string): 'sendcmd' | 'expression' | 'baked' {
+  if (ANIMATABLE[effectType]?.[param] !== undefined) return 'sendcmd';
+  if (
+    (EXTERNALLY_DRIVEN[effectType] ?? []).includes(param) ||
+    (EXPRESSION_DRIVEN[effectType] ?? []).includes(param)
+  ) {
+    return 'expression';
+  }
+  return 'baked';
+}
 
 /** True when this effect param can be driven by sendcmd during export. */
 export function isExportAnimatable(effectType: string, param: string): boolean {
@@ -727,10 +911,29 @@ export interface AnimatedEffectPlan {
   filters: string[];
   /** Generated .cube files these steps reference (write them before running). */
   luts: GeneratedLut[];
+  /** Generated binary files these steps reference (shape rasters). */
+  assets: GeneratedAsset[];
   /** Params this plan drives over time via sendcmd. */
   commands: AnimatedCommandTarget[];
   /** Animated params that could NOT be driven and were baked instead. */
   baked: string[];
+}
+
+/**
+ * The sendcmd target for one animated param of one effect, or undefined when
+ * that param does not take the sendcmd lane. Exported so builders that emit
+ * their own graph (the shape layer) can still register their commands without
+ * re-deriving the instance-name convention.
+ */
+export function animatableCommand(effect: Effect, param: string): AnimatedCommandTarget | undefined {
+  const info = ANIMATABLE[effect.type]?.[param];
+  if (info === undefined) return undefined;
+  return {
+    target: `${info.filter}@${effect.id}_${info.slot}`,
+    option: info.option,
+    param,
+    format: info.format,
+  };
 }
 
 /**
@@ -748,12 +951,15 @@ export function animatedEffectPlan(
   buildOptions: EffectBuildOptions = DEFAULT_BUILD_OPTIONS,
 ): AnimatedEffectPlan {
   const table = ANIMATABLE[effect.type];
-  const external = EXTERNALLY_DRIVEN[effect.type] ?? [];
+  const external = [
+    ...(EXTERNALLY_DRIVEN[effect.type] ?? []),
+    ...(EXPRESSION_DRIVEN[effect.type] ?? []),
+  ];
   const driven = animatedParams.filter((p) => table?.[p] !== undefined);
   const baked = animatedParams.filter((p) => table?.[p] === undefined && !external.includes(p));
   if (driven.length === 0) {
     const built = buildEffect(effect, buildOptions);
-    return { filters: built.steps, luts: built.luts, commands: [], baked };
+    return { filters: built.steps, luts: built.luts, assets: built.assets ?? [], commands: [], baked };
   }
 
   const commands: AnimatedCommandTarget[] = [];
@@ -792,7 +998,7 @@ export function animatedEffectPlan(
       commands.push({ target, option: info.option, param, format: info.format });
     }
   }
-  return { filters, luts: built.luts, commands, baked };
+  return { filters, luts: built.luts, assets: built.assets ?? [], commands, baked };
 }
 
 /**
@@ -866,6 +1072,99 @@ export function textFiltersAnimated(effect: Effect, exprByParam: Record<string, 
 
 /** Params text.basic can animate through drawtext expressions in export. */
 export const TEXT_EXPR_PARAMS = ['opacity', 'x', 'y', 'fontSize'] as const;
+
+/* ------------------------------------------------------------------------ */
+/* Per-character text layers (text animators, Doc 01 §4.10)                 */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Per-unit values, either as fixed numbers (the frame server renders one
+ * instant, so everything is a constant) or as ffmpeg expressions over
+ * clip-relative `t` (export). One shape for both paths so the two can never
+ * disagree about which glyph goes where.
+ */
+export interface TextUnitDraw {
+  /** Pixels from the LEFT EDGE of the line box. */
+  x: string;
+  /** Pixels the baseline moves DOWN from the layer's baseline. */
+  y: string;
+  fontSize: string;
+  /** 0..1. */
+  alpha: string;
+  /** '0xRRGGBB' — drawtext's fontcolor is not an expression, so this is fixed. */
+  color: string;
+}
+
+/** A number formatted for a drawtext option, or an expression, unchanged. */
+export function fixedDraw(unit: UnitState): TextUnitDraw {
+  return {
+    x: unit.x.toFixed(3),
+    y: unit.y.toFixed(3),
+    fontSize: unit.fontSize.toFixed(3),
+    alpha: unit.alpha.toFixed(4),
+    color: unit.color,
+  };
+}
+
+/**
+ * One `drawtext` per character (or one for the whole line, when the layout
+ * had to fall back — see textlayout.ts).
+ *
+ * Two positioning models, deliberately:
+ *
+ *  - **per character**: `x` is measured from the line box's left edge, and
+ *    `y` is a BASELINE — `y='(h-lineHeight)/2 + ascentPx + dy - ascent'`,
+ *    where `ascent` is drawtext's own per-glyph-run ascent. That last term is
+ *    the whole trick: drawtext aligns a run's INK TOP to `y`, so 'A', 'o' and
+ *    'g' drawn at one `y` would sit at three different heights. Subtracting
+ *    the run's ascent pins every character to a shared baseline instead
+ *    (verified with a pixel test). Shaping is turned OFF here so the glyph
+ *    advances ffmpeg uses are the same unkerned `hmtx` advances we measured.
+ *  - **whole line**: exactly the pre-animator geometry — `x='(w-text_w)/2+X'`,
+ *    `y='(h-text_h)/2+Y'`, shaping ON, which is what keeps Devanagari correct.
+ */
+export function buildTextLayerSteps(
+  effect: Effect,
+  layout: TextLayout,
+  units: readonly UnitState[],
+  draws: readonly TextUnitDraw[],
+  lineWidth: number,
+): string[] {
+  if (units.length === 0) return [];
+  const fontFile = str(effect.params, 'fontFile', DEFAULT_FONT);
+  const borderWidth = Math.max(0, Math.round(numOr(effect.params, 'borderWidth', 0)));
+  const borderColor = str(effect.params, 'borderColor', '0x000000');
+  const perCharacter = layout.granularity === 'character';
+  const lw = lineWidth.toFixed(3);
+  const lh = layout.lineHeightPx.toFixed(3);
+  const asc = layout.ascentPx.toFixed(3);
+
+  const steps: string[] = [];
+  units.forEach((unit, i) => {
+    if (unit.blank || unit.text.length === 0) return;
+    const draw = draws[i];
+    if (draw === undefined) return;
+    const opts = [
+      `fontfile='${filterPath(fontFile)}'`,
+      `text='${escapeDrawtext(unit.text)}'`,
+      `fontsize='${draw.fontSize}'`,
+      `fontcolor=${draw.color}`,
+      `alpha='${draw.alpha}'`,
+    ];
+    if (perCharacter) {
+      opts.push(
+        `x='(w-${lw})/2+(${draw.x})'`,
+        `y='(h-${lh})/2+${asc}+(${draw.y})-ascent'`,
+        'text_shaping=0',
+      );
+    } else {
+      opts.push(`x='(w-text_w)/2+(${draw.x})'`, `y='(h-text_h)/2+(${draw.y})'`);
+    }
+    if (borderWidth > 0) opts.push(`borderw=${borderWidth}`, `bordercolor=${borderColor}`);
+    steps.push(`drawtext=${opts.join(':')}`);
+  });
+  return steps;
+}
 
 /** Like num() but with an explicit neutral default for absent params. */
 function numOr(params: Effect['params'], key: string, fallback: number): number {

@@ -314,4 +314,104 @@ describe('sangam MCP server', () => {
     expect(clobber.isError).toBe(true);
     expect(firstText(clobber)).toContain('overwrite');
   }, 90_000);
+
+  it('drives the motion-graphics ops through the real MCP server', async () => {
+    // The one-command-API rule: shape layers, text animators and kinetic
+    // captions must work from an agent exactly as they do from the UI.
+    const layerTrack = json<{ results: Array<{ created: string[] }> }>(
+      await call('apply_edits', { ops: [{ op: 'add_track', kind: 'video' }], description: 'motion track' }),
+    ).results[0]!.created[0]!;
+
+    const shape = await call('apply_edits', {
+      ops: [
+        {
+          op: 'add_shape_clip',
+          track: layerTrack,
+          start: 0,
+          shape: 'star',
+          dur: 2,
+          width: 160,
+          height: 160,
+          points: 6,
+          strokeWidth: 4,
+        },
+      ],
+      description: 'shape layer',
+    });
+    expect(shape.isError).toBeFalsy();
+    const shapeIds = json<{ results: Array<{ created: string[] }> }>(shape).results[0]!.created;
+    expect(shapeIds.some((id) => id.startsWith('fx_'))).toBe(true);
+    expect(shapeIds.some((id) => id.startsWith('c_'))).toBe(true);
+
+    // A text layer, an animator on it, and a keyframed range selector.
+    const textTrack = json<{ results: Array<{ created: string[] }> }>(
+      await call('apply_edits', { ops: [{ op: 'add_track', kind: 'video' }], description: 'text track' }),
+    ).results[0]!.created[0]!;
+    const textIds = json<{ results: Array<{ created: string[] }> }>(
+      await call('apply_edits', {
+        ops: [{ op: 'add_text_clip', track: textTrack, start: 0, text: 'doston', dur: 2 }],
+        description: 'text layer',
+      }),
+    ).results[0]!.created;
+    const textClip = textIds.find((id) => id.startsWith('c_'))!;
+
+    const animator = await call('apply_edits', {
+      ops: [{ op: 'add_text_animator', clip: textClip, selectorStart: 0, selectorEnd: 30, scale: 160 }],
+      description: 'text animator',
+    });
+    expect(animator.isError).toBeFalsy();
+    const animatorFx = json<{ results: Array<{ created: string[] }> }>(animator).results[0]!.created[0]!;
+
+    const keyed = await call('apply_edits', {
+      ops: [
+        {
+          op: 'set_animation',
+          effect: animatorFx,
+          param: 'selectorOffset',
+          keyframes: [
+            { t: 0, value: -30 },
+            { t: 2, value: 100 },
+          ],
+        },
+      ],
+      description: 'sweep the selector',
+    });
+    expect(keyed.isError).toBeFalsy();
+
+    // And the kinetic caption styles, which expand into real per-word layers.
+    const capTrack = json<{ results: Array<{ created: string[] }> }>(
+      await call('apply_edits', { ops: [{ op: 'add_track', kind: 'video' }], description: 'caption track' }),
+    ).results[0]!.created[0]!;
+    const kinetic = await call('apply_edits', {
+      ops: [
+        {
+          op: 'add_kinetic_captions',
+          track: capTrack,
+          style: 'kinetic_typewriter',
+          words: [
+            { text: 'kya', start: 0, dur: 0.6 },
+            { text: 'haal', start: 0.6, dur: 0.6 },
+          ],
+        },
+      ],
+      description: 'kinetic captions',
+    });
+    expect(kinetic.isError).toBeFalsy();
+    expect(json<{ results: Array<{ created: string[] }> }>(kinetic).results[0]!.created.length).toBeGreaterThan(4);
+
+    // An unknown shape kind is rejected by the WIRE schema, before the engine.
+    const bad = await call('apply_edits', {
+      ops: [{ op: 'add_shape_clip', track: layerTrack, start: 3, shape: 'blob' }],
+      description: 'nonsense shape',
+    });
+    expect(bad.isError).toBe(true);
+
+    // Everything above is visible in the picture the agent can look at.
+    const frame = await call('get_frame', { at: 0.5, width: 320 });
+    expect(frame.isError).toBeFalsy();
+    const image = frame.content.find((c) => c.type === 'image');
+    expect(image?.mimeType).toBe('image/png');
+    expect(Buffer.from(image!.data!, 'base64').subarray(0, 8)).toEqual(PNG_MAGIC);
+  }, 90_000);
+
 });

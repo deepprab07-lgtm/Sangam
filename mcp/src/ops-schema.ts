@@ -10,6 +10,12 @@ import { timeInput, toRational } from './time-input.js';
 
 const KINDS = ['crossfade','dip_black','dip_white','wipe_left','wipe_right','wipe_up','wipe_down','slide_left','slide_right','slide_up','slide_down','smooth_left','smooth_right','circle_open','circle_close','radial','pixelize','zoom_in','dissolve','distance'] as const;
 
+/** Motion-graphics enums, mirroring formats/src/{types,textanim}.ts. */
+const SHAPE_KIND_NAMES = ['rectangle', 'ellipse', 'polygon', 'star'] as const;
+const RANGE_SHAPE_NAMES = ['square', 'ramp_up', 'ramp_down', 'triangle', 'smooth'] as const;
+const RANGE_UNIT_NAMES = ['characters', 'percent'] as const;
+const KINETIC_STYLE_NAMES = ['kinetic_word_pop', 'kinetic_typewriter', 'kinetic_rise'] as const;
+
 export const captionStyleInput = z.enum([
   'karaoke_fill',
   'word_pop',
@@ -155,6 +161,61 @@ export const editOpInput = z.discriminatedUnion('op', [
     track: z.string(),
     start: timeInput,
     dur: timeInput.optional(),
+  }),
+  z.object({
+    op: z.literal('add_shape_clip'),
+    opId,
+    track: z.string(),
+    start: timeInput,
+    shape: z.enum(SHAPE_KIND_NAMES),
+    dur: timeInput.optional(),
+    width: z.number().positive().optional(),
+    height: z.number().positive().optional(),
+    x: z.number().optional().describe('Output px from the frame CENTRE.'),
+    y: z.number().optional(),
+    rotation: z.number().optional().describe('Degrees, clockwise.'),
+    opacity: z.number().min(0).max(100).optional(),
+    fillColor: z.string().optional().describe('"0xRRGGBB" or "#RRGGBB".'),
+    fillOpacity: z.number().min(0).max(100).optional(),
+    strokeColor: z.string().optional(),
+    strokeWidth: z.number().min(0).optional(),
+    radius: z.number().min(0).optional().describe('Uniform rectangle corner radius in px.'),
+    radiusTopLeft: z.number().min(0).optional(),
+    radiusTopRight: z.number().min(0).optional(),
+    radiusBottomRight: z.number().min(0).optional(),
+    radiusBottomLeft: z.number().min(0).optional(),
+    points: z.number().int().min(3).max(64).optional().describe('polygon/star point count.'),
+    innerRadius: z.number().min(5).max(100).optional().describe('star inner radius, % of outer.'),
+  }),
+  z.object({
+    op: z.literal('add_text_animator'),
+    opId,
+    clip: z.string().describe('A clip carrying a text.basic effect (add_text_clip made one).'),
+    selectorStart: z.number().optional(),
+    selectorEnd: z.number().optional(),
+    selectorOffset: z.number().optional(),
+    selectorUnits: z.enum(RANGE_UNIT_NAMES).optional(),
+    selectorShape: z.enum(RANGE_SHAPE_NAMES).optional(),
+    selectorEaseHigh: z.number().min(0).max(100).optional(),
+    selectorEaseLow: z.number().min(0).max(100).optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    scale: z.number().min(0).optional().describe('Percent; 100 = no change.'),
+    rotation: z.number().optional(),
+    opacity: z.number().min(0).max(100).optional(),
+    tracking: z.number().optional().describe('Extra letter spacing in px.'),
+    fillColor: z.string().optional(),
+  }),
+  z.object({
+    op: z.literal('add_kinetic_captions'),
+    opId,
+    track: z.string(),
+    style: z.enum(KINETIC_STYLE_NAMES),
+    words: z.array(z.object({ text: z.string().min(1), start: timeInput, dur: timeInput })).min(1),
+    fontSize: z.number().positive().optional(),
+    color: z.string().optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
   }),
   z.object({
     op: z.literal('set_transition'),
@@ -386,6 +447,85 @@ export function toEditOp(input: EditOpInput): EditOp {
         start: toRational(input.start),
       };
       if (input.dur !== undefined) out.dur = toRational(input.dur);
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_shape_clip': {
+      const out: Extract<EditOp, { op: 'add_shape_clip' }> = {
+        op: 'add_shape_clip',
+        track: input.track,
+        start: toRational(input.start),
+        shape: input.shape,
+      };
+      if (input.dur !== undefined) out.dur = toRational(input.dur);
+      // exactOptionalPropertyTypes: copy only the keys that were supplied.
+      for (const key of [
+        'width',
+        'height',
+        'x',
+        'y',
+        'rotation',
+        'opacity',
+        'fillOpacity',
+        'strokeWidth',
+        'radius',
+        'radiusTopLeft',
+        'radiusTopRight',
+        'radiusBottomRight',
+        'radiusBottomLeft',
+        'points',
+        'innerRadius',
+      ] as const) {
+        const value = input[key];
+        if (value !== undefined) out[key] = value;
+      }
+      if (input.fillColor !== undefined) out.fillColor = input.fillColor;
+      if (input.strokeColor !== undefined) out.strokeColor = input.strokeColor;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_text_animator': {
+      const out: Extract<EditOp, { op: 'add_text_animator' }> = {
+        op: 'add_text_animator',
+        clip: input.clip,
+      };
+      for (const key of [
+        'selectorStart',
+        'selectorEnd',
+        'selectorOffset',
+        'selectorEaseHigh',
+        'selectorEaseLow',
+        'x',
+        'y',
+        'scale',
+        'rotation',
+        'opacity',
+        'tracking',
+      ] as const) {
+        const value = input[key];
+        if (value !== undefined) out[key] = value;
+      }
+      if (input.selectorUnits !== undefined) out.selectorUnits = input.selectorUnits;
+      if (input.selectorShape !== undefined) out.selectorShape = input.selectorShape;
+      if (input.fillColor !== undefined) out.fillColor = input.fillColor;
+      if (input.opId !== undefined) out.opId = input.opId;
+      return out;
+    }
+    case 'add_kinetic_captions': {
+      const out: Extract<EditOp, { op: 'add_kinetic_captions' }> = {
+        op: 'add_kinetic_captions',
+        track: input.track,
+        style: input.style,
+        words: input.words.map((w) => ({
+          text: w.text,
+          start: toRational(w.start),
+          dur: toRational(w.dur),
+        })),
+      };
+      if (input.fontSize !== undefined) out.fontSize = input.fontSize;
+      if (input.color !== undefined) out.color = input.color;
+      if (input.x !== undefined) out.x = input.x;
+      if (input.y !== undefined) out.y = input.y;
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

@@ -152,7 +152,14 @@ export function createAgentTools(): AgentTool[] {
       description:
         'Apply a transactional batch of edit ops addressed by stable IDs (never index). Op kinds: ' +
         'add_track, add_clip, move_clip, trim_clip, split_clip, delete_clip, set_clip_props, ' +
-        'add_effect, add_caption_track, set_caption_style, remove_caption_track. Times are seconds or ' +
+        'add_effect, add_caption_track, set_caption_style, remove_caption_track. Motion graphics: ' +
+        'add_text_clip, add_shape_clip (rectangle|ellipse|polygon|star, fill/stroke/per-corner radius/' +
+        'rotation), add_text_animator (After Effects per-character animation: a range selector — ' +
+        'selectorStart/End/Offset, selectorUnits characters|percent, selectorShape square|ramp_up|' +
+        'ramp_down|triangle|smooth — scaling x/y/scale/rotation/opacity/tracking per character; ' +
+        'keyframe the selector with set_animation for kinetic type), add_kinetic_captions ' +
+        '(kinetic_word_pop|kinetic_typewriter|kinetic_rise → real per-word text layers), ' +
+        'set_animation, remove_animation. Times are seconds or ' +
         '{num,den}. On failure nothing is applied and machine-readable issues are returned. Auto-' +
         'snapshots before the batch. After visual edits, LOOK at the result with get_frame.',
       inputSchema: objectSchema(

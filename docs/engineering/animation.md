@@ -1,7 +1,9 @@
 # Animation & motion graphics — as built (Phase 3)
 
 Implementation record for the keyframe system, the transform effect, text
-layers and blend modes. The planning spec is `docs/product/01_Sangam_Features.md`
+layers and blend modes. Shape layers and the per-character TEXT ANIMATORS have
+their own record in `docs/engineering/motion.md`; their export lanes are in
+the table below with everything else. The planning spec is `docs/product/01_Sangam_Features.md`
 §4.10 (the AE parity map); this file documents what actually shipped, and —
 importantly — where the export path is more limited than the preview path.
 
@@ -38,15 +40,18 @@ matching After Effects.
 |---|---|---|
 | `transform` | x, y (output px from centre), scale (%), rotation (deg), opacity (%) | scale/rotation/opacity render in the clip's filter chain; **x/y ride the compositing overlay** so animated position can be an expression of time |
 | `text.basic` | text, fontSize, color, x, y, opacity, borderWidth, borderColor, fontFile | drawn with `drawtext` onto a transparent canvas; position/size/alpha are emitted as expressions |
+| `text.animator` | selectorStart/End/Offset/Units/Shape/EaseHigh/EaseLow · x, y, scale, rotation, opacity, tracking, fillColor | After Effects' per-character engine — the selector's amount per character scales the property deltas. See `docs/engineering/motion.md` |
+| `shape.basic` | shape, width, height, x, y, rotation, opacity, fill/stroke colour + width, per-corner radii, points, innerRadius | a generated RGBA raster composited by an overlay; **x/y/rotation are expressions, opacity is sendcmd**, the rest lives in the raster |
 | `color.*`, `key.ultra` | see `docs/engineering/color.md` | animatable in preview; export support varies (below) |
 
 Clips also carry an optional `blend` (39 modes, Photoshop/AE names mapped onto
 ffmpeg `blend`). A blended layer pads to full frame first — `blend` requires
 matching input sizes — then composites in place of the overlay.
 
-Virtual media kinds: `adjustment` (fx apply to everything below) and `text`
-(a title layer with no source file). Both are singletons per document, minted
-on first use by `add_adjustment_clip` / `add_text_clip`.
+Virtual media kinds: `adjustment` (fx apply to everything below), `text` (a
+title layer with no source file) and `shape` (a parametric shape layer). All
+three are singletons per document, minted on first use by
+`add_adjustment_clip` / `add_text_clip` / `add_shape_clip`.
 
 ## Preview vs export — the honest difference
 
@@ -72,6 +77,11 @@ different routes depending on the parameter:
    one, `animatedEffectPlan()` force-emits those filters (seeded at t=0) with
    `filter@instance` names for sendcmd to address.
 
+   `sendcmd` reaches filters ANYWHERE in the same filtergraph, not just the
+   chain it sits in — measured, and the shape layer's opacity depends on it
+   (the mixer lives inside the shape's own branch while the script rides the
+   clip chain).
+
    Two flags shape how a param joins this lane:
    - `inline` — the effect's own builder ALREADY emits the filter under the
      instance name, so the plan only registers the command target. Used where
@@ -88,9 +98,13 @@ different routes depending on the parameter:
    `ExportResult.warnings` as `animation baked: <effect>.<param> (…)`. It is
    never silently wrong.
 
-The general fix for category 3 is per-frame rendering through the compositor
-(engine-rs milestones 2–3), which removes the ffmpeg-filter constraint
-entirely. Until then, the split above is the contract.
+There is a fourth outcome, used exactly once: **not rendered, and said out
+loud** — per-character rotation, which no arrangement of `drawtext` can
+express. It is stored, keyframable and reported, never silently dropped.
+
+The general fix for categories 3 and 4 is per-frame rendering through the
+compositor (engine-rs milestones 2–3), which removes the ffmpeg-filter
+constraint entirely. Until then, the split above is the contract.
 
 ### Which lane each param takes
 
@@ -100,6 +114,13 @@ entirely. Until then, the split above is the contract.
 | `transform` | scale, rotation, opacity | baked + warned |
 | `text.basic` | opacity, x, y, fontSize | expression (drawtext) |
 | `text.basic` | everything else | baked + warned |
+| `text.animator` | the selector (start/end/offset) and x, y, scale, opacity, tracking | expression (drawtext, via a sampled + compressed series — see motion.md) |
+| `text.animator` | fillColor | baked at the clip midpoint + warned (`fontcolor` is not an expression) |
+| `text.animator` | rotation | **not rendered** + warned (drawtext cannot rotate one glyph) |
+| `shape.basic` | x, y | expression (the shape's own overlay) |
+| `shape.basic` | rotation | expression (`rotate`'s `a`, degrees → radians) |
+| `shape.basic` | opacity | sendcmd (`colorchannelmixer`, **inline**) |
+| `shape.basic` | size, colours, stroke, radii, points, innerRadius | baked + warned (they live in the generated raster) |
 | `color.basic` | contrast, saturation | sendcmd (`eq`) |
 | `color.basic` | tint | sendcmd (`colorbalance`) |
 | `color.basic` | temperature, exposure | baked + warned |
@@ -122,6 +143,12 @@ static value correctly in the export graph.
   duplicate times and unknown params are rejected.
 - `remove_animation { animation }`
 - `add_text_clip { track, start, text, dur?, fontSize?, color?, x?, y? }`
+- `add_shape_clip { track, start, shape, dur?, width?, height?, x?, y?,
+  rotation?, opacity?, fill/stroke, radius?, points?, innerRadius? }`
+- `add_text_animator { clip, selector…, x?, y?, scale?, rotation?, opacity?,
+  tracking?, fillColor? }` — keyframe `selectorOffset` for kinetic type
+- `add_kinetic_captions { track, style, words[], … }` — expands into real
+  per-word text layers (the eight ASS caption styles are untouched)
 - `add_adjustment_clip { track, start, dur? }`
 - `set_clip_props { …, blend }` — `null` or `'normal'` clears it.
 

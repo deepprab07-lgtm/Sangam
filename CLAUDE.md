@@ -537,9 +537,80 @@ BYO API keys always allowed at zero markup.
   Luma-vs-Sat + Sat-vs-Sat curves, free hue-curve point placement,
   eyedroppers (key colour + hue curves), Ultra Key "Color channel" output
   view, sub-pixel choke, shot-comparison split view, per-tone colour match.
-- Phase 3 remaining: masks/mattes, shape layers, per-word text animators
-  (kinetic caption styles beyond the 4 ASS presets), expressions (2.0),
-  3D + planar tracking (2.0), graph-editor curve handles in the UI.
+- **2026-08-01 (motion-graphics wave): shape layers + text animators SHIPPED
+  — Doc 01 §4.10's "shape layers (1.0)" and "text animators (1.0)" CLOSED.**
+  Full record + every honest deviation in `docs/engineering/motion.md`.
+  - **`shape.basic` + `add_shape_clip`** — a third source-less MediaKind
+    `shape` (singleton virtual media, like `text`/`adjustment`). Rectangle
+    with PER-CORNER radius, ellipse, polygon and star (point count, inner
+    radius), fill colour + opacity, stroke colour + width, position,
+    rotation, layer opacity. Geometry is RASTERIZED in TS
+    (`engine/src/render/shapes.ts`, pure + memoized, 3x3 coverage over a
+    signed-distance field) and written into the render scratch dir as an RGBA
+    PNG the way LutSink writes .cube files, then pulled in with a looping
+    `movie` source. Chosen on MEASUREMENT: `geq` costs ~250 ms per 1080p
+    frame for a rounded rect (and cannot express a star without an unrolled
+    even-odd test); the raster is ~19 ms once, 0.24 ms cached.
+  - Three ffmpeg gotchas found and documented: a `movie` PNG source emits ONE
+    frame, so `loop=0` + `setpts=N/FPS/TB` are what give the branch a time
+    axis (without them sendcmd fires once and stops); `overlay` needs
+    `format=auto` or it drops alpha and the layer composites as a black box;
+    `rotate`'s ow/oh are fixed at config time, so the layer pads to its
+    diagonal first. Also proven: **sendcmd reaches filters anywhere in the
+    filtergraph**, not only its own chain.
+  - **`text.animator` + `add_text_animator`** — After Effects' per-character
+    engine. An animator is an EFFECT on the same clip as its `text.basic`, so
+    its range-selector numbers are ordinary effect params and `set_animation`
+    keyframes them with the existing core — keyframing `selectorOffset` IS
+    how text flies in character by character. Selector: start/end/offset,
+    units characters|percent, shape square|ramp_up|ramp_down|triangle|smooth,
+    easeHigh/easeLow; properties x/y/scale/rotation/opacity/tracking/
+    fillColor. Pure maths in `formats/src/textanim.ts` (table-driven tests).
+  - **Per-character layout**: `engine/src/render/textlayout.ts` reads the font
+    itself (head/hhea/hmtx/cmap) for advances; per-character `drawtext` uses
+    `text_shaping=0` so ffmpeg and our measurement agree, and
+    `y='(h-lineHeight)/2+ascentPx+dy-ascent'` pins a shared baseline —
+    drawtext aligns a run's INK TOP to y, so 'A'/'o'/'g' at one y sit at three
+    heights (pixel-tested).
+  - **Devanagari is not broken and not faked.** Complex scripts (Indic,
+    Arabic, Thai, Hebrew, combining marks) are DETECTED and fall back to a
+    single whole-line unit with shaping ON — correct HarfBuzz rendering, the
+    animator applies to the line instead of per character, and the reason
+    lands in `ExportResult.warnings`. Romanized Hinglish (the wedge) animates
+    per character exactly. Word-level granularity was rejected because
+    per-word widths would need shaped metrics `hmtx` cannot give.
+  - **Export**: per-character state is the RESULT of a selector sweep, not a
+    curve, so it is sampled at 30 Hz, compressed (drop points a straight line
+    already explains) and compiled into piecewise-linear drawtext
+    expressions — exact in the encoded file. Lanes in animation.md.
+    Honest limits reported, never approximated: shape size/colours/radii bake
+    into the raster; animator fillColor bakes (fontcolor is not an
+    expression); **per-character rotation is NOT rendered** (drawtext cannot
+    rotate one glyph) — stored, keyframable, and warned.
+  - **`add_kinetic_captions`** — Doc 01 §4.11's "JSON presets driving native
+    per-word text layers, always editable after": one clip per word with real
+    animators, curves timed as fractions of each word's duration. Styles
+    kinetic_word_pop / kinetic_typewriter / kinetic_rise. **The eight ASS
+    caption styles are untouched** (test-enforced).
+  - **Motion workspace** rebuilt around sections: a Layers bar (add text /
+    shape layer at the playhead on its own track), Transform + Shape + Text +
+    one section per animator, generalized stopwatches and keyframe lanes keyed
+    by (effect, param) so two effects sharing a param name never collide.
+    Bin hides the virtual text/shape media; timeline chips label them.
+  - E2E verified over the real HTTP command API (shape layer + kinetic
+    typewriter captions + get_frame) and with a new golden case
+    (`goldens/cases/04-kinetic-text.mjs`, 4 frames straddling the selector
+    sweep — recorded frames inspected, not just diffed).
+  - 538 TS tests (48 formats + 264 engine + 31 mcp + 195 desktop) + 4 golden
+    cases + 117 Python. New: formats/test/textanim.test.ts,
+    engine/test/shapes.test.ts, engine/test/textlayout.test.ts,
+    mcp/test/ops-schema.test.ts, apps/desktop/test/motion-layers.test.tsx,
+    plus an end-to-end motion-graphics case in mcp/test/server.test.ts.
+- Phase 3 remaining: masks/mattes beyond the rect/ellipse clip mask (bezier
+  masks, track mattes), bezier shape paths + gradients/dashes/repeater/trim
+  paths, per-character rotation and kerning (need the GPU compositor),
+  expressions (2.0), 3D + planar tracking (2.0), graph-editor curve handles
+  in the UI.
 - Phase 2 remaining (needs hardware/dedicated sessions — the ONLY items left):
   Rust milestones 2-3 (wgpu compositing parity, then the swap behind the
   command API); real GPU model backends validated on the user's RTX machine

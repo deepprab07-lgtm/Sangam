@@ -1581,3 +1581,417 @@ describe('FfmpegRenderer.exportSequence', () => {
     }
   }, 120_000);
 });
+
+/* ------------------------------------------------------------------------ */
+/* Motion graphics: shape layers and per-character text (Doc 01 §4.10)       */
+/* ------------------------------------------------------------------------ */
+
+/** A document with a red video bed and one virtual layer clip above it. */
+function docWithLayer(
+  kind: 'text' | 'shape',
+  fx: Record<string, SangamDocument['effects'][string]>,
+  fxOrder: string[],
+  dur = rt(4, 1),
+): SangamDocument {
+  const doc = makeDoc({
+    width: 320,
+    height: 180,
+    clips: [{ id: 'c_1', media: 'm_red', start: rt(0, 1), dur }],
+  });
+  const mediaId = `m_${kind}` as MediaId;
+  doc.media[mediaId] = { id: mediaId, path: kind, kind, dur: rt(86400, 1), hasAudio: false };
+  Object.assign(doc.effects, fx);
+  doc.tracks.push({ id: 't_v2', kind: 'video', name: 'LAYER', clips: ['c_layer'], muted: false, locked: false });
+  doc.clips['c_layer' as ClipId] = {
+    id: 'c_layer' as ClipId, track: 't_v2', media: mediaId,
+    in: rt(0, 1), dur, start: rt(0, 1),
+    fx: fxOrder as Array<`fx_${string}`>, speed: rt(1, 1), volume: 1,
+  };
+  return doc;
+}
+
+function countWhitish(raw: Buffer): number {
+  let n = 0;
+  for (let i = 0; i < raw.length; i += 3) {
+    if (raw[i]! > 200 && raw[i + 1]! > 200 && raw[i + 2]! > 200) n++;
+  }
+  return n;
+}
+
+describe('FfmpegRenderer — shape layers', () => {
+  it('draws a filled, stroked rounded rectangle over the layer below it', async () => {
+    const doc = docWithLayer(
+      'shape',
+      {
+        fx_shape: {
+          id: 'fx_shape', type: 'shape.basic',
+          params: {
+            shape: 'rectangle', width: 160, height: 80, x: 0, y: 0, rotation: 0, opacity: 100,
+            fillColor: '0x0000FF', fillOpacity: 100, strokeColor: '0xFFFFFF', strokeWidth: 6,
+            radiusTopLeft: 24, radiusTopRight: 24, radiusBottomRight: 24, radiusBottomLeft: 24,
+            points: 5, innerRadius: 45,
+          },
+        },
+      },
+      ['fx_shape'],
+    );
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    // Centre is the blue fill.
+    const [r, g, b] = px(raw, 320, 160, 90);
+    expect(b).toBeGreaterThan(180);
+    expect(r).toBeLessThan(80);
+    expect(g).toBeLessThan(80);
+    // The white stroke exists somewhere along the top edge of the box.
+    expect(countWhitish(raw)).toBeGreaterThan(100);
+    // Outside the shape the red bed shows through — the layer is transparent.
+    expect(px(raw, 320, 6, 6)[0]).toBeGreaterThan(180);
+    expect(px(raw, 320, 6, 6)[2]).toBeLessThan(80);
+    // A rounded corner of the box is NOT painted (radius 24 at 160x80 centred
+    // in a 320x180 frame puts the box's top-left corner at 80,50).
+    const corner = px(raw, 320, 81, 51);
+    expect(corner[0]).toBeGreaterThan(180);
+    expect(corner[2]).toBeLessThan(80);
+    // …while the middle of the top edge IS painted (stroke, then fill below).
+    expect(px(raw, 320, 160, 53)[2]).toBeGreaterThan(120);
+  }, 60_000);
+
+  it('positions and rotates a star, and honours layer opacity', async () => {
+    const shape = (over: Record<string, number | string>): SangamDocument =>
+      docWithLayer(
+        'shape',
+        {
+          fx_shape: {
+            id: 'fx_shape', type: 'shape.basic',
+            params: {
+              shape: 'star', width: 80, height: 80, x: 0, y: 0, rotation: 0, opacity: 100,
+              fillColor: '0x00FF00', fillOpacity: 100, strokeColor: '0x000000', strokeWidth: 0,
+              radiusTopLeft: 0, radiusTopRight: 0, radiusBottomRight: 0, radiusBottomLeft: 0,
+              points: 5, innerRadius: 40, ...over,
+            },
+          },
+        },
+        ['fx_shape'],
+      );
+
+    const centred = await pngToRaw((await renderer.renderFrame(shape({}), { at: rt(1, 1), width: 320 })).png);
+    expect(px(centred, 320, 160, 90)[1]).toBeGreaterThan(180);
+
+    // x = -100 moves it left: the centre is red again, the left has green.
+    const moved = await pngToRaw((await renderer.renderFrame(shape({ x: -100 }), { at: rt(1, 1), width: 320 })).png);
+    expect(px(moved, 320, 160, 90)[0]).toBeGreaterThan(180);
+    expect(px(moved, 320, 60, 90)[1]).toBeGreaterThan(180);
+
+    // Half opacity blends the green toward the red bed underneath.
+    const faded = await pngToRaw((await renderer.renderFrame(shape({ opacity: 50 }), { at: rt(1, 1), width: 320 })).png);
+    const [fr, fg] = px(faded, 320, 160, 90);
+    expect(fg).toBeGreaterThan(60);
+    expect(fg).toBeLessThan(200);
+    expect(fr).toBeGreaterThan(60);
+
+    // Rotating by 36 degrees turns a 5-point star's tip into a notch.
+    const upright = await pngToRaw((await renderer.renderFrame(shape({}), { at: rt(1, 1), width: 320 })).png);
+    const turned = await pngToRaw((await renderer.renderFrame(shape({ rotation: 36 }), { at: rt(1, 1), width: 320 })).png);
+    const tipY = 90 - 36;
+    expect(px(upright, 320, 160, tipY)[1]).toBeGreaterThan(150);
+    expect(px(turned, 320, 160, tipY)[1]).toBeLessThan(120);
+  }, 120_000);
+
+  it('animates shape position in the frame server', async () => {
+    const doc = docWithLayer(
+      'shape',
+      {
+        fx_shape: {
+          id: 'fx_shape', type: 'shape.basic',
+          params: {
+            shape: 'ellipse', width: 60, height: 60, x: -100, y: 0, rotation: 0, opacity: 100,
+            fillColor: '0x00FF00', fillOpacity: 100, strokeColor: '0x000000', strokeWidth: 0,
+            radiusTopLeft: 0, radiusTopRight: 0, radiusBottomRight: 0, radiusBottomLeft: 0,
+            points: 5, innerRadius: 45,
+          },
+        },
+      },
+      ['fx_shape'],
+    );
+    doc.animations = {
+      anim_x: {
+        id: 'anim_x', effect: 'fx_shape', param: 'x',
+        keyframes: [
+          { t: rt(0, 1), value: -100, ease: 'linear' },
+          { t: rt(4, 1), value: 100, ease: 'linear' },
+        ],
+      },
+    };
+    const head = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 30), width: 320 })).png);
+    const tail = await pngToRaw((await renderer.renderFrame(doc, { at: rt(119, 30), width: 320 })).png);
+    expect(px(head, 320, 60, 90)[1]).toBeGreaterThan(180);
+    expect(px(head, 320, 260, 90)[1]).toBeLessThan(80);
+    expect(px(tail, 320, 260, 90)[1]).toBeGreaterThan(180);
+    expect(px(tail, 320, 60, 90)[1]).toBeLessThan(80);
+  }, 90_000);
+});
+
+describe('FfmpegRenderer — text animators', () => {
+  /** 'HHH' with an animator that hides the characters inside its range. */
+  function animatedTextDoc(selectorParams: Record<string, number | string>): SangamDocument {
+    return docWithLayer(
+      'text',
+      {
+        fx_txt: {
+          id: 'fx_txt', type: 'text.basic',
+          params: { text: 'HHHH', fontSize: 48, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0 },
+        },
+        fx_anim: {
+          id: 'fx_anim', type: 'text.animator',
+          params: {
+            selectorStart: 0, selectorEnd: 100, selectorOffset: 0, selectorUnits: 'percent',
+            selectorShape: 'square', selectorEaseHigh: 0, selectorEaseLow: 0,
+            x: 0, y: 0, scale: 100, rotation: 0, opacity: 100, tracking: 0,
+            ...selectorParams,
+          },
+        },
+      },
+      ['fx_txt', 'fx_anim'],
+    );
+  }
+
+  it('applies the animator to the selected characters ONLY', async () => {
+    const all = await pngToRaw(
+      (await renderer.renderFrame(animatedTextDoc({ opacity: 100 }), { at: rt(1, 1), width: 320 })).png,
+    );
+    const half = await pngToRaw(
+      (await renderer.renderFrame(
+        animatedTextDoc({ opacity: 0, selectorUnits: 'characters', selectorStart: 0, selectorEnd: 2 }),
+        { at: rt(1, 1), width: 320 },
+      )).png,
+    );
+    const none = await pngToRaw(
+      (await renderer.renderFrame(animatedTextDoc({ opacity: 0 }), { at: rt(1, 1), width: 320 })).png,
+    );
+    const allWhite = countWhitish(all);
+    expect(allWhite).toBeGreaterThan(300);
+    // Hiding two of four identical glyphs leaves about half the ink.
+    expect(countWhitish(half)).toBeGreaterThan(allWhite * 0.3);
+    expect(countWhitish(half)).toBeLessThan(allWhite * 0.7);
+    expect(countWhitish(none)).toBe(0);
+  }, 120_000);
+
+  it('keeps every character on ONE baseline (drawtext aligns ink tops, we do not)', async () => {
+    // 'A' and 'o' have very different ink tops; if the baseline were wrong
+    // their ink BOTTOMS would not line up.
+    const doc = docWithLayer(
+      'text',
+      {
+        fx_txt: {
+          id: 'fx_txt', type: 'text.basic',
+          params: { text: 'AoAo', fontSize: 64, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0 },
+        },
+        fx_anim: {
+          id: 'fx_anim', type: 'text.animator',
+          params: {
+            selectorStart: 0, selectorEnd: 0, selectorOffset: 0, selectorUnits: 'percent',
+            selectorShape: 'square', selectorEaseHigh: 0, selectorEaseLow: 0,
+            x: 0, y: 0, scale: 100, rotation: 0, opacity: 100, tracking: 0,
+          },
+        },
+      },
+      ['fx_txt', 'fx_anim'],
+    );
+    const raw = await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png);
+    // Group inked columns into glyph bands, and take the LOWEST ink in each —
+    // a single column through the middle of an 'A' bottoms out at the
+    // crossbar, not the baseline, so per-column readings would lie.
+    const bottoms: number[] = [];
+    let band: number | null = null;
+    for (let x = 0; x <= 320; x++) {
+      let bottom = -1;
+      if (x < 320) {
+        for (let y = 0; y < 180; y++) {
+          const [r, g, b] = px(raw, 320, x, y);
+          if (r > 200 && g > 200 && b > 200) bottom = y;
+        }
+      }
+      if (bottom >= 0) band = band === null ? bottom : Math.max(band, bottom);
+      else if (band !== null) {
+        bottoms.push(band);
+        band = null;
+      }
+    }
+    expect(bottoms.length).toBeGreaterThanOrEqual(2);
+    // 'A' sits on the baseline, 'o' overshoots it by a pixel or two at most.
+    expect(Math.max(...bottoms) - Math.min(...bottoms)).toBeLessThanOrEqual(3);
+  }, 60_000);
+
+  it('renders Devanagari as one shaped run instead of splitting it', async () => {
+    const doc = docWithLayer(
+      'text',
+      {
+        fx_txt: {
+          id: 'fx_txt', type: 'text.basic',
+          params: {
+            text: 'नमस्ते', fontSize: 56, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0,
+            fontFile: '/usr/share/fonts/truetype/freefont/FreeSerif.ttf',
+          },
+        },
+        fx_anim: {
+          id: 'fx_anim', type: 'text.animator',
+          params: {
+            selectorStart: 0, selectorEnd: 100, selectorOffset: 0, selectorUnits: 'percent',
+            selectorShape: 'square', selectorEaseHigh: 0, selectorEaseLow: 0,
+            x: 0, y: 0, scale: 100, rotation: 0, opacity: 0, tracking: 0,
+          },
+        },
+      },
+      ['fx_txt', 'fx_anim'],
+    );
+    // The animator still applies (opacity 0 over the whole range hides it)…
+    expect(countWhitish(await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png))).toBe(0);
+    // …and with the animator neutral the shaped run draws normally.
+    doc.effects['fx_anim']!.params['opacity'] = 100;
+    expect(
+      countWhitish(await pngToRaw((await renderer.renderFrame(doc, { at: rt(1, 1), width: 320 })).png)),
+    ).toBeGreaterThan(200);
+  }, 90_000);
+});
+
+describe('FfmpegRenderer.exportSequence — motion graphics', () => {
+  it('exports a shape layer, driving position by expression and opacity by sendcmd', async () => {
+    const doc = docWithLayer(
+      'shape',
+      {
+        fx_shape: {
+          id: 'fx_shape', type: 'shape.basic',
+          params: {
+            shape: 'ellipse', width: 60, height: 60, x: -90, y: 0, rotation: 0, opacity: 10,
+            fillColor: '0x00FF00', fillOpacity: 100, strokeColor: '0x000000', strokeWidth: 0,
+            radiusTopLeft: 0, radiusTopRight: 0, radiusBottomRight: 0, radiusBottomLeft: 0,
+            points: 5, innerRadius: 45,
+          },
+        },
+      },
+      ['fx_shape'],
+      rt(2, 1),
+    );
+    doc.animations = {
+      anim_x: {
+        id: 'anim_x', effect: 'fx_shape', param: 'x',
+        keyframes: [
+          { t: rt(0, 1), value: -90, ease: 'linear' },
+          { t: rt(2, 1), value: 90, ease: 'linear' },
+        ],
+      },
+      anim_op: {
+        id: 'anim_op', effect: 'fx_shape', param: 'opacity',
+        keyframes: [
+          { t: rt(0, 1), value: 10, ease: 'linear' },
+          { t: rt(2, 1), value: 100, ease: 'linear' },
+        ],
+      },
+      anim_w: {
+        id: 'anim_w', effect: 'fx_shape', param: 'width',
+        keyframes: [
+          { t: rt(0, 1), value: 60, ease: 'linear' },
+          { t: rt(2, 1), value: 160, ease: 'linear' },
+        ],
+      },
+    };
+    const dir = await mkdtemp(join(tmpdir(), 'sangam-shape-export-'));
+    try {
+      const out = join(dir, 'shape.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath: out, crf: 20 });
+      await access(out);
+
+      const head = await pngToRaw(await extractFrame(out, 0.1));
+      const tail = await pngToRaw(await extractFrame(out, 1.85));
+      // Position moved left → right.
+      expect(px(head, 320, 70, 90)[1]).toBeGreaterThan(px(head, 320, 250, 90)[1]);
+      expect(px(tail, 320, 250, 90)[1]).toBeGreaterThan(px(tail, 320, 70, 90)[1]);
+      // Opacity ramped: the shape is far more solid at the tail.
+      expect(px(tail, 320, 250, 90)[1]).toBeGreaterThan(px(head, 320, 70, 90)[1] + 60);
+      // Width lives in the raster, so it is baked — and SAID SO.
+      expect(result.warnings?.join(' ')).toMatch(/shape\.basic\.width \(baked/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('exports per-character text animation through a keyframed range selector', async () => {
+    const doc = docWithLayer(
+      'text',
+      {
+        fx_txt: {
+          id: 'fx_txt', type: 'text.basic',
+          params: { text: 'HHHH', fontSize: 48, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0 },
+        },
+        fx_anim: {
+          id: 'fx_anim', type: 'text.animator',
+          params: {
+            selectorStart: 0, selectorEnd: 100, selectorOffset: 0, selectorUnits: 'percent',
+            selectorShape: 'square', selectorEaseHigh: 0, selectorEaseLow: 0,
+            x: 0, y: 0, scale: 100, rotation: 0, opacity: 0, tracking: 0,
+          },
+        },
+      },
+      ['fx_txt', 'fx_anim'],
+      rt(2, 1),
+    );
+    // Typewriter: the hidden range's START slides right, revealing characters.
+    doc.animations = {
+      anim_sel: {
+        id: 'anim_sel', effect: 'fx_anim', param: 'selectorStart',
+        keyframes: [
+          { t: rt(0, 1), value: 0, ease: 'linear' },
+          { t: rt(2, 1), value: 100, ease: 'linear' },
+        ],
+      },
+    };
+    const dir = await mkdtemp(join(tmpdir(), 'sangam-kinetic-export-'));
+    try {
+      const out = join(dir, 'kinetic.mp4');
+      await renderer.exportSequence(doc, { outputPath: out, crf: 18 });
+      const head = countWhitish(await pngToRaw(await extractFrame(out, 0.05)));
+      const mid = countWhitish(await pngToRaw(await extractFrame(out, 1.0)));
+      const tail = countWhitish(await pngToRaw(await extractFrame(out, 1.9)));
+      // Nothing, then half the word, then all of it — in the ENCODED file.
+      expect(head).toBe(0);
+      expect(mid).toBeGreaterThan(0);
+      expect(tail).toBeGreaterThan(mid + 100);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 150_000);
+
+  it('reports the whole-line fallback in export warnings for a shaped script', async () => {
+    const doc = docWithLayer(
+      'text',
+      {
+        fx_txt: {
+          id: 'fx_txt', type: 'text.basic',
+          params: {
+            text: 'नमस्ते', fontSize: 48, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0,
+            fontFile: '/usr/share/fonts/truetype/freefont/FreeSerif.ttf',
+          },
+        },
+        fx_anim: {
+          id: 'fx_anim', type: 'text.animator',
+          params: {
+            selectorStart: 0, selectorEnd: 100, selectorOffset: 0, selectorUnits: 'percent',
+            selectorShape: 'square', selectorEaseHigh: 0, selectorEaseLow: 0,
+            x: 0, y: 0, scale: 100, rotation: 20, opacity: 60, tracking: 0,
+          },
+        },
+      },
+      ['fx_txt', 'fx_anim'],
+      rt(1, 1),
+    );
+    const dir = await mkdtemp(join(tmpdir(), 'sangam-dev-export-'));
+    try {
+      const out = join(dir, 'dev.mp4');
+      const result = await renderer.exportSequence(doc, { outputPath: out, crf: 24 });
+      const warnings = result.warnings?.join(' ') ?? '';
+      expect(warnings).toMatch(/shaped as one run/);
+      expect(warnings).toMatch(/rotation is not rendered/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+});

@@ -33,13 +33,21 @@ import {
   type BlendMode,
   type CropParams,
   type EaseKind,
+  type KineticCaptionStyle,
   type MaskParams,
+  type RangeShape,
+  type RangeUnits,
+  type ShapeKind,
   type TransitionKind,
   type RationalTime,
   type SangamDocument,
   type Track,
   type ValidationIssue,
+  RANGE_SHAPES,
+  RANGE_UNITS,
+  SHAPE_KINDS,
 } from '@sangam/formats';
+import { KINETIC_STYLES } from './kinetic.js';
 
 export type EditOp =
   | { op: 'add_track'; opId?: string; kind: 'video' | 'audio'; name?: string }
@@ -195,6 +203,94 @@ export type EditOp =
       x?: number;
       y?: number;
     }
+  | {
+      /**
+       * Add a shape layer (Doc 01 §4.10): a clip over the document's singleton
+       * virtual 'shape' media, carrying a shape.basic effect with the geometry
+       * and paint. Rectangle (with per-corner radius), ellipse, polygon and
+       * star. Every numeric param animates with set_animation; position,
+       * rotation and opacity animate exactly through export, the rest of the
+       * geometry is rasterized once (see docs/engineering/motion.md).
+       */
+      op: 'add_shape_clip';
+      opId?: string;
+      track: string;
+      start: RationalTime;
+      shape: ShapeKind;
+      /** Defaults to 4 seconds. */
+      dur?: RationalTime;
+      width?: number;
+      height?: number;
+      /** Output pixels from the frame CENTRE. */
+      x?: number;
+      y?: number;
+      rotation?: number;
+      /** 0..100. */
+      opacity?: number;
+      fillColor?: string;
+      fillOpacity?: number;
+      strokeColor?: string;
+      strokeWidth?: number;
+      /** Uniform corner radius in px (rectangle); per-corner values override it. */
+      radius?: number;
+      radiusTopLeft?: number;
+      radiusTopRight?: number;
+      radiusBottomRight?: number;
+      radiusBottomLeft?: number;
+      /** polygon/star point count, 3..64. */
+      points?: number;
+      /** star inner radius as a percentage of the outer, 5..100. */
+      innerRadius?: number;
+    }
+  | {
+      /**
+       * Add a text animator to a text layer (Doc 01 §4.10, AE's per-character
+       * animation engine). The animator is an effect on the same clip as the
+       * text.basic it modifies, so its range-selector numbers
+       * (selectorStart/End/Offset) are ordinary effect params — keyframe them
+       * with set_animation and the text flies in character by character.
+       */
+      op: 'add_text_animator';
+      opId?: string;
+      clip: string;
+      selectorStart?: number;
+      selectorEnd?: number;
+      selectorOffset?: number;
+      selectorUnits?: RangeUnits;
+      selectorShape?: RangeShape;
+      /** 0..100 each. */
+      selectorEaseHigh?: number;
+      selectorEaseLow?: number;
+      /** Property deltas at full selector amount. */
+      x?: number;
+      y?: number;
+      /** Percent; 100 = no change. */
+      scale?: number;
+      rotation?: number;
+      /** Percent the character's opacity blends TOWARD. */
+      opacity?: number;
+      /** Extra letter spacing in px. */
+      tracking?: number;
+      fillColor?: string;
+    }
+  | {
+      /**
+       * Expand word-timestamped captions into REAL per-word text layers with
+       * animators (Doc 01 §4.11's "JSON presets driving native per-word text
+       * layers — always editable after"). The eight ASS caption styles are
+       * untouched and still available through add_caption_track.
+       */
+      op: 'add_kinetic_captions';
+      opId?: string;
+      track: string;
+      style: KineticCaptionStyle;
+      words: Array<{ text: string; start: RationalTime; dur: RationalTime }>;
+      fontSize?: number;
+      color?: string;
+      /** Output pixels from the frame CENTRE (default 0, +y is down). */
+      x?: number;
+      y?: number;
+    }
   | { op: 'set_transition'; opId?: string; transition: string; kind?: TransitionKind; dur?: RationalTime }
   | { op: 'remove_transition'; opId?: string; transition: string };
 
@@ -298,6 +394,62 @@ function rippleShift(doc: SangamDocument, track: Track, from: RationalTime, delt
 
 function resortTrack(doc: SangamDocument, track: Track): void {
   track.clips = trackClipsSorted(doc, track).map((c) => c.id);
+}
+
+/**
+ * The document's singleton virtual media for a source-less layer kind
+ * ('adjustment', 'text', 'shape'), minted on first use. One entry serves every
+ * layer of that kind — the per-layer content lives in the clip's effects.
+ */
+function ensureVirtualMedia(
+  doc: SangamDocument,
+  kind: 'adjustment' | 'text' | 'shape',
+  result: OpResult,
+): string {
+  const existing = Object.values(doc.media).find((m) => m.kind === kind)?.id;
+  if (existing !== undefined) return existing;
+  const id = newMediaId();
+  doc.media[id] = {
+    id,
+    path: kind,
+    kind,
+    // Nominal huge duration: a virtual layer stretches freely.
+    dur: { num: 86400, den: 1 },
+    hasAudio: false,
+  };
+  result.created.push(id);
+  return id;
+}
+
+/** Place a clip over a virtual media on a track, keeping the track sorted. */
+function addVirtualClip(
+  doc: SangamDocument,
+  track: Track,
+  mediaId: string,
+  start: RationalTime,
+  dur: RationalTime,
+  fx: string[],
+): string {
+  const id = newClipId();
+  doc.clips[id] = {
+    id,
+    track: track.id,
+    media: mediaId as `m_${string}`,
+    in: { num: 0, den: 1 },
+    dur,
+    start,
+    fx: fx as Array<`fx_${string}`>,
+    speed: { num: 1, den: 1 },
+    volume: 1,
+  };
+  track.clips.push(id);
+  resortTrack(doc, track);
+  return id;
+}
+
+/** Seconds → a rational at millisecond resolution (the document's convention). */
+function fromSecondsExact(seconds: number): RationalTime {
+  return { num: Math.max(0, Math.round(seconds * 1000)), den: 1000 };
 }
 
 function applyOne(doc: SangamDocument, op: EditOp): OpResult {
@@ -922,6 +1074,188 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       track.clips.push(id);
       resortTrack(doc, track);
       result.created.push(fxId, id);
+      return result;
+    }
+
+    case 'add_shape_clip': {
+      const track = getTrack(doc, op.track);
+      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      if (track.kind !== 'video') {
+        fail('shape.not_video_track', `/tracks/${track.id}`, `shape layers live on video tracks`);
+      }
+      if (!(SHAPE_KINDS as readonly string[]).includes(op.shape)) {
+        fail(
+          'shape.unknown_kind',
+          `/tracks/${track.id}`,
+          `unknown shape "${op.shape}" — one of ${SHAPE_KINDS.join(', ')}`,
+        );
+      }
+      if (op.start.num < 0) fail('clip.bad_start', `/tracks/${track.id}`, `start must be >= 0`);
+      const dur = op.dur ?? { num: 4, den: 1 };
+      if (dur.num <= 0) fail('clip.bad_dur', `/tracks/${track.id}`, `dur must be positive`);
+      if (op.width !== undefined && op.width <= 0) {
+        fail('shape.bad_size', `/tracks/${track.id}`, `width must be positive`);
+      }
+      if (op.height !== undefined && op.height <= 0) {
+        fail('shape.bad_size', `/tracks/${track.id}`, `height must be positive`);
+      }
+      if (op.points !== undefined && (op.points < 3 || op.points > 64)) {
+        fail('shape.bad_points', `/tracks/${track.id}`, `points must be within 3..64`);
+      }
+
+      const mediaId = ensureVirtualMedia(doc, 'shape', result);
+      const radius = op.radius ?? 0;
+      const fxId = newEffectId();
+      // Every param is written up front, even at its default: set_animation
+      // refuses a param the effect does not already carry.
+      doc.effects[fxId] = {
+        id: fxId,
+        type: 'shape.basic',
+        params: {
+          shape: op.shape,
+          width: op.width ?? 320,
+          height: op.height ?? 200,
+          x: op.x ?? 0,
+          y: op.y ?? 0,
+          rotation: op.rotation ?? 0,
+          opacity: op.opacity ?? 100,
+          fillColor: op.fillColor ?? '0xE5484D',
+          fillOpacity: op.fillOpacity ?? 100,
+          strokeColor: op.strokeColor ?? '0xFFFFFF',
+          strokeWidth: op.strokeWidth ?? 0,
+          radiusTopLeft: op.radiusTopLeft ?? radius,
+          radiusTopRight: op.radiusTopRight ?? radius,
+          radiusBottomRight: op.radiusBottomRight ?? radius,
+          radiusBottomLeft: op.radiusBottomLeft ?? radius,
+          points: op.points ?? 5,
+          innerRadius: op.innerRadius ?? 45,
+        },
+      };
+      const id = addVirtualClip(doc, track, mediaId, op.start, dur, [fxId]);
+      result.created.push(fxId, id);
+      return result;
+    }
+
+    case 'add_text_animator': {
+      const clip = getClip(doc, op.clip);
+      const hasText = clip.fx.some((fxId) => doc.effects[fxId]?.type === 'text.basic');
+      if (!hasText) {
+        fail(
+          'animator.no_text_layer',
+          `/clips/${clip.id}`,
+          `clip ${clip.id} has no text.basic effect for an animator to modify`,
+        );
+      }
+      if (op.selectorUnits !== undefined && !(RANGE_UNITS as readonly string[]).includes(op.selectorUnits)) {
+        fail('animator.bad_units', `/clips/${clip.id}`, `units must be one of ${RANGE_UNITS.join(', ')}`);
+      }
+      if (op.selectorShape !== undefined && !(RANGE_SHAPES as readonly string[]).includes(op.selectorShape)) {
+        fail('animator.bad_shape', `/clips/${clip.id}`, `shape must be one of ${RANGE_SHAPES.join(', ')}`);
+      }
+      const fxId = newEffectId();
+      doc.effects[fxId] = {
+        id: fxId,
+        type: 'text.animator',
+        params: {
+          selectorStart: op.selectorStart ?? 0,
+          selectorEnd: op.selectorEnd ?? 100,
+          selectorOffset: op.selectorOffset ?? 0,
+          selectorUnits: op.selectorUnits ?? 'percent',
+          selectorShape: op.selectorShape ?? 'square',
+          selectorEaseHigh: op.selectorEaseHigh ?? 0,
+          selectorEaseLow: op.selectorEaseLow ?? 0,
+          x: op.x ?? 0,
+          y: op.y ?? 0,
+          scale: op.scale ?? 100,
+          rotation: op.rotation ?? 0,
+          opacity: op.opacity ?? 100,
+          tracking: op.tracking ?? 0,
+          ...(op.fillColor !== undefined ? { fillColor: op.fillColor } : {}),
+        },
+      };
+      clip.fx.push(fxId);
+      result.created.push(fxId);
+      return result;
+    }
+
+    case 'add_kinetic_captions': {
+      const track = getTrack(doc, op.track);
+      if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+      if (track.kind !== 'video') {
+        fail('kinetic.not_video_track', `/tracks/${track.id}`, `caption layers live on video tracks`);
+      }
+      const style = KINETIC_STYLES[op.style];
+      if (style === undefined) {
+        fail(
+          'kinetic.unknown_style',
+          `/tracks/${track.id}`,
+          `unknown kinetic caption style "${op.style}" — one of ${Object.keys(KINETIC_STYLES).join(', ')}`,
+        );
+      }
+      if (op.words.length === 0) {
+        fail('kinetic.no_words', `/tracks/${track.id}`, `add_kinetic_captions needs at least one word`);
+      }
+
+      const words = [...op.words].sort((a, b) => cmp(a.start, b.start));
+      const mediaId = ensureVirtualMedia(doc, 'text', result);
+      let clamped = 0;
+
+      words.forEach((word, i) => {
+        if (word.text.length === 0) return;
+        // A word layer may not run into the next one — one clip per word on
+        // one track, so overlap is not just invalid, it is meaningless.
+        let dur = word.dur;
+        const next = words[i + 1];
+        if (next !== undefined && lt(next.start, add(word.start, dur))) {
+          dur = sub(next.start, word.start);
+          clamped++;
+        }
+        if (dur.num <= 0) return;
+
+        const textFx = newEffectId();
+        doc.effects[textFx] = {
+          id: textFx,
+          type: 'text.basic',
+          params: {
+            ...style.text,
+            text: word.text,
+            ...(op.fontSize !== undefined ? { fontSize: op.fontSize } : {}),
+            ...(op.color !== undefined ? { color: op.color } : {}),
+            x: op.x ?? (style.text['x'] as number) ?? 0,
+            y: op.y ?? (style.text['y'] as number) ?? 0,
+          },
+        };
+        const fx = [textFx];
+        const durSeconds = toSeconds(dur);
+
+        for (const def of style.animators) {
+          const animFx = newEffectId();
+          doc.effects[animFx] = { id: animFx, type: 'text.animator', params: { ...def.params } };
+          fx.push(animFx);
+          for (const [param, points] of Object.entries(def.curves ?? {})) {
+            doc.animations ??= {};
+            const id = newAnimationId();
+            doc.animations[id] = {
+              id,
+              effect: animFx,
+              param,
+              // Style curves are fractions of the word's own duration, so a
+              // 0.25s word and a 1.2s word both read correctly.
+              keyframes: points
+                .map((p) => ({ t: fromSecondsExact(p.at * durSeconds), value: p.value, ease: p.ease }))
+                .sort((a, b) => cmp(a.t, b.t)),
+            };
+            result.created.push(id);
+          }
+        }
+
+        const clipId = addVirtualClip(doc, track, mediaId, word.start, dur, fx);
+        result.created.push(...fx, clipId);
+      });
+
+      if (clamped > 0) {
+        result.warnings.push(`${clamped} word layer(s) shortened so they do not overlap the next word`);
+      }
       return result;
     }
 

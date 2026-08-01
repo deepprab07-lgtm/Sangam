@@ -26,8 +26,37 @@ export type {
   ScopeRequest,
 } from './render/types.js';
 export { FfmpegRenderer, buildEncodeArgs, roundedMaskSteps } from './render/ffmpeg.js';
-export { buildEffect, effectFilters, filterPath, isUltraKeyV2 } from './render/effects.js';
-export type { EffectBuild, EffectBuildOptions } from './render/effects.js';
+export {
+  animatableCommand,
+  buildEffect,
+  buildTextLayerSteps,
+  effectFilters,
+  exportLane,
+  filterPath,
+  isUltraKeyV2,
+  shapeRasterParams,
+} from './render/effects.js';
+export type { EffectBuild, EffectBuildOptions, TextUnitDraw } from './render/effects.js';
+export { MAX_SHAPE_PX, rasterizeShape, shapeVertices } from './render/shapes.js';
+export type { GeneratedAsset, ShapeRaster, ShapeRasterParams } from './render/shapes.js';
+export { MAX_UNITS, hasComplexScript, layoutText, loadFontMetrics } from './render/textlayout.js';
+export type { FontMetrics, LayoutUnit, TextLayout } from './render/textlayout.js';
+export {
+  compressSeries,
+  defaultAnimatorProps,
+  evaluateTextUnits,
+  linearSeriesExpr,
+  seriesIsConstant,
+} from './render/textanim.js';
+export type {
+  AnimatorState,
+  SeriesPoint,
+  TextBaseState,
+  TextUnitsResult,
+  UnitState,
+} from './render/textanim.js';
+export { KINETIC_STYLES } from './kinetic.js';
+export type { KineticAnimatorDef, KineticCurvePoint, KineticStyleDef } from './kinetic.js';
 export {
   buildCube,
   hslKeyMask,

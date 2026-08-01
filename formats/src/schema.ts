@@ -63,7 +63,7 @@ export const SANGAM_SCHEMA_V1 = {
         properties: {
           id: { type: 'string', pattern: '^m_[A-Za-z0-9]+$' },
           path: { type: 'string', minLength: 1 },
-          kind: { enum: ['video', 'audio', 'image', 'adjustment', 'text'] },
+          kind: { enum: ['video', 'audio', 'image', 'adjustment', 'text', 'shape'] },
           dur: nonNegativeRationalTime,
           width: { type: 'integer', minimum: 1 },
           height: { type: 'integer', minimum: 1 },

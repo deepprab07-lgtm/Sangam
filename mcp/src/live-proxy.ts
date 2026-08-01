@@ -130,7 +130,13 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
     {
       description:
         'Apply a transactional batch of edit ops (add_track, add_clip, move_clip, trim_clip, ' +
-        'split_clip, delete_clip, set_clip_props, add_effect, caption ops). Stable IDs only, never ' +
+        'split_clip, delete_clip, set_clip_props, add_effect, caption ops). Motion graphics: ' +
+        'add_text_clip, add_shape_clip (rectangle|ellipse|polygon|star with fill/stroke/per-corner ' +
+        'radius), add_text_animator (per-character range selector — selectorStart/End/Offset, units, ' +
+        'shape square|ramp_up|ramp_down|triangle|smooth — scaling x/y/scale/rotation/opacity/tracking; ' +
+        'keyframe its selector with set_animation for kinetic type), add_kinetic_captions ' +
+        '(kinetic_word_pop|kinetic_typewriter|kinetic_rise → real per-word text layers), ' +
+        'set_animation/remove_animation. Stable IDs only, never ' +
         'indexes; times as seconds or {num,den}. Auto-snapshots first; on failure returns ' +
         'machine-readable issues and applies NOTHING.',
       inputSchema: {

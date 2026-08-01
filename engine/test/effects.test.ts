@@ -6,7 +6,17 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Effect } from '@sangam/formats';
-import { animatedEffectPlan, buildEffect, effectFilters, filterPath, isUltraKeyV2 } from '../src/render/effects.js';
+import {
+  animatedEffectPlan,
+  buildEffect,
+  buildTextLayerSteps,
+  effectFilters,
+  exportLane,
+  filterPath,
+  isUltraKeyV2,
+  shapeFiltersAnimated,
+  shapeRasterParams,
+} from '../src/render/effects.js';
 import { buildEncodeArgs } from '../src/render/ffmpeg.js';
 
 const fx = (type: string, params: Effect['params']): Effect => ({ id: 'fx_t', type, params });
@@ -370,5 +380,184 @@ describe('animatedEffectPlan — the new export lanes', () => {
     );
     expect(p.luts[0]?.fileName).toBe('fx_t_huecurves.cube');
     expect(p.baked).toEqual(['satG']);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* Motion graphics: shape layers and per-character text (Doc 01 §4.10)       */
+/* ------------------------------------------------------------------------ */
+
+describe('buildEffect — shape.basic', () => {
+  const opts = { lutDir: '/scratch', scope: 'c_1', fps: 30 };
+
+  it('emits a movie-sourced branch composited by an overlay', () => {
+    const built = buildEffect(
+      fx('shape.basic', { shape: 'rectangle', width: 100, height: 60, x: 20, y: -10 }),
+      opts,
+    );
+    expect(built.steps).toHaveLength(1);
+    const step = built.steps[0]!;
+    // Base is labelled, the raster is a looping movie source, the two overlay.
+    expect(step).toContain('null[sh_fx_t_c_1b]');
+    expect(step).toContain("movie=filename='/scratch/fx_t_shape.png':loop=0");
+    // Without a time axis nothing in the branch could animate.
+    expect(step).toContain('setpts=N/30/TB');
+    expect(step).toContain("overlay=x='(W-w)/2+(20.000)':y='(H-h)/2+(-10.000)'");
+    // Alpha must survive the composite, so the pixel format is negotiated.
+    expect(step).toContain('format=auto');
+  });
+
+  it('writes the raster as a generated PNG asset the renderer must place', () => {
+    const built = buildEffect(fx('shape.basic', { shape: 'star', width: 80, height: 80 }), opts);
+    expect(built.assets).toHaveLength(1);
+    expect(built.assets![0]!.fileName).toBe('fx_t_shape.png');
+    expect(built.assets![0]!.content.subarray(1, 4).toString('ascii')).toBe('PNG');
+  });
+
+  it('ALWAYS names an opacity mixer so sendcmd has something to address', () => {
+    const full = buildEffect(fx('shape.basic', { shape: 'rectangle', opacity: 100 }), opts);
+    expect(full.steps[0]).toContain('colorchannelmixer@fx_t_op=aa=1.0000');
+    const half = buildEffect(fx('shape.basic', { shape: 'rectangle', opacity: 50 }), opts);
+    expect(half.steps[0]).toContain('colorchannelmixer@fx_t_op=aa=0.5000');
+  });
+
+  it('pads to the raster diagonal before rotating so corners never clip', () => {
+    const flat = buildEffect(fx('shape.basic', { shape: 'rectangle', rotation: 0 }), opts);
+    expect(flat.steps[0]).not.toContain('rotate=');
+    const turned = buildEffect(fx('shape.basic', { shape: 'rectangle', rotation: 45 }), opts);
+    expect(turned.steps[0]).toMatch(/pad=w=(\d+):h=\1:/);
+    expect(turned.steps[0]).toContain('rotate=');
+    expect(turned.steps[0]).toContain('c=none');
+  });
+
+  it('converts a rotation EXPRESSION from degrees to radians for `rotate`', () => {
+    const built = shapeFiltersAnimated(
+      fx('shape.basic', { shape: 'rectangle' }),
+      { rotation: 'if(lt(t\\,1)\\,0\\,90)', x: '5*t' },
+      opts,
+    );
+    expect(built.steps[0]).toContain("rotate=a='(if(lt(t\\,1)\\,0\\,90))*PI/180'");
+    expect(built.steps[0]).toContain("overlay=x='(W-w)/2+(5*t)'");
+  });
+
+  it('degrades an unknown shape kind to a rectangle instead of failing', () => {
+    const built = buildEffect(fx('shape.basic', { shape: 'dodecahedron', width: 40, height: 40 }), opts);
+    expect(built.steps).toHaveLength(1);
+    expect(shapeRasterParams(fx('shape.basic', { shape: 'dodecahedron' })).kind).toBe('rectangle');
+  });
+
+  it('reads a uniform radius shorthand and lets a per-corner value win', () => {
+    const p = shapeRasterParams(fx('shape.basic', { shape: 'rectangle', radius: 12, radiusTopLeft: 40 }));
+    expect(p.radiusTopLeft).toBe(40);
+    expect(p.radiusTopRight).toBe(12);
+    expect(p.radiusBottomLeft).toBe(12);
+  });
+
+  it('accepts "#RRGGBB" as well as "0xRRGGBB" colours', () => {
+    const p = shapeRasterParams(fx('shape.basic', { shape: 'rectangle', fillColor: '#102030', strokeColor: '0x405060' }));
+    expect(p.fillColor).toBe(0x102030);
+    expect(p.strokeColor).toBe(0x405060);
+  });
+});
+
+describe('text.animator — the effect that draws nothing on its own', () => {
+  it('emits no filters (the renderer draws it with its text.basic)', () => {
+    expect(effectFilters(fx('text.animator', { selectorStart: 0, selectorEnd: 50, opacity: 0 }))).toEqual([]);
+  });
+});
+
+describe('exportLane — which lane an animated param takes', () => {
+  const table: Array<[string, string, 'sendcmd' | 'expression' | 'baked']> = [
+    ['transform', 'x', 'expression'],
+    ['transform', 'scale', 'baked'],
+    ['text.basic', 'opacity', 'expression'],
+    ['text.basic', 'color', 'baked'],
+    ['shape.basic', 'x', 'expression'],
+    ['shape.basic', 'y', 'expression'],
+    ['shape.basic', 'rotation', 'expression'],
+    ['shape.basic', 'opacity', 'sendcmd'],
+    ['shape.basic', 'width', 'baked'],
+    ['shape.basic', 'strokeWidth', 'baked'],
+    ['color.basic', 'contrast', 'sendcmd'],
+    ['color.basic', 'exposure', 'baked'],
+    ['key.ultra', 'tolerance', 'sendcmd'],
+    ['key.ultra', 'choke', 'baked'],
+  ];
+  for (const [type, param, lane] of table) {
+    it(`${type}.${param} → ${lane}`, () => {
+      expect(exportLane(type, param)).toBe(lane);
+    });
+  }
+});
+
+describe('buildTextLayerSteps', () => {
+  const textFx = fx('text.basic', { text: 'abc', fontSize: 60, color: '0xFFFFFF' });
+  const layout = {
+    units: [
+      { text: 'a', x: 0, advance: 30, blank: false },
+      { text: ' ', x: 30, advance: 15, blank: true },
+      { text: 'b', x: 45, advance: 30, blank: false },
+    ],
+    granularity: 'character' as const,
+    totalWidth: 75,
+    ascentPx: 45,
+    lineHeightPx: 60,
+    warnings: [],
+  };
+  const units = layout.units.map((u) => ({
+    text: u.text,
+    blank: u.blank,
+    x: u.x,
+    y: 0,
+    fontSize: 60,
+    alpha: 1,
+    color: '0xFFFFFF',
+    rotation: 0,
+  }));
+  const draws = units.map((u) => ({
+    x: u.x.toFixed(3),
+    y: '0.000',
+    fontSize: '60.000',
+    alpha: '1.0000',
+    color: u.color,
+  }));
+
+  it('draws one drawtext per NON-BLANK character', () => {
+    const steps = buildTextLayerSteps(textFx, layout, units, draws, 75);
+    expect(steps).toHaveLength(2);
+    expect(steps[0]).toContain("text='a'");
+    expect(steps[1]).toContain("text='b'");
+  });
+
+  it('pins every character to a shared baseline by subtracting drawtext ascent', () => {
+    const steps = buildTextLayerSteps(textFx, layout, units, draws, 75);
+    // drawtext aligns a run's INK TOP to y; subtracting the run's own ascent
+    // is what stops 'a', 'b' and 'g' sitting at three different heights.
+    expect(steps[0]).toContain("y='(h-60.000)/2+45.000+(0.000)-ascent'");
+    expect(steps[0]).toContain("x='(w-75.000)/2+(0.000)'");
+  });
+
+  it('turns shaping OFF per character so ffmpeg uses the advances we measured', () => {
+    const steps = buildTextLayerSteps(textFx, layout, units, draws, 75);
+    expect(steps[0]).toContain('text_shaping=0');
+  });
+
+  it('keeps the whole-line fallback on the original ink-box geometry (shaping ON)', () => {
+    const lineLayout = { ...layout, granularity: 'line' as const, units: [layout.units[0]!] };
+    const steps = buildTextLayerSteps(textFx, lineLayout, [units[0]!], [draws[0]!], 0);
+    expect(steps[0]).toContain("x='(w-text_w)/2+(0.000)'");
+    expect(steps[0]).toContain("y='(h-text_h)/2+(0.000)'");
+    expect(steps[0]).not.toContain('text_shaping=0');
+  });
+
+  it('carries the border from the text.basic params onto every character', () => {
+    const bordered = fx('text.basic', { text: 'abc', borderWidth: 5, borderColor: '0x123456' });
+    const steps = buildTextLayerSteps(bordered, layout, units, draws, 75);
+    expect(steps[0]).toContain('borderw=5');
+    expect(steps[0]).toContain('bordercolor=0x123456');
+  });
+
+  it('emits nothing for an empty layer', () => {
+    expect(buildTextLayerSteps(textFx, { ...layout, units: [] }, [], [], 0)).toEqual([]);
   });
 });

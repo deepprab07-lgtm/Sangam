@@ -249,6 +249,75 @@ export const DEFAULT_TRANSFORM: TransformParams = {
   opacity: 100,
 };
 
+/**
+ * A shape layer's geometry and paint (Doc 01 §4.10). Mirrors
+ * engine/src/render/effects.ts' `shape.basic`; the effect is created by
+ * add_shape_clip with every field present, so the Motion workspace only ever
+ * updates it in place.
+ */
+export type ShapeParams = {
+  shape: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  rotation: number;
+  opacity: number;
+  fillColor: string;
+  fillOpacity: number;
+  strokeColor: string;
+  strokeWidth: number;
+  radiusTopLeft: number;
+  radiusTopRight: number;
+  radiusBottomRight: number;
+  radiusBottomLeft: number;
+  points: number;
+  innerRadius: number;
+};
+
+export const DEFAULT_SHAPE: ShapeParams = {
+  shape: 'rectangle',
+  width: 320,
+  height: 200,
+  x: 0,
+  y: 0,
+  rotation: 0,
+  opacity: 100,
+  fillColor: '0xE5484D',
+  fillOpacity: 100,
+  strokeColor: '0xFFFFFF',
+  strokeWidth: 0,
+  radiusTopLeft: 0,
+  radiusTopRight: 0,
+  radiusBottomRight: 0,
+  radiusBottomLeft: 0,
+  points: 5,
+  innerRadius: 45,
+};
+
+/** A text layer's own values, before any animator (`text.basic`). */
+export type TextParams = {
+  text: string;
+  fontSize: number;
+  color: string;
+  x: number;
+  y: number;
+  opacity: number;
+  borderWidth: number;
+  borderColor: string;
+};
+
+export const DEFAULT_TEXT: TextParams = {
+  text: '',
+  fontSize: 72,
+  color: '0xFFFFFF',
+  x: 0,
+  y: 0,
+  opacity: 100,
+  borderWidth: 0,
+  borderColor: '0x000000',
+};
+
 /* ------------------------------------------------------------------ */
 /* Managed-slot config table                                           */
 /* ------------------------------------------------------------------ */
@@ -264,6 +333,8 @@ const SLOT_NAMES = [
   'vignette',
   'key',
   'transform',
+  'shape',
+  'text',
 ] as const;
 export type SlotName = (typeof SLOT_NAMES)[number];
 
@@ -294,6 +365,8 @@ const SLOTS: Record<SlotName, { type: string; commitLabel: string; removeLabel: 
   vignette: { type: 'color.vignette', commitLabel: 'adjust vignette', removeLabel: 'remove vignette' },
   key: { type: 'key.ultra', commitLabel: 'adjust Ultra Key', removeLabel: 'remove Ultra Key' },
   transform: { type: 'transform', commitLabel: 'adjust transform', removeLabel: 'remove transform' },
+  shape: { type: 'shape.basic', commitLabel: 'adjust shape', removeLabel: 'remove shape' },
+  text: { type: 'text.basic', commitLabel: 'adjust text', removeLabel: 'remove text' },
 };
 
 function decodeBase64Utf8(base64: string): string {
@@ -378,6 +451,15 @@ export interface UseClipEffects {
   vignette: EffectSlot<VignetteParams>;
   key: EffectSlot<KeyParams>;
   transform: EffectSlot<TransformParams>;
+  shape: EffectSlot<ShapeParams>;
+  text: EffectSlot<TextParams>;
+  /**
+   * The selected clip's effects in fx order, straight from project.sangam.
+   * Text ANIMATORS break the one-effect-per-type slot model — a layer carries
+   * as many as the motion wants — so the Motion workspace reads them from
+   * here and addresses each by id.
+   */
+  effects: DocEffect[];
 }
 
 export function useClipEffects(clipId: string | null): UseClipEffects {
@@ -542,5 +624,10 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
     vignette: slot('vignette', DEFAULT_VIGNETTE),
     key: slot('key', DEFAULT_KEY),
     transform: slot('transform', DEFAULT_TRANSFORM),
+    shape: slot('shape', DEFAULT_SHAPE),
+    text: slot('text', DEFAULT_TEXT),
+    effects: clip
+      ? clip.fx.map((id) => doc?.effects[id]).filter((e): e is DocEffect => e !== undefined)
+      : [],
   };
 }

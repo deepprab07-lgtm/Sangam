@@ -741,3 +741,248 @@ describe('keyframe animations', () => {
     if (!missing.ok) expect(missing.issues[0]?.code).toBe('ref.missing_animation');
   });
 });
+
+/* ------------------------------------------------------------------------ */
+/* Motion graphics ops (Doc 01 §4.10 / §4.11)                                */
+/* ------------------------------------------------------------------------ */
+
+describe('add_shape_clip', () => {
+  function videoTrack(): { doc: SangamDocument; track: string } {
+    const r = mustApply(docWithMedia(), [{ op: 'add_track', kind: 'video' }]);
+    return { doc: r.doc, track: r.results[0]!.created[0]! };
+  }
+
+  it('mints the singleton shape media, a shape.basic effect and the clip', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [
+      { op: 'add_shape_clip', track, start: rt(1, 1), shape: 'star', dur: rt(2, 1), width: 200, height: 150, points: 6, innerRadius: 40 },
+      { op: 'add_shape_clip', track, start: rt(10, 1), shape: 'rectangle' },
+    ]);
+    expect(out.results[0]!.created).toHaveLength(3); // media + effect + clip
+    expect(out.results[1]!.created).toHaveLength(2); // media reused
+    expect(Object.values(out.doc.media).filter((m) => m.kind === 'shape')).toHaveLength(1);
+
+    const clip = out.doc.clips[out.results[0]!.created[2]!]!;
+    expect(toSeconds(clip.dur)).toBe(2);
+    const fx = out.doc.effects[clip.fx[0]!]!;
+    expect(fx.type).toBe('shape.basic');
+    expect(fx.params['shape']).toBe('star');
+    expect(fx.params['points']).toBe(6);
+    expect(fx.params['innerRadius']).toBe(40);
+  });
+
+  it('writes every param up front so set_animation can key any of them', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [{ op: 'add_shape_clip', track, start: rt(0, 1), shape: 'ellipse' }]);
+    const fx = out.doc.effects[out.results[0]!.created[1]!]!;
+    for (const key of ['x', 'y', 'rotation', 'opacity', 'width', 'height', 'strokeWidth', 'fillOpacity']) {
+      expect(fx.params[key], key).toBeTypeOf('number');
+    }
+    // Keying a param the effect carries must be accepted.
+    const keyed = applyEdits(out.doc, [
+      { op: 'set_animation', effect: fx.id, param: 'rotation', keyframes: [{ t: rt(0, 1), value: 0 }, { t: rt(2, 1), value: 90 }] },
+    ]);
+    expect(keyed.ok).toBe(true);
+  });
+
+  it('spreads a uniform radius across all four corners', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [
+      { op: 'add_shape_clip', track, start: rt(0, 1), shape: 'rectangle', radius: 18, radiusTopLeft: 40 },
+    ]);
+    const fx = out.doc.effects[out.results[0]!.created[1]!]!;
+    expect(fx.params['radiusTopLeft']).toBe(40);
+    expect(fx.params['radiusTopRight']).toBe(18);
+    expect(fx.params['radiusBottomRight']).toBe(18);
+  });
+
+  it('rejects an unknown shape, an audio track and a nonsense size', () => {
+    const r = mustApply(docWithMedia(), [{ op: 'add_track', kind: 'video' }, { op: 'add_track', kind: 'audio' }]);
+    const video = r.results[0]!.created[0]!;
+    const audio = r.results[1]!.created[0]!;
+
+    const unknown = applyEdits(r.doc, [{ op: 'add_shape_clip', track: video, start: rt(0, 1), shape: 'blob' as never }]);
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) expect(unknown.issues[0]?.code).toBe('shape.unknown_kind');
+
+    const onAudio = applyEdits(r.doc, [{ op: 'add_shape_clip', track: audio, start: rt(0, 1), shape: 'rectangle' }]);
+    expect(onAudio.ok).toBe(false);
+    if (!onAudio.ok) expect(onAudio.issues[0]?.code).toBe('shape.not_video_track');
+
+    const tiny = applyEdits(r.doc, [{ op: 'add_shape_clip', track: video, start: rt(0, 1), shape: 'rectangle', width: 0 }]);
+    expect(tiny.ok).toBe(false);
+    if (!tiny.ok) expect(tiny.issues[0]?.code).toBe('shape.bad_size');
+
+    const badPoints = applyEdits(r.doc, [{ op: 'add_shape_clip', track: video, start: rt(0, 1), shape: 'star', points: 2 }]);
+    expect(badPoints.ok).toBe(false);
+    if (!badPoints.ok) expect(badPoints.issues[0]?.code).toBe('shape.bad_points');
+  });
+});
+
+describe('add_text_animator', () => {
+  function textLayer(): { doc: SangamDocument; clip: string } {
+    const r1 = mustApply(docWithMedia(), [{ op: 'add_track', kind: 'video' }]);
+    const track = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [{ op: 'add_text_clip', track, start: rt(0, 1), text: 'doston' }]);
+    return { doc: r2.doc, clip: r2.results[0]!.created[2]! };
+  }
+
+  it('adds an animator effect carrying the full selector + property set', () => {
+    const { doc, clip } = textLayer();
+    const out = mustApply(doc, [
+      { op: 'add_text_animator', clip, selectorStart: 0, selectorEnd: 30, selectorShape: 'triangle', scale: 160, y: -20 },
+    ]);
+    const fx = out.doc.effects[out.results[0]!.created[0]!]!;
+    expect(fx.type).toBe('text.animator');
+    expect(fx.params['selectorEnd']).toBe(30);
+    expect(fx.params['selectorShape']).toBe('triangle');
+    expect(fx.params['scale']).toBe(160);
+    // Defaults are written so every one is keyframable.
+    expect(fx.params['selectorOffset']).toBe(0);
+    expect(fx.params['selectorUnits']).toBe('percent');
+    expect(fx.params['tracking']).toBe(0);
+    expect(out.doc.clips[clip]!.fx).toContain(fx.id);
+  });
+
+  it('lets set_animation keyframe the selector — the kinetic-type mechanism', () => {
+    const { doc, clip } = textLayer();
+    const out = mustApply(doc, [{ op: 'add_text_animator', clip, selectorStart: 0, selectorEnd: 25 }]);
+    const fxId = out.results[0]!.created[0]!;
+    const keyed = mustApply(out.doc, [
+      {
+        op: 'set_animation',
+        effect: fxId,
+        param: 'selectorOffset',
+        keyframes: [{ t: rt(0, 1), value: -25 }, { t: rt(2, 1), value: 100 }],
+      },
+    ]);
+    expect(Object.values(keyed.doc.animations!)).toHaveLength(1);
+  });
+
+  it('refuses a clip with no text layer to modify, and bad enums', () => {
+    const { doc, clip } = textLayer();
+    const r1 = mustApply(doc, [{ op: 'add_track', kind: 'video' }]);
+    const otherTrack = r1.results[0]!.created[0]!;
+    const r2 = mustApply(r1.doc, [{ op: 'add_clip', track: otherTrack, media: 'm_a', start: rt(0, 1), dur: rt(2, 1) }]);
+    const plainClip = r2.results[0]!.created[0]!;
+
+    const noText = applyEdits(r2.doc, [{ op: 'add_text_animator', clip: plainClip }]);
+    expect(noText.ok).toBe(false);
+    if (!noText.ok) expect(noText.issues[0]?.code).toBe('animator.no_text_layer');
+
+    const badShape = applyEdits(doc, [{ op: 'add_text_animator', clip, selectorShape: 'spiral' as never }]);
+    expect(badShape.ok).toBe(false);
+    if (!badShape.ok) expect(badShape.issues[0]?.code).toBe('animator.bad_shape');
+  });
+});
+
+describe('add_kinetic_captions', () => {
+  function videoTrack(): { doc: SangamDocument; track: string } {
+    const r = mustApply(docWithMedia(), [{ op: 'add_track', kind: 'video' }]);
+    return { doc: r.doc, track: r.results[0]!.created[0]! };
+  }
+
+  const words = [
+    { text: 'kya', start: rt(0, 1), dur: rt(1, 2) },
+    { text: 'haal', start: rt(1, 2), dur: rt(1, 2) },
+    { text: 'hai', start: rt(1, 1), dur: rt(1, 2) },
+  ];
+
+  it('expands words into REAL per-word text layers with animators', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [{ op: 'add_kinetic_captions', track, style: 'kinetic_word_pop', words }]);
+    const clips = Object.values(out.doc.clips);
+    expect(clips).toHaveLength(3);
+    // One text media shared by every word layer.
+    expect(Object.values(out.doc.media).filter((m) => m.kind === 'text')).toHaveLength(1);
+    for (const clip of clips) {
+      const types = clip.fx.map((id) => out.doc.effects[id]!.type);
+      expect(types).toContain('text.basic');
+      expect(types).toContain('text.animator');
+    }
+    // The style's selector curve is a real animation on the animator effect.
+    const anims = Object.values(out.doc.animations ?? {});
+    expect(anims).toHaveLength(3);
+    expect(anims[0]!.param).toBe('selectorOffset');
+    expect(anims[0]!.keyframes.length).toBeGreaterThan(1);
+  });
+
+  it('times style curves as fractions of each word\'s own duration', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [
+      {
+        op: 'add_kinetic_captions',
+        track,
+        style: 'kinetic_typewriter',
+        words: [
+          { text: 'short', start: rt(0, 1), dur: rt(1, 2) },
+          { text: 'looooong', start: rt(2, 1), dur: rt(2, 1) },
+        ],
+      },
+    ]);
+    const anims = Object.values(out.doc.animations!).sort(
+      (a, b) => toSeconds(a.keyframes.at(-1)!.t) - toSeconds(b.keyframes.at(-1)!.t),
+    );
+    // Typewriter reveals over 55% of the clip: 0.275s and 1.1s.
+    expect(toSeconds(anims[0]!.keyframes.at(-1)!.t)).toBeCloseTo(0.275, 3);
+    expect(toSeconds(anims[1]!.keyframes.at(-1)!.t)).toBeCloseTo(1.1, 3);
+  });
+
+  it('shortens a word layer rather than overlapping the next one', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [
+      {
+        op: 'add_kinetic_captions',
+        track,
+        style: 'kinetic_rise',
+        words: [
+          { text: 'one', start: rt(0, 1), dur: rt(5, 1) },
+          { text: 'two', start: rt(1, 1), dur: rt(1, 1) },
+        ],
+      },
+    ]);
+    const sorted = Object.values(out.doc.clips).sort((a, b) => toSeconds(a.start) - toSeconds(b.start));
+    expect(toSeconds(sorted[0]!.dur)).toBe(1);
+    expect(out.results[0]!.warnings.join(' ')).toMatch(/shortened/);
+  });
+
+  it('applies the caller\'s font size, colour and position over the style', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [
+      { op: 'add_kinetic_captions', track, style: 'kinetic_word_pop', words, fontSize: 42, color: '0xE5484D', y: 200 },
+    ]);
+    const text = Object.values(out.doc.effects).find((e) => e.type === 'text.basic')!;
+    expect(text.params['fontSize']).toBe(42);
+    expect(text.params['color']).toBe('0xE5484D');
+    expect(text.params['y']).toBe(200);
+  });
+
+  it('rejects an unknown style, an audio track and an empty word list', () => {
+    const r = mustApply(docWithMedia(), [{ op: 'add_track', kind: 'video' }, { op: 'add_track', kind: 'audio' }]);
+    const video = r.results[0]!.created[0]!;
+    const audio = r.results[1]!.created[0]!;
+
+    const bad = applyEdits(r.doc, [{ op: 'add_kinetic_captions', track: video, style: 'sparkle' as never, words }]);
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) expect(bad.issues[0]?.code).toBe('kinetic.unknown_style');
+
+    const onAudio = applyEdits(r.doc, [{ op: 'add_kinetic_captions', track: audio, style: 'kinetic_rise', words }]);
+    expect(onAudio.ok).toBe(false);
+    if (!onAudio.ok) expect(onAudio.issues[0]?.code).toBe('kinetic.not_video_track');
+
+    const none = applyEdits(r.doc, [{ op: 'add_kinetic_captions', track: video, style: 'kinetic_rise', words: [] }]);
+    expect(none.ok).toBe(false);
+    if (!none.ok) expect(none.issues[0]?.code).toBe('kinetic.no_words');
+  });
+
+  it('leaves the eight ASS caption styles completely untouched', () => {
+    const { doc, track } = videoTrack();
+    const out = mustApply(doc, [
+      { op: 'add_kinetic_captions', track, style: 'kinetic_word_pop', words },
+      { op: 'add_caption_track', style: 'karaoke_fill', lang: 'hi-Latn', items: words.map((w) => ({ ...w, line: 0 })) },
+    ]);
+    expect(out.doc.captionTracks).toHaveLength(1);
+    expect(out.doc.captionTracks[0]!.style).toBe('karaoke_fill');
+    expect(out.doc.captionTracks[0]!.items).toHaveLength(3);
+  });
+});

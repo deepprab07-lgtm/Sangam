@@ -28,11 +28,22 @@ export interface ProjectSettings {
 
 /**
  * Virtual sources have no file behind them: 'adjustment' clips apply their fx
- * to everything composited below (Premiere adjustment layers), and 'text'
- * clips draw a title onto a transparent canvas (their text.basic effect
- * carries the content and styling).
+ * to everything composited below (Premiere adjustment layers), 'text' clips
+ * draw a title onto a transparent canvas (their text.basic effect carries the
+ * content and styling), and 'shape' clips draw a parametric shape onto one
+ * (their shape.basic effect carries the geometry and paint).
  */
-export type MediaKind = 'video' | 'audio' | 'image' | 'adjustment' | 'text';
+export type MediaKind = 'video' | 'audio' | 'image' | 'adjustment' | 'text' | 'shape';
+
+/**
+ * Shape-layer geometry (Doc 01 §4.10, "Shape layers (1.0)" — the parametric
+ * half; bezier paths, repeater and trim paths wait for the GPU compositor).
+ * The kind lives in the `shape.basic` effect's `shape` param; this list is
+ * the contract the renderer and the panel share.
+ */
+export const SHAPE_KINDS = ['rectangle', 'ellipse', 'polygon', 'star'] as const;
+
+export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
 export interface MediaItem {
   id: MediaId;

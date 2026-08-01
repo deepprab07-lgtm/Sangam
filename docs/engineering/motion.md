@@ -1,0 +1,413 @@
+# Shape layers & text animators — as built (Doc 01 §4.10 / §4.11)
+
+Implementation record for the two remaining Phase 3 features: **shape layers**
+and **After Effects' per-character text animators**, plus the kinetic caption
+styles they make possible. The planning spec is
+`docs/product/01_Sangam_Features.md` §4.10 (the AE parity map) and §4.11 (the
+caption/lyric styles); the keyframe core they both sit on is
+`docs/engineering/animation.md`.
+
+Like `color.md`, this file exists to record what actually shipped **and every
+place it is narrower than the parameter name promises**. Nothing here is
+approximated silently: anything the renderer cannot reproduce faithfully comes
+back in `ExportResult.warnings`.
+
+| Piece | Effect / op | Where it renders |
+|---|---|---|
+| Shape layer | `shape.basic` · `add_shape_clip` | generated RGBA PNG + `movie` + `rotate` + `overlay` |
+| Text animator | `text.animator` · `add_text_animator` | one `drawtext` per character |
+| Kinetic captions | `add_kinetic_captions` | expands into real text layers + animators |
+
+Both render in **both** the frame server and export, from the same builders.
+
+---
+
+## 1. Shape layers
+
+### The model
+
+`MediaKind` gained a third source-less kind, `shape`, alongside `adjustment`
+and `text`. `add_shape_clip` mints the document's singleton shape media on
+first use and puts a clip over it carrying one `shape.basic` effect. As with
+text layers, the clip's own input is a transparent full-frame canvas; the
+effect paints on it.
+
+| Param | Range / default | Notes |
+|---|---|---|
+| `shape` | `rectangle` \| `ellipse` \| `polygon` \| `star` | unknown values degrade to `rectangle` |
+| `width`, `height` | px (320 × 200) | the shape box; the stroke straddles its edge |
+| `x`, `y` | px from the frame **centre** (0, 0) | +y is down |
+| `rotation` | degrees (0) | about the shape's own centre |
+| `opacity` | 0..100 (100) | the whole layer |
+| `fillColor`, `fillOpacity` | `0xRRGGBB` / `#RRGGBB`, 0..100 | |
+| `strokeColor`, `strokeWidth` | colour, px (0 = no stroke) | centred on the box edge |
+| `radiusTopLeft/TopRight/BottomRight/BottomLeft` | px (0) | rectangle only; `radius` is a uniform shorthand a per-corner value overrides |
+| `points` | 3..64 (5) | polygon / star |
+| `innerRadius` | 5..100 % of the outer (45) | star |
+
+Every numeric param is written into the effect **up front, at its default**,
+because `set_animation` refuses a param the effect does not already carry
+(`animation.unknown_param`). So every one of them is keyframable the moment
+the layer exists.
+
+### Why a generated raster, and what it cost
+
+The shape is rasterized in TypeScript (`engine/src/render/shapes.ts`) into an
+RGBA buffer, written into the render's scratch directory as a PNG by the same
+sink that writes generated `.cube` LUTs, and pulled into the filter graph with
+a looping `movie` source.
+
+The alternative — drawing the shape with ffmpeg expressions — was **measured,
+not assumed**, on this container's ffmpeg 6.1 at 1080p:
+
+| Approach | Cost |
+|---|---|
+| `geq` rounded-rectangle alpha, 1080p | **250 ms per frame** (7.9 s for 31 frames vs 0.38 s for one) |
+| raster + PNG, typical shape (400 × 200 star, stroke) | **19 ms** raster + 2 ms PNG, once |
+| raster, full-frame 1920 × 1080 rectangle | 166 ms + 27 ms PNG, once |
+| raster, repeat of an identical shape | **0.24 ms** (memoized) |
+
+`geq` is also the *only* stock filter that could express an ellipse or a star
+at all, and a star needs an unrolled even-odd crossing test per edge — a
+expression nobody could read or maintain. `drawbox` does hard-edged rectangles
+and nothing else: no radius, no ellipse, no stroke on a polygon.
+
+The rasterizer is a pure function of its params (3×3 supersampled coverage
+against a signed-distance field, with a fast path for pixels more than a pixel
+clear of any boundary), so the same shape always produces byte-identical
+pixels and golden frames stay stable. A small LRU memo keeps scrubbing a
+static shape at a quarter of a millisecond.
+
+### The filter graph
+
+```
+[in]  null                                                        [base]
+      movie=<raster>.png:loop=0, setpts=N/FPS/TB, format=rgba,
+        (pad to the raster diagonal, rotate=a=…:c=none)?,
+        colorchannelmixer@<fx>_op=aa=…                            [layer]
+[base][layer] overlay=x='(W-w)/2+(X)':y='(H-h)/2+(Y)':format=auto  [out]
+```
+
+Four details, each of which was learned the hard way:
+
+1. **`loop=0` and `setpts=N/FPS/TB` are load-bearing.** A `movie` source
+   reading a PNG emits ONE frame and stops; `overlay` then repeats it. That
+   looks fine — and silently breaks every animation in the branch, because
+   nothing downstream ever sees a second timestamp. Measured directly: with a
+   single-frame source, `sendcmd` fired its first command and no others.
+   Looping the source and giving it a time axis fixes it, and `shortest=1` on
+   the overlay keeps the infinite loop from outliving the clip.
+2. **`format=auto` on the overlay.** `overlay`'s default output format is
+   `yuv420`, which drops alpha — a shape layer would composite as a black
+   rectangle over the footage below.
+3. **Pad before rotating.** `rotate`'s `ow`/`oh` are evaluated once at
+   configuration time, so an angle that changes over time would clip its own
+   corners. The layer is padded to the raster's diagonal first and rotated
+   with `ow=oh=diagonal`, which fits every angle.
+4. **The opacity mixer is always emitted**, even at 100%. `sendcmd` can only
+   address a filter that is already in the graph, and an animated opacity may
+   perfectly well start at 100.
+
+### Export lanes
+
+| Param | Lane | Why |
+|---|---|---|
+| `x`, `y` | **expression** — `overlay` x/y | evaluated per frame; exact |
+| `rotation` | **expression** — `rotate`'s `a` (degrees → radians) | exact |
+| `opacity` | **sendcmd** — `colorchannelmixer@…_op` `aa` | exact to the sample rate |
+| everything else | **baked + warned** | it lives in the raster, which is written once per export |
+
+The frame server re-rasterizes for every frame it serves, so **in preview
+every param animates exactly**, including size, colours, corner radii and
+point count. Export writes the raster once and reports what it had to freeze:
+
+```
+animation baked: shape.basic.width (baked at 110.00; it lives in the
+generated raster, which is written once per export)
+```
+
+The general fix is per-frame rasterization by the GPU compositor (engine-rs
+milestones 2–3), which removes the constraint entirely.
+
+### Deviations, stated plainly
+
+1. **Parametric shapes only.** §4.10 asks for "parametric + bezier shapes,
+   gradient fills/strokes, dashes, and the MoGraph workhorses: repeater, trim
+   paths, round corners, wiggle." Round corners ship (per corner). Bezier
+   paths, gradients, dashes, repeater, trim paths and wiggle do **not** —
+   they are not faked.
+2. **One shape per layer.** After Effects puts a whole shape *group tree* on
+   one layer. Here a shape layer is one shape; stack layers for more.
+3. **Sizes are in the layer's own pixels.** On a shape clip that is sequence
+   pixels, because the layer's canvas is the sequence size. Putting a
+   `shape.basic` on an ordinary video clip works (it draws over the picture),
+   but there the sizes are in that source's pixels, before the fit-to-sequence
+   scale.
+4. **Ellipse distance is approximate away from the axes.** The signed distance
+   uses the standard normalised-gradient estimate, exact on the axes and within
+   a fraction of a pixel elsewhere — comfortably inside the 3×3 coverage
+   estimate's own resolution.
+5. **A shape inside a transition window renders from its static build.** The
+   transition path builds its segments without the animation plan (as it does
+   for every effect); the shape still draws, it just does not animate across
+   the crossfade.
+
+---
+
+## 2. Text animators (range selectors)
+
+### The model
+
+An animator is an ordinary **effect** on the same clip as the `text.basic` it
+modifies:
+
+```
+text layer clip
+  fx: [ text.basic , text.animator , text.animator … ]
+```
+
+That choice is the whole design. Because an animator is an effect, its range
+selector's numbers are ordinary effect params — so `set_animation` keyframes
+them with the existing animation core, with no new document structure, no new
+op, and no new evaluator. **Keyframing `selectorOffset` (or `selectorStart`)
+is how "the text flies in word by word" is authored**, and it travels with the
+clip through moves, ripples and trims like any other animation.
+
+`text.animator` params:
+
+| Group | Param | Range / default |
+|---|---|---|
+| Range selector | `selectorStart`, `selectorEnd` | 0, 100 |
+| | `selectorOffset` | 0 |
+| | `selectorUnits` | `percent` (default) \| `characters` |
+| | `selectorShape` | `square` (default) \| `ramp_up` \| `ramp_down` \| `triangle` \| `smooth` |
+| | `selectorEaseHigh`, `selectorEaseLow` | 0..100, both 0 |
+| Properties | `x`, `y` | px, added |
+| | `scale` | %, 100 = no change |
+| | `rotation` | degrees — **not rendered, see below** |
+| | `opacity` | %, the character blends toward it |
+| | `tracking` | px of extra letter spacing |
+| | `fillColor` | optional `0xRRGGBB`, blended toward |
+
+### The selector maths
+
+`formats/src/textanim.ts`, pure and table-driven-tested. Character *i* of *n*
+occupies the span `[i, i+1)` on the character axis; the selector's range is
+`[start+offset, end+offset]` converted onto that axis (percent units multiply
+by `n/100`).
+
+- **`square`** returns how much of the character the range **covers**. That is
+  why sweeping the offset across a square selector still reads as a smooth
+  per-character animation rather than a hard on/off.
+- Every other shape is sampled at the character's **centre** and returns 0
+  when that centre falls outside the range:
+  `ramp_up` = *u* · `ramp_down` = 1−*u* · `triangle` = 1−|2*u*−1| ·
+  `smooth` = (1−cos 2π*u*)/2.
+- **Ease High / Ease Low** then bend the amount through a cubic bezier with
+  handles `[easeLow/100, 0, 1−easeHigh/100, 1]` — the identity at 0/0, reusing
+  the same solver as the keyframe eases.
+
+Property composition, once, so the code and the docs agree:
+
+```
+position   ADDED:              dx = Σ aₖ · xₖ
+scale      MULTIPLIED:         s  = Π (1 + aₖ · (scaleₖ/100 − 1))
+opacity    BLENDED in order:   o ← o + aₖ · (opacityₖ − o)
+tracking   ADDED, accumulated: character i shifts by Σ_{j<i} track_j
+fillColor  BLENDED in order, per channel
+```
+
+Scale grows a glyph from its left edge and its baseline, so the glyph is
+re-centred on its own slot horizontally — a "pop" reads as a pop, not a nudge.
+
+### Per-character layout, and what it cannot do
+
+`text.basic` on its own is ONE `drawtext`; ffmpeg shapes it with HarfBuzz and
+it is correct for every script we ship. Animating per character means one
+`drawtext` per glyph, which needs two things the CLI will not tell us: where
+each character sits, and whether the string may be split at all.
+
+**Measurement.** `engine/src/render/textlayout.ts` reads the font file: `head`
+(units per em), `hhea` (ascender, descender, metric count), `hmtx` (advance
+widths) and `cmap` (formats 4 and 12). That is the same table FreeType would
+consult, and the per-character `drawtext` calls set `text_shaping=0` so both
+sides use the same unkerned advances.
+
+**Baselines.** `drawtext` aligns a run's **ink top** to `y` — verified with a
+pixel test: 'A', 'o' and 'g' drawn at one `y` sit at three different heights.
+Per-character rows therefore use
+
+```
+y = '(h - lineHeight)/2 + ascentPx + dy - ascent'
+```
+
+where `lineHeight` and `ascentPx` come from our own font metrics and `ascent`
+is drawtext's own per-run ascent. Subtracting it pins every character to a
+shared baseline. A regression test measures the lowest ink per glyph band and
+asserts they agree within 3 px.
+
+**Devanagari — the honest answer.** Devanagari reorders (the matra ि is typed
+after its consonant and drawn before it), forms conjuncts, and stacks marks;
+Arabic joins; Thai stacks. Splitting those into code points and drawing each
+alone produces dotted circles and reordered nonsense. So `layoutText`
+**detects complex scripts and falls back to a single whole-line unit**, with a
+warning, keeping the original shaped-`drawtext` geometry (`text_shaping` ON,
+ink-box centring). The line still renders correctly through HarfBuzz and the
+animators still apply — they just apply to the line as one unit instead of
+character by character.
+
+That is the right trade for this audience: **the Hinglish wedge is romanized
+Latin, and it animates per character exactly.** Native-Devanagari lyric work
+animates per line until the GPU compositor can shape and position glyphs
+itself. Nothing renders as mojibake, and nothing is silent — the fallback is
+in `ExportResult.warnings`:
+
+```
+per-character animation falls back to whole-line: the text uses a script that
+must be shaped as one run (Devanagari, Arabic, Thai and friends reorder and
+form conjuncts, so drawing code points separately would render mojibake)
+```
+
+Word-level granularity was considered and rejected: shaping clusters never
+cross a space, so splitting on spaces would be *safe*, but the per-word
+**widths** would still need shaped metrics we cannot get from `hmtx`, so the
+words could not be positioned. Guessing them would be exactly the silent
+approximation this project refuses.
+
+The same fallback (with its own warning) covers a font whose metrics cannot be
+read and any line longer than `MAX_UNITS` (96 characters — one real filter per
+character).
+
+### Export
+
+A character's position/size/alpha is the **result** of a selector sweeping
+across the layer, not a keyframe curve of its own, so there is nothing to
+compile directly. Export samples the whole animator state through the clip at
+30 Hz (capped at 300 samples), compresses each per-character series by
+dropping points a straight line already explains, and emits a piecewise-linear
+`if()` expression per character per property — the same nested-`if` shape as
+`keyframeExpr`. In practice a character is flat, then ramps, then flat, so the
+compression takes 60 samples down to a handful of points.
+
+An animated base `fontSize` changes the line box, which is baked into the x/y
+expressions as constants; the difference between the reference layout and each
+sample's layout is folded back into that sample's per-character offsets, so
+the result stays exact rather than drifting.
+
+| What | Lane |
+|---|---|
+| per-character `x`, `y`, `fontSize` (scale), `alpha` (opacity), tracking | **expression** (drawtext) — exact |
+| the selector's own `selectorStart/End/Offset` keyframes | **expression**, via the sampled series |
+| `fillColor` | **baked at the clip midpoint + warned** — drawtext's `fontcolor` is not an expression |
+| `rotation` | **not rendered + warned** (below) |
+
+### Deviations, stated plainly
+
+1. **Per-character rotation is NOT rendered.** `drawtext` cannot rotate a
+   single glyph, and rotating each one would need its own canvas and filter
+   branch per character. The property is accepted, stored, keyframable and
+   visible in the panel, and it is reported —
+   `text animator rotation is not rendered: drawtext cannot rotate a single
+   glyph (it lands with the GPU compositor)`. Position, scale, opacity,
+   tracking and fill colour all render.
+2. **No kerning on the per-character path.** `hmtx` advances ignore
+   GPOS/`kern`. Turning shaping off makes our measurement and ffmpeg's drawing
+   agree with each other; it does not make an animated line pixel-identical to
+   the same line drawn as one shaped `drawtext`. Short caption words in the
+   OFL caption pack: negligible.
+3. **Vertical anchoring differs between the two paths.** The single-drawtext
+   path centres the string's **ink box** (`(h-text_h)/2`); the per-character
+   path centres the **line box** and pins a baseline. The per-character
+   behaviour is the more stable of the two (the ink box moves as characters
+   appear and disappear), but a layer will shift slightly the moment the first
+   animator is added.
+4. **Ease High / Low are 0..100, not −100..100.** After Effects allows
+   negative ease; the bezier solver here needs handles inside 0..1, so
+   negative ease is clamped away rather than faked.
+5. **Whitespace counts as a character** for the selector (AE makes this an
+   option). Blank units hold their place and draw nothing.
+6. **One selector per animator.** AE allows several selectors per animator,
+   combined by mode (Add/Subtract/Intersect…). Add a second animator instead.
+7. **No wiggly or expression selectors** — the range selector only.
+
+---
+
+## 3. Kinetic caption styles
+
+`add_kinetic_captions { track, style, words[], fontSize?, color?, x?, y? }`
+expands a word-timestamped transcript into **real per-word text layers**: one
+clip per word, each with a `text.basic` and the style's `text.animator`
+effects, with the selector curves keyframed. That is Doc 01 §4.11's "JSON
+presets driving native per-word text layers — always editable after": once the
+op has run, every word is an ordinary clip you can move, retime, recolour or
+re-animate.
+
+**The eight ASS caption styles are untouched** and remain the fast path
+(`add_caption_track` → one libass burn). The two families are independent and
+a test asserts it.
+
+| Style | What it does |
+|---|---|
+| `kinetic_word_pop` | a narrow `triangle` selector sweeps through the word (offset −34 → 100 over 70% of the clip), scaling each character to 168% and lifting it 16 px in turn |
+| `kinetic_typewriter` | an animator hides everything inside its range; `selectorStart` slides 0 → 100 over 55% of the clip, so characters fall out of the range and appear left to right |
+| `kinetic_rise` | the same sliding range with y +58, opacity 0 and scale 88, eased low, so each character rises and fades into place |
+
+Style curves are stored as **fractions of each word's own duration**, so a
+0.25 s word and a 1.2 s word both read correctly. A word layer that would run
+into the next word is shortened, with a warning on the op result — one clip
+per word on one track means overlap is not just invalid, it is meaningless.
+
+The styles are pure data in `engine/src/kinetic.ts`; adding one is a table
+entry, and a user or Claude can build the same thing by hand out of
+`add_text_clip` + `add_text_animator` + `set_animation`.
+
+---
+
+## 4. The one command API
+
+Every new op works identically from the UI, the standalone MCP server, the MCP
+live proxy and the in-app Claude panel, because they all funnel into
+`applyEdits`:
+
+| Layer | Where |
+|---|---|
+| Types + validation | `formats/src/types.ts` (`MediaKind` `'shape'`, `SHAPE_KINDS`), `formats/src/schema.ts`, `formats/src/textanim.ts` |
+| Ops | `engine/src/ops.ts` — `add_shape_clip`, `add_text_animator`, `add_kinetic_captions` |
+| Wire schema | `mcp/src/ops-schema.ts` (zod + `toEditOp`) |
+| Tool descriptions | `mcp/src/server.ts`, `mcp/src/live-proxy.ts`, `apps/desktop/src/ui/agent/tools.ts` |
+| UI | `apps/desktop/src/ui/panels/MotionWorkspace.tsx`, `hooks/useClipEffects.ts` |
+
+Unknown effect types, unknown shape kinds and unknown selector shapes are all
+**ignored or degraded, never fatal** — the same forward-compatibility rule the
+colour effects follow, so a document written by a newer Sangam still renders.
+
+The UI may only take **types** from `@sangam/formats` (its runtime module
+chain imports `node:crypto`), so `MotionWorkspace.tsx` spells the shape-kind
+and selector enums out and a test asserts the option lists match.
+
+---
+
+## 5. Where the tests are
+
+- `formats/test/textanim.test.ts` — the range selector: every shape, every
+  edge, both unit modes, ease high/low, degenerate ranges.
+- `engine/test/shapes.test.ts` — the rasterizer (corners, per-corner radii,
+  stroke, star geometry, anti-aliasing, determinism, the size cap) and the
+  RGBA PNG encoder.
+- `engine/test/textlayout.test.ts` — font metrics, complex-script detection,
+  every layout fallback, the animator evaluator, series compression and the
+  expression compiler.
+- `engine/test/effects.test.ts` — the shape filter graph, `buildTextLayerSteps`
+  (including the baseline expression and `text_shaping=0`), and the
+  `exportLane` table.
+- `engine/test/ops.test.ts` — the three ops, their error codes, and that the
+  ASS caption styles still work alongside them.
+- `engine/test/render.test.ts` — pixel tests through the real renderer: a
+  stroked rounded rectangle, a positioned/rotated/faded star, animated shape
+  position, per-character selection, the shared baseline, Devanagari as one
+  shaped run, and export of both an animated shape and per-character text.
+- `mcp/test/ops-schema.test.ts` — the wire round trip for all three ops.
+- `apps/desktop/test/motion-layers.test.tsx` — the Layers bar, the shape
+  controls, and the animator / range-selector editor.
+- `goldens/cases/04-kinetic-text.mjs` — kinetic type over a shape layer, four
+  frames straddling the selector sweep.

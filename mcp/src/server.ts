@@ -313,6 +313,16 @@ export function createServer(): McpServer {
         'ramp_speed (piecewise speed ramp: segments [{speed, dur}] read the source continuously; ripple default true), ' +
         'add_adjustment_clip (adjustment layer on a video track: its add_effect fx apply to everything below), ' +
         'add_text_clip (title layer: text + fontSize/color/x/y; animate it with set_animation or a transform effect), ' +
+        'add_shape_clip (shape layer: rectangle|ellipse|polygon|star; fill/stroke colour, per-corner ' +
+        'radius, size, position, rotation, opacity, star inner radius), ' +
+        'add_text_animator (After Effects per-character animation on a text layer: a RANGE SELECTOR — ' +
+        'selectorStart/End/Offset, selectorUnits characters|percent, selectorShape square|ramp_up|' +
+        'ramp_down|triangle|smooth, selectorEaseHigh/Low — scales the animator\'s property deltas ' +
+        '(x, y, scale, rotation, opacity, tracking, fillColor) per character. Keyframe selectorOffset ' +
+        'or selectorStart with set_animation and the text flies in character by character), ' +
+        'add_kinetic_captions (word-timestamped words become REAL per-word text layers with animators, ' +
+        'still editable afterwards; styles kinetic_word_pop|kinetic_typewriter|kinetic_rise — the eight ' +
+        'ASS caption styles stay on add_caption_track), ' +
         'set_animation (keyframe an effect param: keyframes [{t (CLIP-relative seconds), value, ease}]; ' +
         'ease hold|linear|ease_in|ease_out|ease_in_out|bezier) and remove_animation, ' +
         'set_clip_props, add_effect, set_effect_params, remove_effect, ' +

@@ -38,8 +38,10 @@ export function MediaBin() {
   const [proxyingMediaId, setProxyingMediaId] = useState<string | null>(null);
   const { status: proxyStatus, busy: proxyBusy, start: startProxyJob } = useAiJob();
 
-  // The virtual 'adjustment' media is engine plumbing, not browsable footage.
-  const binItems = items.filter((item) => item.kind !== 'adjustment');
+  // The virtual 'adjustment' / 'text' / 'shape' media are engine plumbing for
+  // source-less layers, not browsable footage.
+  const VIRTUAL_KINDS = new Set(['adjustment', 'text', 'shape']);
+  const binItems = items.filter((item) => !VIRTUAL_KINDS.has(item.kind));
   const selected: MediaListItem | null = binItems.find((item) => item.id === selectedId) ?? null;
 
   // Same pattern as AiToolsWorkspace: poll_state's own refresh loop would

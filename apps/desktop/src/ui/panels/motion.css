@@ -208,3 +208,68 @@
   transform: translate(-50%, -50%);
   border-radius: 1px;
 }
+
+/* ---------- layers bar + motion-graphics sections ---------- */
+
+.motion-layers {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+
+.motion-layer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+.motion-layers select {
+  margin-left: auto;
+  font-size: 11px;
+}
+
+.motion-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 6px;
+}
+
+.motion-section + .motion-section {
+  border-top: 1px solid var(--border);
+  padding-top: 6px;
+}
+
+.motion-section-remove {
+  margin-left: auto;
+  padding: 0 4px;
+}
+
+/* A choice row has no stopwatch — keep the grid columns aligned anyway. */
+.motion-row-choice {
+  grid-template-columns: 24px minmax(0, 1fr) 96px;
+}
+
+.motion-row-choice select {
+  font-size: 11px;
+  width: 100%;
+}
+
+.motion-stopwatch-spacer {
+  display: block;
+  width: 24px;
+}
+
+.motion-add-animator {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  font-size: 11px;
+  padding: 3px 8px;
+}

@@ -37,6 +37,7 @@ import {
   evaluateKeyframes,
   evaluateParamsAt,
   mul,
+  readRangeSelector,
   rt,
   sub,
   toSeconds,
@@ -55,12 +56,30 @@ import {
 import { clipAt, sequenceDuration, sourceTimeAt, videoTracksBottomUp } from '../timeline.js';
 import {
   TEXT_EXPR_PARAMS,
+  animatableCommand,
   animatedEffectPlan,
   buildEffect,
+  buildTextLayerSteps,
+  fixedDraw,
   filterPath,
+  shapeFiltersAnimated,
   textFiltersAnimated,
+  type EffectBuildOptions,
+  type TextUnitDraw,
 } from './effects.js';
 import type { GeneratedLut } from './luts.js';
+import type { GeneratedAsset } from './shapes.js';
+import { layoutText, type TextLayout } from './textlayout.js';
+import {
+  compressSeries,
+  defaultAnimatorProps,
+  evaluateTextUnits,
+  linearSeriesExpr,
+  seriesIsConstant,
+  type AnimatorState,
+  type SeriesPoint,
+  type TextBaseState,
+} from './textanim.js';
 import { FFMPEG_BLEND_BY_MODE, XFADE_BY_KIND, transitionAfterClip, transitionAt } from './transitions.js';
 import { encodePngRgb24 } from './png.js';
 import { sharedRustFrames, type ComposeLayer } from './rust-frames.js';
@@ -102,24 +121,49 @@ function sec(t: RationalTime): string {
  */
 class LutSink {
   private readonly byName = new Map<string, string>();
-  constructor(private readonly dir: string) {}
+  private readonly assetsByName = new Map<string, Buffer>();
+  constructor(
+    private readonly dir: string,
+    private readonly fps = 30,
+  ) {}
 
-  /** Effect filter steps, with any generated LUTs remembered for writing. */
+  /** Effect filter steps, with any generated files remembered for writing. */
   steps(effect: Effect, scope: string): string[] {
-    const built = buildEffect(effect, { lutDir: this.dir, scope });
+    const built = buildEffect(effect, this.options(scope));
     this.take(built.luts);
+    this.takeAssets(built.assets ?? []);
     return built.steps;
+  }
+
+  /** Build options pointing at this sink's scratch dir and the sequence fps. */
+  options(scope: string): EffectBuildOptions {
+    return { lutDir: this.dir, scope, fps: this.fps };
   }
 
   take(luts: readonly GeneratedLut[]): void {
     for (const lut of luts) this.byName.set(lut.fileName, lut.content);
   }
 
+  /** Generated binary files (shape-layer rasters), deduplicated by name. */
+  takeAssets(assets: readonly GeneratedAsset[]): void {
+    for (const asset of assets) this.assetsByName.set(asset.fileName, asset.content);
+  }
+
   async writeAll(): Promise<void> {
     for (const [fileName, content] of this.byName) {
       await writeFile(join(this.dir, fileName), content, 'utf8');
     }
+    for (const [fileName, content] of this.assetsByName) {
+      await writeFile(join(this.dir, fileName), content);
+    }
   }
+}
+
+/** A clip's effects, in fx order, skipping dangling ids. */
+function clipEffects(doc: SangamDocument, clip: Clip): Effect[] {
+  return clip.fx
+    .map((fxId) => doc.effects[fxId])
+    .filter((e): e is Effect => e !== undefined);
 }
 
 /** Crop fractions of the source frame, applied BEFORE scaling. */
@@ -206,6 +250,219 @@ function effectAt(doc: SangamDocument, effect: Effect, tInClip: number): Effect 
   const anims = animationsForEffect(doc.animations, effect.id);
   if (anims.length === 0) return effect;
   return { ...effect, params: evaluateParamsAt(effect.params, anims, tInClip) };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Text layers with animators (Doc 01 §4.10)                                 */
+/* ------------------------------------------------------------------------ */
+
+const DEFAULT_FONT_FILE = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+
+function pnum(params: Effect['params'], key: string, fallback: number): number {
+  const v = params[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function pstr(params: Effect['params'], key: string, fallback: string): string {
+  const v = params[key];
+  return typeof v === 'string' && v.length > 0 ? v : fallback;
+}
+
+function textBaseState(params: Effect['params']): TextBaseState {
+  return {
+    fontSize: Math.max(1, pnum(params, 'fontSize', 72)),
+    x: pnum(params, 'x', 0),
+    y: pnum(params, 'y', 0),
+    opacity: pnum(params, 'opacity', 100),
+    color: pstr(params, 'color', '0xFFFFFF'),
+  };
+}
+
+/** One `text.animator` effect's params, already evaluated, as an AnimatorState. */
+function animatorState(params: Effect['params']): AnimatorState {
+  const d = defaultAnimatorProps();
+  const fill = params['fillColor'];
+  return {
+    selector: readRangeSelector(params),
+    x: pnum(params, 'x', d.x),
+    y: pnum(params, 'y', d.y),
+    scale: pnum(params, 'scale', d.scale),
+    rotation: pnum(params, 'rotation', d.rotation),
+    opacity: pnum(params, 'opacity', d.opacity),
+    tracking: pnum(params, 'tracking', d.tracking),
+    fillColor: typeof fill === 'string' && fill.length > 0 ? fill : null,
+  };
+}
+
+/**
+ * The drawtext values for one instant, expressed against a REFERENCE layout.
+ *
+ * The x/y expressions bake the line box into constants — `(w - lineWidth)/2`
+ * and `(h - lineHeight)/2 + ascent` — but an animated fontSize changes all
+ * three. Rather than give up and bake fontSize, the difference between the
+ * reference layout and this instant's layout is folded back into the per-unit
+ * offsets, so the drawn result is exact at every sample.
+ */
+interface TextInstant {
+  layout: TextLayout;
+  units: ReturnType<typeof evaluateTextUnits>['units'];
+  /** Per unit: x from the reference line-box left edge, y from its baseline. */
+  offsets: Array<{ x: number; y: number }>;
+  /** Line width INCLUDING tracking; 0 for the whole-line fallback. */
+  lineWidth: number;
+  warnings: string[];
+}
+
+function textInstant(
+  textParams: Effect['params'],
+  animatorParams: ReadonlyArray<Effect['params']>,
+  reference: { layout: TextLayout; lineWidth: number } | null,
+): TextInstant {
+  const base = textBaseState(textParams);
+  const text = pstr(textParams, 'text', '');
+  const fontFile = pstr(textParams, 'fontFile', DEFAULT_FONT_FILE);
+  const layout = layoutText(text, base.fontSize, fontFile);
+  const evaluated = evaluateTextUnits(layout, base, animatorParams.map(animatorState));
+
+  const refLineWidth = reference?.lineWidth ?? evaluated.lineWidth;
+  const refLayout = reference?.layout ?? layout;
+  const dxLine = (refLineWidth - evaluated.lineWidth) / 2;
+  const dyLine = (refLayout.lineHeightPx - layout.lineHeightPx) / 2 + (layout.ascentPx - refLayout.ascentPx);
+
+  return {
+    layout,
+    units: evaluated.units,
+    offsets: evaluated.units.map((u) => ({
+      x: base.x + u.x + (layout.granularity === 'character' ? dxLine : 0),
+      y: base.y + u.y + (layout.granularity === 'character' ? dyLine : 0),
+    })),
+    lineWidth: evaluated.lineWidth,
+    warnings: [...layout.warnings, ...evaluated.warnings],
+  };
+}
+
+/** Effect params as they stand at `tInClip`, animations applied. */
+function paramsAt(doc: SangamDocument, effect: Effect, tInClip: number): Effect['params'] {
+  const anims = animationsForEffect(doc.animations, effect.id);
+  return anims.length === 0 ? effect.params : evaluateParamsAt(effect.params, anims, tInClip);
+}
+
+/** Frame-server text layer: one instant, so every value is a constant. */
+function textLayerStatic(
+  doc: SangamDocument,
+  textEffect: Effect,
+  animators: readonly Effect[],
+  tInClip: number,
+): { steps: string[]; warnings: string[] } {
+  const instant = textInstant(
+    paramsAt(doc, textEffect, tInClip),
+    animators.map((a) => paramsAt(doc, a, tInClip)),
+    null,
+  );
+  const draws: TextUnitDraw[] = instant.units.map((unit, i) => ({
+    ...fixedDraw(unit),
+    x: instant.offsets[i]!.x.toFixed(3),
+    y: instant.offsets[i]!.y.toFixed(3),
+  }));
+  return {
+    steps: buildTextLayerSteps(textEffect, instant.layout, instant.units, draws, instant.lineWidth),
+    warnings: instant.warnings,
+  };
+}
+
+/** Samples per second used to trace animator state through an export. */
+const ANIMATOR_SAMPLE_FPS = 30;
+const MAX_ANIMATOR_SAMPLES = 300;
+
+/**
+ * Export text layer. A character's position/size/alpha is the RESULT of a
+ * range selector sweeping across the layer, not a keyframe curve of its own,
+ * so there is nothing to compile directly — it gets sampled through the clip,
+ * compressed (a character is typically flat, then ramps, then flat) and
+ * emitted as a piecewise-linear expression of `t`. Colour cannot be an
+ * expression in drawtext and is taken at the clip midpoint.
+ */
+function textLayerExport(
+  doc: SangamDocument,
+  textEffect: Effect,
+  animators: readonly Effect[],
+  clipDurSeconds: number,
+): { steps: string[]; warnings: string[] } {
+  const animParams = animators.map((a) => a.params);
+  const sampleCount = Math.min(
+    MAX_ANIMATOR_SAMPLES,
+    Math.max(2, Math.ceil(clipDurSeconds * ANIMATOR_SAMPLE_FPS) + 1),
+  );
+  const times = Array.from({ length: sampleCount }, (_, i) =>
+    sampleCount === 1 ? 0 : (i * clipDurSeconds) / (sampleCount - 1),
+  );
+
+  const mid = clipDurSeconds / 2;
+  const reference = (() => {
+    const r = textInstant(
+      paramsAt(doc, textEffect, mid),
+      animators.map((a) => paramsAt(doc, a, mid)),
+      null,
+    );
+    return { layout: r.layout, lineWidth: r.lineWidth, instant: r };
+  })();
+
+  const instants = times.map((t) =>
+    textInstant(
+      paramsAt(doc, textEffect, t),
+      animators.map((a) => paramsAt(doc, a, t)),
+      reference,
+    ),
+  );
+  const unitCount = reference.instant.units.length;
+  const warnings = new Set<string>(reference.instant.warnings);
+
+  const series = (pick: (i: TextInstant, u: number) => number, unit: number): SeriesPoint[] =>
+    times.map((t, k) => ({ t, v: pick(instants[k]!, unit) }));
+
+  const exprOrFixed = (points: SeriesPoint[], tolerance: number, decimals: number): string =>
+    seriesIsConstant(points, tolerance)
+      ? points[0]!.v.toFixed(decimals)
+      : linearSeriesExpr(compressSeries(points, tolerance), decimals);
+
+  const draws: TextUnitDraw[] = [];
+  for (let u = 0; u < unitCount; u++) {
+    const safe = (i: TextInstant, pick: (unit: TextInstant['units'][number], off: { x: number; y: number }) => number): number => {
+      const unit = i.units[u];
+      const off = i.offsets[u];
+      return unit === undefined || off === undefined ? 0 : pick(unit, off);
+    };
+    draws.push({
+      x: exprOrFixed(series((i) => safe(i, (_, o) => o.x), u), 0.25, 3),
+      y: exprOrFixed(series((i) => safe(i, (_, o) => o.y), u), 0.25, 3),
+      fontSize: exprOrFixed(series((i) => safe(i, (unit) => unit.fontSize), u), 0.25, 3),
+      alpha: exprOrFixed(series((i) => safe(i, (unit) => unit.alpha), u), 0.004, 4),
+      color: reference.instant.units[u]?.color ?? '0xFFFFFF',
+    });
+  }
+
+  for (const instant of instants) for (const w of instant.warnings) warnings.add(w);
+  // Colour is fixed for the whole export: say so if it was asked to change.
+  const colourMoves = instants.some((i) =>
+    i.units.some((unit, u) => unit.color !== reference.instant.units[u]?.color),
+  );
+  if (colourMoves) {
+    warnings.add(
+      'text animator fill colour is baked at the clip midpoint: drawtext\'s fontcolor is not an ' +
+        'expression of time',
+    );
+  }
+
+  return {
+    steps: buildTextLayerSteps(
+      textEffect,
+      reference.instant.layout,
+      reference.instant.units,
+      draws,
+      reference.lineWidth,
+    ),
+    warnings: [...warnings],
+  };
 }
 
 /**
@@ -621,7 +878,7 @@ export class FfmpegRenderer implements Renderer {
     if (rust !== null) return rust;
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-frame-'));
-    const luts = new LutSink(tmp);
+    const luts = new LutSink(tmp, fps.num / fps.den);
     try {
       const args: string[] = [
         '-f',
@@ -640,17 +897,26 @@ export class FfmpegRenderer implements Renderer {
         if (clip.crop) steps.push(cropFilter(clip.crop));
         // Keyframes are clip-relative, so animation survives moves and trims.
         const tInClip = toSeconds(req.at) - toSeconds(clip.start);
+        const animators = clipEffects(doc, clip).filter((e) => e.type === 'text.animator');
         for (const fxId of clip.fx) {
           const effect = doc.effects[fxId];
-          if (effect) steps.push(...luts.steps(effectAt(doc, effect, tInClip), clip.id));
+          if (!effect) continue;
+          // Animators are drawn WITH the text.basic they modify, not on their own.
+          if (effect.type === 'text.animator') continue;
+          if (effect.type === 'text.basic' && animators.length > 0) {
+            steps.push(...textLayerStatic(doc, effect, animators, tInClip).steps);
+            continue;
+          }
+          steps.push(...luts.steps(effectAt(doc, effect, tInClip), clip.id));
         }
         return steps;
       };
 
       const addClipInput = (clip: (typeof doc.clips)[string], media: MediaItem, at: RationalTime): number => {
-        if (media.kind === 'text') {
-          // A title has no source: draw onto a transparent canvas the size of
-          // the sequence, which the clip's text.basic effect then paints.
+        if (media.kind === 'text' || media.kind === 'shape') {
+          // A title or a shape has no source: draw onto a transparent canvas
+          // the size of the sequence, which the clip's text.basic /
+          // shape.basic effect then paints.
           args.push('-f', 'lavfi', '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den},format=rgba`);
           return inputIndex++;
         }
@@ -900,9 +1166,11 @@ export class FfmpegRenderer implements Renderer {
     }
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-export-'));
-    const luts = new LutSink(tmp);
+    const luts = new LutSink(tmp, fps.num / fps.den);
     /** Animated params ffmpeg could not drive over time (reported, never silent). */
     const bakedAnimations: string[] = [];
+    /** Layer-level limits (per-character layout fallbacks, unrenderable props). */
+    const layerWarnings: string[] = [];
     try {
       const args: string[] = [
         '-f',
@@ -926,7 +1194,7 @@ export class FfmpegRenderer implements Renderer {
       const ensureInput = (clip: Clip, media: MediaItem): number => {
         const existing = inputIndexByClip.get(clip.id);
         if (existing !== undefined) return existing;
-        if (media.kind === 'text') {
+        if (media.kind === 'text' || media.kind === 'shape') {
           args.push(
             '-f', 'lavfi',
             '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}:d=${sec(clip.dur)},format=rgba`,
@@ -954,7 +1222,12 @@ export class FfmpegRenderer implements Renderer {
         sourceDur: RationalTime,
         timelineDur: RationalTime,
       ): number => {
-        if (media.kind === 'image') {
+        if (media.kind === 'text' || media.kind === 'shape') {
+          args.push(
+            '-f', 'lavfi',
+            '-i', `color=c=black@0:s=${seqW}x${seqH}:r=${fps.num}/${fps.den}:d=${sec(timelineDur)},format=rgba`,
+          );
+        } else if (media.kind === 'image') {
           args.push('-loop', '1', '-t', sec(timelineDur), '-i', media.path);
         } else {
           args.push('-ss', sec(sourceIn), '-t', sec(sourceDur), '-i', media.path);
@@ -1029,10 +1302,61 @@ export class FfmpegRenderer implements Renderer {
                 keyframes: readonly Keyframe[];
               }> = [];
               const effectSteps: string[] = [];
+              const animators = clipEffects(doc, clip).filter((e) => e.type === 'text.animator');
               for (const fxId of clip.fx) {
                 const effect = doc.effects[fxId];
                 if (!effect) continue;
+                // Animators are drawn WITH the text.basic they modify.
+                if (effect.type === 'text.animator') continue;
                 const anims = animationsForEffect(doc.animations, effect.id);
+
+                // A text layer carrying animators is laid out per character
+                // and sampled through the clip (see textLayerExport).
+                if (effect.type === 'text.basic' && animators.length > 0) {
+                  const layer = textLayerExport(doc, effect, animators, toSeconds(clip.dur));
+                  effectSteps.push(...layer.steps);
+                  layerWarnings.push(...layer.warnings);
+                  continue;
+                }
+
+                // A shape layer drives position and rotation with expressions
+                // and opacity with sendcmd; everything baked into the raster
+                // is evaluated at the clip midpoint and reported.
+                if (effect.type === 'shape.basic') {
+                  const midT = toSeconds(clip.dur) / 2;
+                  const exprs: { x?: string; y?: string; rotation?: string } = {};
+                  const bakedParams: string[] = [];
+                  for (const anim of anims) {
+                    if (anim.param === 'x' || anim.param === 'y' || anim.param === 'rotation') {
+                      exprs[anim.param] = keyframeExpr(anim.keyframes, 0);
+                    } else if (anim.param === 'opacity') {
+                      const cmd = animatableCommand(effect, 'opacity');
+                      if (cmd) clipCommands.push({ ...cmd, keyframes: anim.keyframes });
+                    } else {
+                      bakedParams.push(anim.param);
+                    }
+                  }
+                  // The raster is generated ONCE per export, so a param that
+                  // lives in the pixels takes its clip-midpoint value.
+                  const staticEffect: Effect =
+                    bakedParams.length === 0
+                      ? effect
+                      : { ...effect, params: evaluateParamsAt(effect.params, anims.filter((a) => bakedParams.includes(a.param)), midT) };
+                  const built = shapeFiltersAnimated(staticEffect, exprs, luts.options(clip.id));
+                  effectSteps.push(...built.steps);
+                  luts.take(built.luts);
+                  luts.takeAssets(built.assets ?? []);
+                  for (const param of bakedParams) {
+                    const anim = anims.find((a) => a.param === param);
+                    const at = anim ? evaluateKeyframes(anim.keyframes, midT) : 0;
+                    bakedAnimations.push(
+                      `shape.basic.${param} (baked at ${at.toFixed(2)}; it lives in the generated raster, ` +
+                        'which is written once per export)',
+                    );
+                  }
+                  continue;
+                }
+
                 if (anims.length === 0) {
                   effectSteps.push(...luts.steps(effect, clip.id));
                   continue;
@@ -1060,10 +1384,11 @@ export class FfmpegRenderer implements Renderer {
                     const anim = anims.find((a) => a.param === param);
                     return anim ? evaluateKeyframes(anim.keyframes, 0) : 0;
                   },
-                  { lutDir: tmp, scope: clip.id },
+                  luts.options(clip.id),
                 );
                 effectSteps.push(...plan.filters);
                 luts.take(plan.luts);
+                luts.takeAssets(plan.assets);
                 for (const cmd of plan.commands) {
                   const anim = anims.find((a) => a.param === cmd.param);
                   if (anim) clipCommands.push({ ...cmd, keyframes: anim.keyframes });
@@ -1316,8 +1641,15 @@ export class FfmpegRenderer implements Renderer {
         srtPaths,
         durationSeconds: toSeconds(dur),
         wallTimeSeconds: (Date.now() - startedAt) / 1000,
-        ...(bakedAnimations.length > 0
-          ? { warnings: [...new Set(bakedAnimations)].map((p) => `animation baked: ${p}`) }
+        ...(bakedAnimations.length > 0 || layerWarnings.length > 0
+          ? {
+              warnings: [
+                ...new Set([
+                  ...bakedAnimations.map((p) => `animation baked: ${p}`),
+                  ...layerWarnings,
+                ]),
+              ],
+            }
           : {}),
       };
     } finally {

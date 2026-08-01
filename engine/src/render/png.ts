@@ -60,3 +60,35 @@ export function encodePngRgb24(rgb: Buffer, width: number, height: number): Buff
     chunk('IEND', Buffer.alloc(0)),
   ]);
 }
+
+/**
+ * Encode a tightly-packed RGBA buffer (w*h*4 bytes, straight alpha) as a PNG.
+ * Used by the shape-layer rasterizer, whose whole point is the alpha channel.
+ * Same shape as encodePngRgb24: filter 0 rows, one deflated IDAT, no ancillary
+ * chunks — so the bytes are a pure function of the pixels and renders stay
+ * deterministic.
+ */
+export function encodePngRgba(rgba: Buffer, width: number, height: number): Buffer {
+  if (rgba.length !== width * height * 4) {
+    throw new Error(`encodePngRgba: expected ${width * height * 4} bytes, got ${rgba.length}`);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // color type: truecolor with alpha
+
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (stride + 1)] = 0;
+    rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
+  }
+
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw, { level: 6 })),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}

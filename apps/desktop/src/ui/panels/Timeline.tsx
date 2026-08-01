@@ -61,6 +61,16 @@ const DRAG_START_PX = 3;
 
 const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 
+/**
+ * Source-less layer kinds get a name on the chip instead of the virtual
+ * media's path, which is just the word "text"/"shape"/"adjustment".
+ */
+const VIRTUAL_CLIP_LABELS: Record<string, string> = {
+  adjustment: 'Adjustment Layer',
+  text: 'Text Layer',
+  shape: 'Shape Layer',
+};
+
 type DragMode = 'move' | 'trim-in' | 'trim-out' | 'slip' | 'slide';
 
 interface DragState {
@@ -630,7 +640,7 @@ export function Timeline() {
     <ClipChip
       key={clip.id}
       id={clip.id}
-      label={mediaById.get(clip.media)?.kind === 'adjustment' ? 'Adjustment Layer' : (mediaById.get(clip.media)?.name ?? clip.media)}
+      label={VIRTUAL_CLIP_LABELS[mediaById.get(clip.media)?.kind ?? ''] ?? mediaById.get(clip.media)?.name ?? clip.media}
       durationLabel={formatTimecode(clip.durationSeconds, fps)}
       left={clip.startSeconds * zoom}
       width={Math.max(6, clip.durationSeconds * zoom)}

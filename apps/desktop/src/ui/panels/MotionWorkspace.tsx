@@ -1,15 +1,18 @@
 /**
- * Motion workspace (Doc 04 §3 · Doc 01 §4.10 — the AE-class animation core):
- * the keyframe editor for the selected clip's `transform` effect.
+ * Motion workspace (Doc 04 §3 · Doc 01 §4.10 — the AE-class capability set):
+ * the keyframe editor for the selected clip.
  *
+ *   TOP     a Layers bar — add a text layer or a shape layer at the playhead,
+ *           each on its own new video track (Premiere's own habit for titles).
  *   LEFT    the program monitor (the same <Viewer/> the Edit workspace uses),
  *           so the frame at the playhead is right next to the numbers being
  *           keyed — and its transport is how you move the playhead in here.
- *   RIGHT   a Transform property list: Position X/Y · Scale · Rotation ·
- *           Opacity. Every row shows the value AT THE PLAYHEAD (evaluated off
- *           the curve when animated, the static param otherwise), an
- *           After-Effects-style stopwatch that turns animation on/off, and a
- *           one-click "keyframe at playhead".
+ *   RIGHT   property sections for whatever the clip actually carries:
+ *           Transform always · Shape when it is a shape layer · Text plus one
+ *           section per TEXT ANIMATOR when it is a text layer. Every numeric
+ *           row shows the value AT THE PLAYHEAD (evaluated off the curve when
+ *           animated, the static param otherwise), an After-Effects-style
+ *           stopwatch, and a one-click "keyframe at playhead".
  *   BOTTOM  one keyframe lane per animated property, spanning the clip's
  *           duration: diamonds you can select, drag to retime, ease and
  *           delete, with the red playhead line drawn through them.
@@ -19,22 +22,23 @@
  * moves, ripples and trims (formats/src/animate.ts).
  *
  * Persistence follows the Color workspace exactly: the summary carries the
- * animations but not effect params, so the transform effect's id and static
- * values are read out of project.sangam through useClipEffects, and every
- * mutation goes out as apply_edits + the store's refresh.
+ * animations but not effect params, so effect ids and static values are read
+ * out of project.sangam through useClipEffects, and every mutation goes out as
+ * apply_edits (or the additive set_effect_params command) plus the store's
+ * refresh.
+ *
+ * NOTE: the browser may only take TYPES from '@sangam/formats' — its runtime
+ * module chain imports node:crypto. Enum lists the panel needs are spelled out
+ * here and covered by a test that keeps them in step with the engine.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { AlertTriangle, Diamond, Plus, Timer, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, Diamond, Plus, Shapes, Timer, Trash2, Type, Wand2 } from 'lucide-react';
 import type { TimelineSummary } from '@sangam/engine';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import { describeError, describeIssues } from '../hooks/errors.ts';
-import {
-  useClipEffects,
-  DEFAULT_TRANSFORM,
-  type TransformParams,
-} from '../hooks/useClipEffects.ts';
+import { useClipEffects, DEFAULT_TRANSFORM, type TransformParams } from '../hooks/useClipEffects.ts';
 import {
   keyframeValueAt,
   upsertKeyframe,
@@ -46,22 +50,98 @@ import type { WireEditOp } from '../../shared/commands.ts';
 import './motion.css';
 
 type SummaryAnimation = TimelineSummary['animations'][number];
-type TransformParam = keyof TransformParams;
 
+/** Mirrors formats/src/types.ts SHAPE_KINDS. */
+export const SHAPE_KIND_OPTIONS = ['rectangle', 'ellipse', 'polygon', 'star'] as const;
+/** Mirrors formats/src/textanim.ts RANGE_SHAPES / RANGE_UNITS. */
+export const RANGE_SHAPE_OPTIONS = ['square', 'ramp_up', 'ramp_down', 'triangle', 'smooth'] as const;
+export const RANGE_UNIT_OPTIONS = ['characters', 'percent'] as const;
+
+/**
+ * One editable property. `slot` rows are owned by useClipEffects' managed
+ * slot table (Transform is created on demand when a stopwatch is armed);
+ * `effect` rows address an effect that already exists on the clip, which is
+ * every shape/text/animator param — those effects are minted complete by
+ * add_shape_clip / add_text_clip / add_text_animator.
+ */
 interface Row {
-  param: TransformParam;
+  /** Unique per (effect, param) so lanes and selection never collide. */
+  key: string;
+  param: string;
   label: string;
   unit: string;
   step: number;
+  /** Present for rows whose effect already exists. */
+  effectId: string | null;
+  /** Set for the Transform section, which may still need creating. */
+  slot?: 'transform';
+  /** Non-numeric rows are edited but never keyframed. */
+  choices?: readonly string[];
+}
+
+interface Section {
+  title: string;
+  /** Shown under the title when the section needs explaining. */
+  note?: string;
+  rows: Row[];
 }
 
 /** The five params engine/src/render/effects.ts' `transform` understands. */
-const ROWS: Row[] = [
+const TRANSFORM_ROWS: Array<{ param: keyof TransformParams; label: string; unit: string; step: number }> = [
   { param: 'x', label: 'Position X', unit: 'px', step: 1 },
   { param: 'y', label: 'Position Y', unit: 'px', step: 1 },
   { param: 'scale', label: 'Scale', unit: '%', step: 1 },
   { param: 'rotation', label: 'Rotation', unit: '°', step: 1 },
   { param: 'opacity', label: 'Opacity', unit: '%', step: 1 },
+];
+
+/** `shape.basic`, in the order a shape is usually dialled in. */
+const SHAPE_ROWS: Array<{ param: string; label: string; unit: string; step: number; choices?: readonly string[] }> = [
+  { param: 'shape', label: 'Kind', unit: '', step: 1, choices: SHAPE_KIND_OPTIONS },
+  { param: 'width', label: 'Width', unit: 'px', step: 1 },
+  { param: 'height', label: 'Height', unit: 'px', step: 1 },
+  { param: 'x', label: 'Position X', unit: 'px', step: 1 },
+  { param: 'y', label: 'Position Y', unit: 'px', step: 1 },
+  { param: 'rotation', label: 'Rotation', unit: '°', step: 1 },
+  { param: 'opacity', label: 'Opacity', unit: '%', step: 1 },
+  { param: 'fillOpacity', label: 'Fill Opacity', unit: '%', step: 1 },
+  { param: 'strokeWidth', label: 'Stroke Width', unit: 'px', step: 1 },
+  { param: 'radiusTopLeft', label: 'Radius TL', unit: 'px', step: 1 },
+  { param: 'radiusTopRight', label: 'Radius TR', unit: 'px', step: 1 },
+  { param: 'radiusBottomRight', label: 'Radius BR', unit: 'px', step: 1 },
+  { param: 'radiusBottomLeft', label: 'Radius BL', unit: 'px', step: 1 },
+  { param: 'points', label: 'Points', unit: '', step: 1 },
+  { param: 'innerRadius', label: 'Inner Radius', unit: '%', step: 1 },
+];
+
+/** `text.basic` — the layer's own values, before any animator. */
+const TEXT_ROWS: Array<{ param: string; label: string; unit: string; step: number }> = [
+  { param: 'fontSize', label: 'Font Size', unit: 'px', step: 1 },
+  { param: 'x', label: 'Position X', unit: 'px', step: 1 },
+  { param: 'y', label: 'Position Y', unit: 'px', step: 1 },
+  { param: 'opacity', label: 'Opacity', unit: '%', step: 1 },
+  { param: 'borderWidth', label: 'Border', unit: 'px', step: 1 },
+];
+
+/**
+ * `text.animator` — the range selector first (its numbers are what get
+ * keyframed to make kinetic type), then the property deltas the selector
+ * scales per character.
+ */
+const ANIMATOR_ROWS: Array<{ param: string; label: string; unit: string; step: number; choices?: readonly string[] }> = [
+  { param: 'selectorStart', label: 'Range Start', unit: '', step: 1 },
+  { param: 'selectorEnd', label: 'Range End', unit: '', step: 1 },
+  { param: 'selectorOffset', label: 'Offset', unit: '', step: 1 },
+  { param: 'selectorUnits', label: 'Range Units', unit: '', step: 1, choices: RANGE_UNIT_OPTIONS },
+  { param: 'selectorShape', label: 'Range Shape', unit: '', step: 1, choices: RANGE_SHAPE_OPTIONS },
+  { param: 'selectorEaseHigh', label: 'Ease High', unit: '%', step: 1 },
+  { param: 'selectorEaseLow', label: 'Ease Low', unit: '%', step: 1 },
+  { param: 'x', label: 'Position X', unit: 'px', step: 1 },
+  { param: 'y', label: 'Position Y', unit: 'px', step: 1 },
+  { param: 'scale', label: 'Scale', unit: '%', step: 1 },
+  { param: 'rotation', label: 'Rotation', unit: '°', step: 1 },
+  { param: 'opacity', label: 'Opacity', unit: '%', step: 1 },
+  { param: 'tracking', label: 'Tracking', unit: 'px', step: 1 },
 ];
 
 /** Only the eases a user picks by hand; 'bezier' needs the graph editor (2.0). */
@@ -81,15 +161,15 @@ const round3 = (n: number): number => Math.round(n * 1000) / 1000;
 const fmt = (n: number): string =>
   Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100);
 
-/** Which keyframe the lane strip has selected, addressed by TIME (not index —
- *  retiming and inserting both reorder the array). */
+/** Which keyframe the lane strip has selected, addressed by row key + TIME
+ *  (not index — retiming and inserting both reorder the array). */
 interface KeyframeSelection {
-  param: TransformParam;
+  rowKey: string;
   atSeconds: number;
 }
 
 interface DragState {
-  param: TransformParam;
+  rowKey: string;
   /** The keyframe's committed time, so a cancelled drag can snap back. */
   fromSeconds: number;
   atSeconds: number;
@@ -98,10 +178,12 @@ interface DragState {
 }
 
 export function MotionWorkspace() {
-  const { summary, selectedClipId, playhead, mutate } = useProject();
+  const { summary, selectedClipId, setSelectedClipId, playhead, mutate } = useProject();
   const [issue, setIssue] = useState<string | null>(null);
   const [selection, setSelection] = useState<KeyframeSelection | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [newShape, setNewShape] = useState<string>('rectangle');
+  const [busyLayer, setBusyLayer] = useState(false);
   const dragRef = useRef<DragState | null>(null);
 
   /* ---------------- the clip under the panel ---------------- */
@@ -118,8 +200,15 @@ export function MotionWorkspace() {
 
   const clipId = clip?.id ?? null;
   const fx = useClipEffects(clipId);
-  const effectId = fx.transform.effectId;
+  const transformId = fx.transform.effectId;
   const params: TransformParams = fx.transform.params;
+
+  /** Static params by effect id, for rows that address an existing effect. */
+  const effectParams = useMemo(() => {
+    const map = new Map<string, Record<string, number | string | boolean>>();
+    for (const effect of fx.effects) map.set(effect.id, effect.params);
+    return map;
+  }, [fx.effects]);
 
   /** Clip-relative playhead, clamped into the clip (keyframes outside it can
    *  never be reached by the renderer, so writing one would be a lie). */
@@ -127,23 +216,120 @@ export function MotionWorkspace() {
   const playheadOutside =
     clip !== null && (playhead < clip.startSeconds - 1e-6 || playhead > clip.startSeconds + clip.durationSeconds + 1e-6);
 
-  /** Animations on THIS clip's transform effect, by param. */
-  const animByParam = useMemo(() => {
+  /* ---------------- sections ---------------- */
+
+  const sections: Section[] = useMemo(() => {
+    const out: Section[] = [];
+    out.push({
+      title: 'Transform',
+      rows: TRANSFORM_ROWS.map((r) => ({
+        key: `${transformId ?? 'transform'}|${r.param}`,
+        param: r.param,
+        label: r.label,
+        unit: r.unit,
+        step: r.step,
+        effectId: transformId,
+        slot: 'transform' as const,
+      })),
+    });
+
+    const shape = fx.effects.find((e) => e.type === 'shape.basic');
+    if (shape) {
+      out.push({
+        title: 'Shape',
+        note: 'Position, rotation and opacity animate exactly on export; size, colours and corner radii live in the generated raster and are baked at the clip midpoint.',
+        rows: SHAPE_ROWS.map((r) => ({
+          key: `${shape.id}|${r.param}`,
+          param: r.param,
+          label: r.label,
+          unit: r.unit,
+          step: r.step,
+          effectId: shape.id,
+          ...(r.choices !== undefined ? { choices: r.choices } : {}),
+        })),
+      });
+    }
+
+    const text = fx.effects.find((e) => e.type === 'text.basic');
+    if (text) {
+      const label = typeof text.params['text'] === 'string' ? `“${String(text.params['text'])}”` : '';
+      out.push({
+        title: 'Text',
+        ...(label !== '' ? { note: label } : {}),
+        rows: TEXT_ROWS.map((r) => ({
+          key: `${text.id}|${r.param}`,
+          param: r.param,
+          label: r.label,
+          unit: r.unit,
+          step: r.step,
+          effectId: text.id,
+        })),
+      });
+      fx.effects
+        .filter((e) => e.type === 'text.animator')
+        .forEach((animator, i) => {
+          out.push({
+            title: `Animator ${i + 1}`,
+            note: 'The range selector scales these deltas per character. Keyframe Offset (or Range Start) to make the text fly in character by character.',
+            rows: ANIMATOR_ROWS.map((r) => ({
+              key: `${animator.id}|${r.param}`,
+              param: r.param,
+              label: r.label,
+              unit: r.unit,
+              step: r.step,
+              effectId: animator.id,
+              ...(r.choices !== undefined ? { choices: r.choices } : {}),
+            })),
+          });
+        });
+    }
+    return out;
+  }, [fx.effects, transformId]);
+
+  const rowsByKey = useMemo(() => {
+    const map = new Map<string, Row>();
+    for (const section of sections) for (const row of section.rows) map.set(row.key, row);
+    return map;
+  }, [sections]);
+
+  /** Animations on THIS clip's effects, keyed the same way rows are. */
+  const animByKey = useMemo(() => {
     const map = new Map<string, SummaryAnimation>();
-    if (summary === null || effectId === null) return map;
+    if (summary === null) return map;
+    const mine = new Set<string>(fx.effects.map((e) => String(e.id)));
+    if (transformId !== null) mine.add(transformId);
     for (const anim of summary.animations) {
-      if (anim.effect === effectId) map.set(anim.param, anim);
+      if (mine.has(anim.effect)) map.set(`${anim.effect}|${anim.param}`, anim);
     }
     return map;
-  }, [summary, effectId]);
+  }, [summary, fx.effects, transformId]);
+
+  const staticValue = useCallback(
+    (row: Row): number => {
+      if (row.slot === 'transform') {
+        return params[row.param as keyof TransformParams] ?? DEFAULT_TRANSFORM[row.param as keyof TransformParams];
+      }
+      const value = row.effectId === null ? undefined : effectParams.get(row.effectId)?.[row.param];
+      return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    },
+    [params, effectParams],
+  );
 
   const valueAt = useCallback(
-    (param: TransformParam): number => {
-      const anim = animByParam.get(param);
+    (row: Row): number => {
+      const anim = animByKey.get(row.key);
       if (anim && anim.keyframes.length > 0) return keyframeValueAt(anim.keyframes, tInClip);
-      return params[param] ?? DEFAULT_TRANSFORM[param];
+      return staticValue(row);
     },
-    [animByParam, params, tInClip],
+    [animByKey, staticValue, tInClip],
+  );
+
+  const choiceValue = useCallback(
+    (row: Row): string => {
+      const value = row.effectId === null ? undefined : effectParams.get(row.effectId)?.[row.param];
+      return typeof value === 'string' ? value : (row.choices?.[0] ?? '');
+    },
+    [effectParams],
   );
 
   /* ---------------- command plumbing ---------------- */
@@ -174,7 +360,7 @@ export function MotionWorkspace() {
   const writeCurve = useCallback(
     async (
       fxId: string,
-      param: TransformParam,
+      param: string,
       keyframes: readonly SummaryKeyframe[],
       description: string,
     ): Promise<boolean> =>
@@ -196,105 +382,178 @@ export function MotionWorkspace() {
     [applyOps],
   );
 
+  /** Update one param of an effect that already exists, in place. */
+  const writeParam = useCallback(
+    async (effectId: string, param: string, value: number | string): Promise<void> => {
+      const current = effectParams.get(effectId);
+      if (current === undefined) return;
+      setIssue(null);
+      try {
+        const res = await mutate(() =>
+          invoke('set_effect_params', { effectId, params: { ...current, [param]: value } }),
+        );
+        if (!res.ok) setIssue('The engine refused that parameter change.');
+      } catch (err) {
+        setIssue(describeError(err));
+      }
+    },
+    [effectParams, mutate],
+  );
+
+  /* ---------------- layers ---------------- */
+
+  /** A layer goes on its own new video track, like a Premiere title. */
+  const addLayer = useCallback(
+    async (op: WireEditOp, description: string): Promise<void> => {
+      setBusyLayer(true);
+      try {
+        const trackRes = await mutate(() =>
+          invoke('apply_edits', { ops: [{ op: 'add_track', kind: 'video' }], description: `${description} track` }),
+        );
+        const trackId = trackRes.ok ? trackRes.results?.[0]?.created[0] : undefined;
+        if (trackId === undefined) {
+          setIssue('Could not create a track for the new layer.');
+          return;
+        }
+        const res = await mutate(() =>
+          invoke('apply_edits', {
+            ops: [{ ...op, track: trackId, start: round3(Math.max(0, playhead)) }],
+            description,
+          }),
+        );
+        if (!res.ok) {
+          setIssue(describeIssues(res.issues));
+          return;
+        }
+        // Select the new clip so its properties are right there to edit.
+        const created = res.results?.at(-1)?.created ?? [];
+        const newClip = created.find((id) => id.startsWith('c_'));
+        if (newClip !== undefined) setSelectedClipId(newClip);
+      } catch (err) {
+        setIssue(describeError(err));
+      } finally {
+        setBusyLayer(false);
+      }
+    },
+    [mutate, playhead, setSelectedClipId],
+  );
+
+  const addAnimator = useCallback(async (): Promise<void> => {
+    if (clipId === null) return;
+    await applyOps([{ op: 'add_text_animator', clip: clipId }], 'add text animator');
+  }, [applyOps, clipId]);
+
+  const removeEffect = useCallback(
+    async (effectId: string, description: string): Promise<void> => {
+      await applyOps([{ op: 'remove_effect', effect: effectId }], description);
+    },
+    [applyOps],
+  );
+
   /* ---------------- property actions ---------------- */
 
-  /** Stopwatch ON: create the transform effect if needed, key the current value. */
+  /** Stopwatch ON: create the effect if needed, key the current value. */
   const startAnimating = useCallback(
     async (row: Row): Promise<void> => {
-      const fxId = await fx.transform.ensure();
+      let fxId = row.effectId;
+      if (fxId === null && row.slot === 'transform') fxId = await fx.transform.ensure();
       if (fxId === null) {
-        setIssue('Could not add a Transform effect to this clip.');
+        setIssue('Could not add the effect this property lives on.');
         return;
       }
       const ok = await writeCurve(
         fxId,
         row.param,
-        [{ atSeconds: tInClip, value: valueAt(row.param), ease: 'linear' }],
+        [{ atSeconds: tInClip, value: valueAt(row), ease: 'linear' }],
         `animate ${row.label}`,
       );
-      if (ok) setSelection({ param: row.param, atSeconds: tInClip });
+      if (ok) setSelection({ rowKey: `${fxId}|${row.param}`, atSeconds: tInClip });
     },
     [fx.transform, writeCurve, tInClip, valueAt],
   );
 
   const toggleStopwatch = useCallback(
     async (row: Row): Promise<void> => {
-      const anim = animByParam.get(row.param);
+      const anim = animByKey.get(row.key);
       if (anim === undefined) {
         await startAnimating(row);
         return;
       }
       // OFF — an empty keyframe list is how the engine removes an animation.
       await writeCurve(anim.effect, row.param, [], `stop animating ${row.label}`);
-      setSelection((s) => (s?.param === row.param ? null : s));
+      setSelection((s) => (s?.rowKey === row.key ? null : s));
     },
-    [animByParam, startAnimating, writeCurve],
+    [animByKey, startAnimating, writeCurve],
   );
 
   const addKeyframe = useCallback(
     async (row: Row): Promise<void> => {
-      const anim = animByParam.get(row.param);
+      const anim = animByKey.get(row.key);
       if (anim === undefined) {
         await startAnimating(row);
         return;
       }
-      const next = upsertKeyframe(anim.keyframes, tInClip, valueAt(row.param));
+      const next = upsertKeyframe(anim.keyframes, tInClip, valueAt(row));
       const ok = await writeCurve(anim.effect, row.param, next, `keyframe ${row.label}`);
-      if (ok) setSelection({ param: row.param, atSeconds: tInClip });
+      if (ok) setSelection({ rowKey: row.key, atSeconds: tInClip });
     },
-    [animByParam, startAnimating, writeCurve, tInClip, valueAt],
+    [animByKey, startAnimating, writeCurve, tInClip, valueAt],
   );
 
   /**
    * Editing a number: animated → add/replace the keyframe at the playhead
    * (the rest of the curve is preserved); not animated → it is a plain static
-   * param write on the transform effect.
+   * param write on the effect.
    */
   const commitValue = useCallback(
     async (row: Row, next: number): Promise<void> => {
       if (clipId === null || !Number.isFinite(next)) return;
-      const anim = animByParam.get(row.param);
+      const anim = animByKey.get(row.key);
       if (anim !== undefined) {
         const curve = upsertKeyframe(anim.keyframes, tInClip, next);
         const ok = await writeCurve(anim.effect, row.param, curve, `set ${row.label}`);
-        if (ok) setSelection({ param: row.param, atSeconds: tInClip });
+        if (ok) setSelection({ rowKey: row.key, atSeconds: tInClip });
         return;
       }
       setIssue(null);
-      await fx.transform.commit({ ...params, [row.param]: next });
+      if (row.slot === 'transform') {
+        await fx.transform.commit({ ...params, [row.param]: next });
+        return;
+      }
+      if (row.effectId !== null) await writeParam(row.effectId, row.param, next);
     },
-    [clipId, animByParam, tInClip, writeCurve, fx.transform, params],
+    [clipId, animByKey, tInClip, writeCurve, fx.transform, params, writeParam],
   );
 
   /* ---------------- keyframe actions ---------------- */
 
   const deleteKeyframe = useCallback(
-    async (param: TransformParam, atSeconds: number): Promise<void> => {
-      const anim = animByParam.get(param);
+    async (rowKey: string, atSeconds: number): Promise<void> => {
+      const anim = animByKey.get(rowKey);
       if (anim === undefined) return;
       const next = anim.keyframes.filter((k) => Math.abs(k.atSeconds - atSeconds) >= KEYFRAME_EPSILON);
       if (next.length === anim.keyframes.length) return;
       await writeCurve(
         anim.effect,
-        param,
+        anim.param,
         next,
         next.length === 0 ? 'remove animation' : 'delete keyframe',
       );
       setSelection(null);
     },
-    [animByParam, writeCurve],
+    [animByKey, writeCurve],
   );
 
   const setKeyframeEase = useCallback(
-    async (param: TransformParam, atSeconds: number, ease: string): Promise<void> => {
-      const anim = animByParam.get(param);
+    async (rowKey: string, atSeconds: number, ease: string): Promise<void> => {
+      const anim = animByKey.get(rowKey);
       if (anim === undefined) return;
       const next = anim.keyframes.map((k) =>
         Math.abs(k.atSeconds - atSeconds) < KEYFRAME_EPSILON ? { ...k, ease } : k,
       );
-      await writeCurve(anim.effect, param, next, `set keyframe easing to ${ease}`);
+      await writeCurve(anim.effect, anim.param, next, `set keyframe easing to ${ease}`);
     },
-    [animByParam, writeCurve],
+    [animByKey, writeCurve],
   );
 
   /** Delete/Backspace removes the selected diamond (never while typing). */
@@ -305,7 +564,7 @@ export function MotionWorkspace() {
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       e.preventDefault();
-      void deleteKeyframe(selection.param, selection.atSeconds);
+      void deleteKeyframe(selection.rowKey, selection.atSeconds);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -315,7 +574,7 @@ export function MotionWorkspace() {
 
   const commitDrag = useCallback(
     async (state: DragState): Promise<void> => {
-      const anim = animByParam.get(state.param);
+      const anim = animByKey.get(state.rowKey);
       setDrag(null);
       dragRef.current = null;
       if (anim === undefined) return;
@@ -336,10 +595,10 @@ export function MotionWorkspace() {
             : k,
         )
         .sort((a, b) => a.atSeconds - b.atSeconds);
-      const ok = await writeCurve(anim.effect, state.param, next, 'retime keyframe');
-      if (ok) setSelection({ param: state.param, atSeconds: round3(state.atSeconds) });
+      const ok = await writeCurve(anim.effect, anim.param, next, 'retime keyframe');
+      if (ok) setSelection({ rowKey: state.rowKey, atSeconds: round3(state.atSeconds) });
     },
-    [animByParam, writeCurve],
+    [animByKey, writeCurve],
   );
 
   useEffect(() => {
@@ -367,7 +626,7 @@ export function MotionWorkspace() {
 
   const startDrag = (
     e: ReactMouseEvent<HTMLButtonElement>,
-    param: TransformParam,
+    rowKey: string,
     atSeconds: number,
   ): void => {
     if (e.button !== 0 || clip === null) return;
@@ -375,7 +634,7 @@ export function MotionWorkspace() {
     const width = lane?.getBoundingClientRect().width ?? 0;
     if (width <= 0 || clip.durationSeconds <= 0) return;
     const state: DragState = {
-      param,
+      rowKey,
       fromSeconds: atSeconds,
       atSeconds,
       startClientX: e.clientX,
@@ -400,15 +659,16 @@ export function MotionWorkspace() {
     );
   }
 
-  const animatedRows = ROWS.filter((r) => animByParam.has(r.param));
+  const animatedRows = [...rowsByKey.values()].filter((r) => animByKey.has(r.key));
   const duration = clip?.durationSeconds ?? 0;
   const pct = (seconds: number): number => (duration > 0 ? (seconds / duration) * 100 : 0);
   const playheadPct = clip !== null && !playheadOutside ? pct(tInClip) : null;
 
-  const selectedAnim = selection !== null ? animByParam.get(selection.param) : undefined;
+  const selectedAnim = selection !== null ? animByKey.get(selection.rowKey) : undefined;
   const selectedKeyframe =
     selectedAnim?.keyframes.find((k) => Math.abs(k.atSeconds - (selection?.atSeconds ?? -1)) < KEYFRAME_EPSILON) ??
     null;
+  const hasTextLayer = fx.effects.some((e) => e.type === 'text.basic');
 
   return (
     <div className="workspace-grid motion-ws">
@@ -426,45 +686,117 @@ export function MotionWorkspace() {
           )}
         </div>
         <div className="panel-body motion-props-body">
+          <div className="motion-layers" role="group" aria-label="Add a layer">
+            <button
+              className="ghost motion-layer-btn"
+              aria-label="Add text layer"
+              title="Add a text layer at the playhead, on its own new video track"
+              disabled={busyLayer}
+              onClick={() =>
+                void addLayer({ op: 'add_text_clip', text: 'Your text', fontSize: 84 }, 'add text layer')
+              }
+            >
+              <Type size={13} />
+              <span>Text layer</span>
+            </button>
+            <button
+              className="ghost motion-layer-btn"
+              aria-label="Add shape layer"
+              title="Add a shape layer at the playhead, on its own new video track"
+              disabled={busyLayer}
+              onClick={() => void addLayer({ op: 'add_shape_clip', shape: newShape }, 'add shape layer')}
+            >
+              <Shapes size={13} />
+              <span>Shape layer</span>
+            </button>
+            <select
+              aria-label="New shape kind"
+              value={newShape}
+              disabled={busyLayer}
+              onChange={(e) => setNewShape(e.target.value)}
+            >
+              {SHAPE_KIND_OPTIONS.map((kind) => (
+                <option key={kind} value={kind}>
+                  {kind}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {clip === null ? (
             <div className="empty-state">
               <Wand2 size={18} />
-              <span>Select a clip in the Edit timeline to animate it.</span>
+              <span>Select a clip in the Edit timeline to animate it, or add a layer above.</span>
               {selectedClipId !== null && (
                 <span className="muted motion-hint">
-                  The selected clip isn't on a video track — Transform animates picture, not audio.
+                  The selected clip isn't on a video track — Motion animates picture, not audio.
                 </span>
               )}
             </div>
           ) : (
             <>
-              <div className="motion-section-title">
-                <Wand2 size={13} />
-                <span>Transform</span>
-              </div>
-              {!fx.transform.hasEffect && (
-                <p className="muted motion-hint">
-                  No Transform effect on this clip yet — a stopwatch or a value edit adds one.
-                </p>
-              )}
               {playheadOutside && (
                 <p className="muted motion-hint">
                   The playhead is outside this clip; keyframes land at{' '}
                   <span className="timecode">{tInClip.toFixed(2)}s</span>, the nearest point inside it.
                 </p>
               )}
-              {ROWS.map((row) => (
-                <PropertyRow
-                  key={row.param}
-                  row={row}
-                  value={valueAt(row.param)}
-                  animated={animByParam.has(row.param)}
-                  busy={fx.loading}
-                  onCommit={(next) => void commitValue(row, next)}
-                  onToggleStopwatch={() => void toggleStopwatch(row)}
-                  onAddKeyframe={() => void addKeyframe(row)}
-                />
+              {sections.map((section) => (
+                <div key={section.title} className="motion-section">
+                  <div className="motion-section-title">
+                    <Wand2 size={13} />
+                    <span>{section.title}</span>
+                    {section.title.startsWith('Animator') && (
+                      <button
+                        className="ghost motion-section-remove"
+                        aria-label={`Remove ${section.title}`}
+                        title="Remove this animator"
+                        onClick={() =>
+                          void removeEffect(section.rows[0]?.effectId ?? '', 'remove text animator')
+                        }
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                  {section.note !== undefined && <p className="muted motion-hint">{section.note}</p>}
+                  {section.title === 'Transform' && !fx.transform.hasEffect && (
+                    <p className="muted motion-hint">
+                      No Transform effect on this clip yet — a stopwatch or a value edit adds one.
+                    </p>
+                  )}
+                  {section.rows.map((row) =>
+                    row.choices !== undefined ? (
+                      <ChoiceRow
+                        key={row.key}
+                        row={row}
+                        value={choiceValue(row)}
+                        busy={fx.loading}
+                        onCommit={(next) => {
+                          if (row.effectId !== null) void writeParam(row.effectId, row.param, next);
+                        }}
+                      />
+                    ) : (
+                      <PropertyRow
+                        key={row.key}
+                        row={row}
+                        value={valueAt(row)}
+                        animated={animByKey.has(row.key)}
+                        busy={fx.loading}
+                        onCommit={(next) => void commitValue(row, next)}
+                        onToggleStopwatch={() => void toggleStopwatch(row)}
+                        onAddKeyframe={() => void addKeyframe(row)}
+                      />
+                    ),
+                  )}
+                </div>
               ))}
+              {hasTextLayer && (
+                <button className="ghost motion-add-animator" onClick={() => void addAnimator()}>
+                  <Plus size={12} />
+                  <span>Add animator</span>
+                </button>
+              )}
               <p className="muted motion-hint">
                 Values are read at the playhead. Keyframe times are relative to the clip's start, so animation
                 travels with the clip.
@@ -485,12 +817,12 @@ export function MotionWorkspace() {
           Keyframes
           {selectedKeyframe !== null && selection !== null && (
             <span className="motion-kf-inspector">
-              <span className="muted">{ROWS.find((r) => r.param === selection.param)?.label}</span>
+              <span className="muted">{rowsByKey.get(selection.rowKey)?.label}</span>
               <span className="timecode">{selection.atSeconds.toFixed(2)}s</span>
               <select
                 aria-label="Keyframe easing"
                 value={selectedKeyframe.ease}
-                onChange={(e) => void setKeyframeEase(selection.param, selection.atSeconds, e.target.value)}
+                onChange={(e) => void setKeyframeEase(selection.rowKey, selection.atSeconds, e.target.value)}
               >
                 {(EASES as readonly string[]).includes(selectedKeyframe.ease) ? null : (
                   <option value={selectedKeyframe.ease}>
@@ -507,7 +839,7 @@ export function MotionWorkspace() {
                 className="ghost"
                 aria-label="Delete keyframe"
                 title="Delete the selected keyframe (Delete)"
-                onClick={() => void deleteKeyframe(selection.param, selection.atSeconds)}
+                onClick={() => void deleteKeyframe(selection.rowKey, selection.atSeconds)}
               >
                 <Trash2 size={13} />
               </button>
@@ -523,9 +855,9 @@ export function MotionWorkspace() {
             </p>
           ) : (
             animatedRows.map((row) => {
-              const anim = animByParam.get(row.param)!;
+              const anim = animByKey.get(row.key)!;
               return (
-                <div className="motion-lane-row" key={row.param}>
+                <div className="motion-lane-row" key={row.key}>
                   <span className="motion-lane-label">{row.label}</span>
                   <div className="motion-lane" role="group" aria-label={`${row.label} keyframes`}>
                     {playheadPct !== null && (
@@ -534,12 +866,12 @@ export function MotionWorkspace() {
                     {anim.keyframes.map((k) => {
                       const dragging =
                         drag !== null &&
-                        drag.param === row.param &&
+                        drag.rowKey === row.key &&
                         Math.abs(drag.fromSeconds - k.atSeconds) < KEYFRAME_EPSILON;
                       const at = dragging ? drag.atSeconds : k.atSeconds;
                       const isSelected =
                         selection !== null &&
-                        selection.param === row.param &&
+                        selection.rowKey === row.key &&
                         Math.abs(selection.atSeconds - k.atSeconds) < KEYFRAME_EPSILON;
                       return (
                         <button
@@ -549,8 +881,8 @@ export function MotionWorkspace() {
                           aria-label={`${row.label} keyframe at ${k.atSeconds.toFixed(2)}s`}
                           aria-pressed={isSelected}
                           title={`${fmt(k.value)}${row.unit} · ${EASE_LABELS[k.ease] ?? k.ease} — drag to retime`}
-                          onMouseDown={(e) => startDrag(e, row.param, k.atSeconds)}
-                          onClick={() => setSelection({ param: row.param, atSeconds: k.atSeconds })}
+                          onMouseDown={(e) => startDrag(e, row.key, k.atSeconds)}
+                          onClick={() => setSelection({ rowKey: row.key, atSeconds: k.atSeconds })}
                         />
                       );
                     })}
@@ -650,6 +982,42 @@ function PropertyRow({
       >
         {animated ? <Diamond size={12} /> : <Plus size={12} />}
       </button>
+    </div>
+  );
+}
+
+/**
+ * A row whose value is one of a fixed set (shape kind, selector units,
+ * selector shape). These are not numbers, so they have no stopwatch — the
+ * animation core drives numeric effect params only.
+ */
+function ChoiceRow({
+  row,
+  value,
+  busy,
+  onCommit,
+}: {
+  row: Row;
+  value: string;
+  busy: boolean;
+  onCommit: (next: string) => void;
+}) {
+  return (
+    <div className="motion-row motion-row-choice">
+      <span className="motion-stopwatch-spacer" />
+      <span className="motion-row-label">{row.label}</span>
+      <select
+        aria-label={row.label}
+        value={value}
+        disabled={busy}
+        onChange={(e) => onCommit(e.target.value)}
+      >
+        {(row.choices ?? []).map((choice) => (
+          <option key={choice} value={choice}>
+            {choice.replace(/_/g, ' ')}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }

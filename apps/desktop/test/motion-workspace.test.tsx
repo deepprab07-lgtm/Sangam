@@ -199,7 +199,7 @@ afterEach(() => {
 describe('MotionWorkspace', () => {
   it('shows an honest empty state when nothing is selected', async () => {
     await renderWorkspace(null);
-    expect(await screen.findByText('Select a clip in the Edit timeline to animate it.')).toBeTruthy();
+    expect(await screen.findByText(/Select a clip in the Edit timeline to animate it/)).toBeTruthy();
     expect(screen.getByText(/Nothing animated on this clip yet|No clip selected/)).toBeTruthy();
     // No property rows without a clip.
     expect(screen.queryByLabelText('Opacity')).toBeNull();
