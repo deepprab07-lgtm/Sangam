@@ -97,6 +97,31 @@ const HUE_CURVE_PARAMS: ParamSpec[] = (['sat', 'hue', 'luma'] as const).flatMap(
 
 export const EFFECT_CATALOG: readonly EffectSpec[] = [
   {
+    // Hand-written, not a `.sgfx` manifest, since the eight corners have to be
+    // solved into a homography before anything can be emitted and the manifest
+    // format deliberately has no arithmetic.
+    type: 'distort.corner_pin',
+    name: 'Corner Pin',
+    category: 'distort',
+    purpose:
+      'Drags the four corners independently — a perspective warp. THIS IS THE RECEIVER FOR ' +
+      'TRACKING DATA: a planar track writes these eight numbers to paste a layer onto a moving ' +
+      'surface (a phone screen, a wall, a billboard). NOTE: built on `remap` fed by two ' +
+      '`geq`-generated maps, because `perspective` is GPL-only and absent from every shipped ' +
+      'build. remap fetches with NEAREST-NEIGHBOUR integer coordinates where perspective ' +
+      'interpolated bilinearly, so a steep warp aliases along high-contrast edges.',
+    params: [
+      { id: 'x0', type: 'number', min: -1, max: 2, default: 0, purpose: 'Top-left, fraction of the width' },
+      { id: 'y0', type: 'number', min: -1, max: 2, default: 0, purpose: 'Top-left, fraction of the height' },
+      { id: 'x1', type: 'number', min: -1, max: 2, default: 1, purpose: 'Top-right' },
+      { id: 'y1', type: 'number', min: -1, max: 2, default: 0, purpose: 'Top-right' },
+      { id: 'x2', type: 'number', min: -1, max: 2, default: 0, purpose: 'Bottom-left' },
+      { id: 'y2', type: 'number', min: -1, max: 2, default: 1, purpose: 'Bottom-left' },
+      { id: 'x3', type: 'number', min: -1, max: 2, default: 1, purpose: 'Bottom-right' },
+      { id: 'y3', type: 'number', min: -1, max: 2, default: 1, purpose: 'Bottom-right' },
+    ],
+  },
+  {
     type: 'color.basic',
     name: 'Basic Correction',
     category: 'color',

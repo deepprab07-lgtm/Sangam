@@ -142,7 +142,15 @@ describe('effect catalogue', () => {
 
   it('carries a manifest ffmpegNote into the purpose, where a reader will see it', () => {
     // A caveat nobody reads is a caveat somebody discovers in an export.
-    expect(effectSpec('distort.corner_pin')?.purpose).toMatch(/baked at the clip midpoint/);
     expect(effectSpec('blur.motion_smear')?.purpose).toMatch(/NOT a directional motion blur/);
+    expect(effectSpec('blur.box')?.purpose).toMatch(/NOT bit-compatible/);
+  });
+
+  it('states corner pin\'s interpolation cost, which is not a manifest note', () => {
+    // Hand-written effects have no `ffmpegNote` field to fold in, so the
+    // caveat has to be part of `purpose` itself or it reaches nobody. This one
+    // matters: `remap` fetches nearest-neighbour where the GPL `perspective`
+    // interpolated, and a tracking receiver is exactly where that shows.
+    expect(effectSpec('distort.corner_pin')?.purpose).toMatch(/NEAREST-NEIGHBOUR/);
   });
 });

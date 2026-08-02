@@ -556,20 +556,23 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
   `.CMD` that `spawn` will not run. **Still unexercised: native MENUS, native
   file dialogs, window chrome and HiDPI** — the smokes drive the renderer and
   the IPC bridge, not the OS chrome around them.
-- **`distort.corner_pin` does nothing in a shipped build.** `perspective` needs
-  `--enable-gpl`, so it is not there. It no longer kills the render: a manifest
-  declares `requiresFilter`, `applyFilterCaps()` probes once at boot, and an
-  effect whose filter is absent emits nothing and is named in `check_health`
-  as `effectsUnavailable`. Four siblings were replaced outright on 2 Aug 2026
-  (`color.basic` and `color.hsl_secondary` off `eq`, `blur.box` off `boxblur`,
-  `noise.remove` off `hqdn3d`, and the spotlight example). This one is left
-  because its replacement is real work: `remap` fed by two `geq`-generated
-  displacement maps — proven, byte-exact on identity and max 1 on a gradient,
-  but NEAREST-NEIGHBOUR where `perspective` is bilinear, and needing the
-  homography solved in TypeScript. **The gate FAILS OPEN until probed**, so a
-  test or a script that never called `applyFilterCaps()` behaves exactly as
-  before; treating unknown as missing would disable effects everywhere that
-  forgot to ask.
+- **No effect names a GPL-only filter any more** (2 Aug 2026): `color.basic`
+  and `color.hsl_secondary` off `eq`, `blur.box` off `boxblur`, `noise.remove`
+  off `hqdn3d`, `distort.corner_pin` off `perspective`, and the spotlight
+  example. The whole effect library renders on the LGPL build the product
+  ships, and `render.test.ts`'s sweep proves it when pointed there with
+  `SANGAM_FFMPEG`. **Corner pin is NEAREST-NEIGHBOUR now** — `remap` fetches at
+  integer coordinates where `perspective` interpolated — so a steep warp
+  aliases along hard edges. Said in the catalogue, since it is the one thing a
+  tracking receiver notices.
+- The `requiresFilter` gate stays as the net for the next one: an effect
+  declares the filter it cannot live without, `applyFilterCaps()` probes once
+  at boot, and a build without it emits nothing and is named in `check_health`
+  as `effectsUnavailable` rather than killing the graph. Nothing declares it
+  today, so it is covered by a manifest registered in the test. **It FAILS OPEN
+  until probed** — a script that never called `applyFilterCaps()` behaves
+  exactly as before, because treating unknown as missing would disable effects
+  everywhere that forgot to ask.
 - The ai-worker ships as Python SOURCE in `resources/ai-worker/src`, so an
   installed copy carries readable `.py` files. Freezing it would cost a second
   interpreter per platform and break the `pip install` upgrade path.

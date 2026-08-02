@@ -274,7 +274,10 @@ describe('.sgfx safety', () => {
 describe('.sgfx effects actually change the picture', () => {
   it('every built-in is registered and compiles at its defaults', () => {
     // A default-state manifest that throws is an effect nobody can add.
-    for (const id of ['blur.gaussian', 'stylize.mosaic', 'channel.invert', 'distort.corner_pin']) {
+    // corner_pin used to be here; it is hand-written now, because its eight
+    // corners have to be solved into a homography and a manifest has no
+    // arithmetic. `catalog.test.ts` still asserts it is in the catalogue.
+    for (const id of ['blur.gaussian', 'stylize.mosaic', 'channel.invert', 'distort.lens']) {
       expect(sgfxById(id)).toBeDefined();
     }
   });

@@ -226,54 +226,6 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
     ffmpeg: [{ when: { param: 'k1', ne: 0 }, filter: 'lenscorrection=k1=${k1}:k2=${k2}' }],
   },
   {
-    id: 'distort.corner_pin',
-    name: 'Corner Pin',
-    category: 'distort',
-    // The only effect still on a GPL-only filter. Declaring it means a user
-    // whose build lacks `perspective` gets an effect that does nothing and is
-    // reported by name, rather than a render that dies.
-    requiresFilter: 'perspective',
-    purpose:
-      'Drags the four corners independently — a perspective warp. THIS IS THE RECEIVER FOR ' +
-      'TRACKING DATA: a planar track writes these eight numbers to paste a layer onto a moving ' +
-      'surface (a phone screen, a wall, a billboard).',
-    params: [
-      spec('x0', 'number', 'Top-left, fraction of the width', { min: -1, max: 2, default: 0 }),
-      spec('y0', 'number', 'Top-left, fraction of the height', { min: -1, max: 2, default: 0 }),
-      spec('x1', 'number', 'Top-right', { min: -1, max: 2, default: 1 }),
-      spec('y1', 'number', 'Top-right', { min: -1, max: 2, default: 0 }),
-      spec('x2', 'number', 'Bottom-left', { min: -1, max: 2, default: 0 }),
-      spec('y2', 'number', 'Bottom-left', { min: -1, max: 2, default: 1 }),
-      spec('x3', 'number', 'Bottom-right', { min: -1, max: 2, default: 1 }),
-      spec('y3', 'number', 'Bottom-right', { min: -1, max: 2, default: 1 }),
-    ],
-    ffmpeg: [
-      {
-        when: { param: 'x0', ne: -999 },
-        filter:
-          'perspective=x0=${x0}*W:y0=${y0}*H:x1=${x1}*W:y1=${y1}*H:' +
-          'x2=${x2}*W:y2=${y2}*H:x3=${x3}*W:y3=${y3}*H:sense=source:eval=init',
-      },
-    ],
-    ffmpegNote:
-      GPL_ONLY(
-        'perspective',
-        '`remap` fed by two `geq`-generated displacement maps — a route that has been PROVEN, not ' +
-          'guessed: push each destination pixel through the dest-to-source homography, write the ' +
-          'coordinates into two gray16le maps, let remap fetch. It stays one-in/one-out, so it fits ' +
-          'a clip chain, and geq builds the maps inside the same graph so the engine renders no ' +
-          'image files. Verified against the GPL original: identity is byte-exact, and a gradient — ' +
-          'which isolates geometry from interpolation — comes back mean 0.07, max 1. The one real ' +
-          'deficit is that remap is NEAREST-NEIGHBOUR where perspective is bilinear, so edges ' +
-          'alias; on a tracking receiver that matters and is the reason this is a deliberate piece ' +
-          'of work rather than a swap. It also needs the homography solved in TypeScript, which no ' +
-          'manifest can express',
-      ) +
-      'Separately, eval=init — the corners are read once when the graph is built, so an ANIMATED ' +
-      'corner pin is baked at the clip midpoint on export. Tracking will need the GPU path or a ' +
-      'per-frame graph.',
-  },
-  {
     id: 'distort.flip',
     name: 'Flip',
     category: 'distort',

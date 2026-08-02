@@ -455,6 +455,128 @@ function hslSecondaryBuild(effect: Effect, opts: EffectBuildOptions): EffectBuil
 }
 
 /* ------------------------------------------------------------------------ */
+/* Corner pin — a perspective warp without the GPL `perspective` filter      */
+/* ------------------------------------------------------------------------ */
+
+/** The eight coefficients of a projective map, `w = g·u + h·v + 1`. */
+interface Homography {
+  a: number; b: number; c: number;
+  d: number; e: number; f: number;
+  g: number; h: number;
+}
+
+/**
+ * The projective map taking the UNIT SQUARE to an arbitrary quad — Heckbert's
+ * "Fundamentals of Texture Mapping and Image Warping", §3.4.
+ *
+ * Corners arrive in this project's param order (top-left, top-right,
+ * bottom-left, bottom-right) and are reordered here to the (0,0) (1,0) (1,1)
+ * (0,1) circuit the derivation assumes. Getting that order wrong produces a
+ * picture that is warped, plausible and mirrored, which no tolerance check
+ * would call a failure — hence the reorder is explicit rather than clever.
+ */
+function squareToQuad(
+  x0: number, y0: number, x1: number, y1: number,
+  x2: number, y2: number, x3: number, y3: number,
+): Homography {
+  // (0,0)→TL, (1,0)→TR, (1,1)→BR, (0,1)→BL.
+  const [q0x, q0y] = [x0, y0];
+  const [q1x, q1y] = [x1, y1];
+  const [q2x, q2y] = [x3, y3];
+  const [q3x, q3y] = [x2, y2];
+
+  const sx = q0x - q1x + q2x - q3x;
+  const sy = q0y - q1y + q2y - q3y;
+
+  // A parallelogram has no perspective term; the general branch divides by a
+  // determinant that is zero here, so it gets the affine form instead.
+  if (Math.abs(sx) < 1e-12 && Math.abs(sy) < 1e-12) {
+    return {
+      a: q1x - q0x, b: q2x - q1x, c: q0x,
+      d: q1y - q0y, e: q2y - q1y, f: q0y,
+      g: 0, h: 0,
+    };
+  }
+
+  const dx1 = q1x - q2x;
+  const dy1 = q1y - q2y;
+  const dx2 = q3x - q2x;
+  const dy2 = q3y - q2y;
+  const den = dx1 * dy2 - dx2 * dy1;
+  const g = (sx * dy2 - dx2 * sy) / den;
+  const h = (dx1 * sy - sx * dy1) / den;
+  return {
+    a: q1x - q0x + g * q1x, b: q3x - q0x + h * q3x, c: q0x,
+    d: q1y - q0y + g * q1y, e: q3y - q0y + h * q3y, f: q0y,
+    g, h,
+  };
+}
+
+const CORNER_DEFAULTS: Readonly<Record<string, number>> = {
+  x0: 0, y0: 0, x1: 1, y1: 0, x2: 0, y2: 1, x3: 1, y3: 1,
+};
+
+/**
+ * Corner pin, built on `remap` and `geq` instead of `perspective`.
+ *
+ * `perspective` is compiled into libavfilter only under `--enable-gpl`, which
+ * Doc 02 §7 forbids, so this effect could not render for a single user — and a
+ * missing filter does not degrade, it fails the parse of the whole graph.
+ * `remap` and `geq` are both LGPL and present in the shipping build.
+ *
+ * HOW: `remap` takes two maps that say, for each destination pixel, which
+ * source pixel to fetch. `geq` generates both inside the same graph, so the
+ * engine renders no image files and this stays a one-in/one-out step that fits
+ * an ordinary clip chain. The maps are `gray16le`, which holds a coordinate up
+ * to 65535 — every raster this product will meet.
+ *
+ * The map is the unit-square→quad homography directly, with no inversion,
+ * because `sense=source` meant the corners describe a quad IN THE SOURCE that
+ * is stretched to fill the output: destination (u,v) reads from quad(u,v).
+ *
+ * THE ONE HONEST DEFICIT: `remap` fetches with nearest-neighbour integer
+ * coordinates where `perspective` interpolated bilinearly, so a steep warp
+ * aliases along high-contrast edges. Reported in the catalogue rather than
+ * left to be discovered.
+ */
+function cornerPinBuild(effect: Effect, opts: EffectBuildOptions): EffectBuild {
+  const p = (k: string): number => numOrDefault(effect.params, k, CORNER_DEFAULTS[k]!);
+  const [x0, y0, x1, y1, x2, y2, x3, y3] =
+    ['x0', 'y0', 'x1', 'y1', 'x2', 'y2', 'x3', 'y3'].map(p) as [
+      number, number, number, number, number, number, number, number,
+    ];
+  // Identity: the quad IS the frame, so warping would cost a full remap to
+  // reproduce the input. Emit nothing.
+  const identity = (['x0', 'y0', 'x1', 'y1', 'x2', 'y2', 'x3', 'y3'] as const).every(
+    (k) => Math.abs(p(k) - CORNER_DEFAULTS[k]!) < 1e-9,
+  );
+  if (identity) return empty();
+
+  const m = squareToQuad(x0, y0, x1, y1, x2, y2, x3, y3);
+  const n = (v: number): string => v.toFixed(8);
+  // The projective denominator, written once and shared by both maps.
+  const w = `(${n(m.g)}*(X/W)+${n(m.h)}*(Y/H)+1)`;
+  const mapX = `clip(round(W*(${n(m.a)}*(X/W)+${n(m.b)}*(Y/H)+${n(m.c)})/${w}),0,W-1)`;
+  const mapY = `clip(round(H*(${n(m.d)}*(X/W)+${n(m.e)}*(Y/H)+${n(m.f)})/${w}),0,H-1)`;
+
+  const L = `cp_${effect.id}_${opts.scope}`;
+  // The source branch is pinned to a COLOUR format, and that is not tidiness.
+  // The two map branches begin `format=gray16le`, and ffmpeg resolves formats
+  // backwards through `split` — so without this the grey constraint propagates
+  // to the split's input and the picture comes out MONOCHROME. It survived
+  // every numeric check because the comparison was against a reference that
+  // had been warped identically; it took looking at the frame to see the
+  // colour had gone.
+  const step =
+    `split=3[${L}s][${L}x][${L}y];` +
+    `[${L}s]format=yuva444p[${L}ss];` +
+    `[${L}x]format=gray16le,geq=lum='${mapX}'[${L}xx];` +
+    `[${L}y]format=gray16le,geq=lum='${mapY}'[${L}yy];` +
+    `[${L}ss][${L}xx][${L}yy]remap=fill=black`;
+  return { steps: [step], luts: [] };
+}
+
+/* ------------------------------------------------------------------------ */
 /* Ultra Key (Doc 01 §4.6)                                                  */
 /* ------------------------------------------------------------------------ */
 
@@ -958,6 +1080,11 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
       return { steps: wheelsFilters(effect), luts: [] };
     case 'color.hsl_secondary':
       return hslSecondaryBuild(effect, opts);
+    // Hand-written rather than a manifest because the eight corners have to be
+    // solved into a homography first, and the manifest format has no
+    // arithmetic — by design, so a filtergraph injection stays impossible.
+    case 'distort.corner_pin':
+      return cornerPinBuild(effect, opts);
     case 'color.vignette':
       return { steps: vignetteFilters(effect), luts: [] };
     case 'key.ultra':

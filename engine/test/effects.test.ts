@@ -4,7 +4,7 @@
  * coverage lives in render.test.ts.
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Effect } from '@sangam/formats';
 import {
   animatedEffectPlan,
@@ -21,6 +21,7 @@ import {
 import { buildEncodeArgs } from '../src/render/ffmpeg.js';
 import { effectSpec } from '../src/render/catalog.js';
 import { declinedEffects, setFilterCaps } from '../src/render/filter-caps.js';
+import { registerSgfx } from '../src/render/sgfx-registry.js';
 
 const fx = (type: string, params: Effect['params']): Effect => ({ id: 'fx_t', type, params });
 
@@ -275,20 +276,34 @@ describe('buildEffect — color.hsl_secondary', () => {
 /* ------------------------------------------------------------------------ */
 
 describe('an effect whose filter this build lacks declines, and says so', () => {
+  // No SHIPPED effect declares `requiresFilter` any more — corner_pin was the
+  // last, and porting it off `perspective` retired it. The gate is a net for
+  // the next GPL-only filter somebody reaches for, so it is tested against a
+  // manifest registered here rather than left uncovered until it is needed.
+  const GATED = {
+    id: 'test.needs_missing_filter',
+    name: 'Gated',
+    category: 'stylize' as const,
+    purpose: 'Test fixture: declares a filter no build has',
+    params: [{ id: 'amount', type: 'number' as const, min: 0, max: 1, default: 1, purpose: 'x' }],
+    ffmpeg: [{ when: { param: 'amount', gt: 0 }, filter: 'nosuchfilter=x=${amount}' }],
+    requiresFilter: 'nosuchfilter',
+  };
+  beforeAll(() => registerSgfx(GATED, 'test'));
   afterEach(() => setFilterCaps(null));
 
   it('emits nothing, and records which filter was missing', () => {
     // A missing filter is not a degraded effect: ffmpeg fails to parse the
     // WHOLE graph, so one unavailable filter kills a frame that was otherwise
-    // fine. `perspective` is GPL-only and absent from every shipped build.
+    // fine.
     setFilterCaps(['scale', 'overlay', 'lutyuv']);
-    expect(effectFilters(fx('distort.corner_pin', { x0: 0.1 }))).toEqual([]);
-    expect(declinedEffects()).toEqual({ 'distort.corner_pin': 'perspective' });
+    expect(effectFilters(fx(GATED.id, { amount: 1 }))).toEqual([]);
+    expect(declinedEffects()).toEqual({ [GATED.id]: 'nosuchfilter' });
   });
 
   it('emits normally when the build does have it', () => {
-    setFilterCaps(['perspective', 'scale']);
-    expect(effectFilters(fx('distort.corner_pin', { x0: 0.1 }))[0]).toContain('perspective=');
+    setFilterCaps(['nosuchfilter', 'scale']);
+    expect(effectFilters(fx(GATED.id, { amount: 1 }))[0]).toContain('nosuchfilter=');
     expect(declinedEffects()).toEqual({});
   });
 
@@ -298,7 +313,7 @@ describe('an effect whose filter this build lacks declines, and says so', () => 
     // "missing" would silently disable effects everywhere that forgot to ask,
     // which is a worse failure than the one this fixes.
     setFilterCaps(null);
-    expect(effectFilters(fx('distort.corner_pin', { x0: 0.1 }))[0]).toContain('perspective=');
+    expect(effectFilters(fx(GATED.id, { amount: 1 }))[0]).toContain('nosuchfilter=');
     expect(declinedEffects()).toEqual({});
   });
 

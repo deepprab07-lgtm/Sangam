@@ -1871,3 +1871,32 @@ changelog written from commit subjects would lose.
     introduced a hang. It was a stray `ffmpeg` left behind by a diagnostic
     `Start-Job` that `Stop-Job` does not kill. Re-run clean: 9.9 s. **Kill the
     children before blaming the code.**
+- **2026-08-02 (corner pin): the last GPL-only filter is gone, and the bug that
+  mattered was invisible to every number.** `distort.corner_pin` is built on
+  `remap` fed by two `geq`-generated maps instead of `perspective`, so the whole
+  effect library now renders on the build users get.
+  - It moved from a `.sgfx` manifest to hand-written TypeScript, because the
+    eight corners have to be solved into a unit-square→quad homography
+    (Heckbert §3.4, with the affine branch for a parallelogram) and the manifest
+    format deliberately has no arithmetic. No inversion is needed: `sense=source`
+    meant the corners describe a quad IN THE SOURCE stretched to fill the
+    output, so destination (u,v) reads from quad(u,v) directly.
+  - **The picture came out MONOCHROME, and nothing numeric said so.** The two
+    map branches start `format=gray16le`, ffmpeg resolves formats backwards
+    through `split`, and the grey constraint reached the source. Every
+    comparison still "passed" because both sides were warped identically and the
+    error read as interpolation cost — mean 19 on real footage, which is exactly
+    what a plausible nearest-vs-bilinear penalty looks like. It took putting the
+    two frames side by side and looking. Pinning the source branch to
+    `yuva444p` fixed it and the error fell to ~3.2.
+  - Separating misregistration from interpolation needed the right SOURCE, not
+    a tighter tolerance: on a gradient both look identical, and on a night scene
+    both look terrible. `smptebars` — big flat blocks, hard edges — settles it,
+    because a geometry error moves whole blocks: 3.5% of pixels grossly
+    different is edge aliasing, not displacement.
+  - The honest deficit, now in the catalogue rather than a commit message:
+    `remap` fetches at integer coordinates, so a steep warp aliases where
+    `perspective` interpolated.
+  - Also recorded: a PowerShell index-surgery attempt truncated
+    `sgfx-builtin.ts` to zero bytes mid-edit. `git checkout --` restored it.
+    **Edit source files with an editor, not with string offsets.**
