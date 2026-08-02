@@ -100,6 +100,22 @@ linux:
   # pipeline, where the download is expected.
 
 win:
+  # Drawn, not downloaded: `node scripts/make-icon.mjs` regenerates it, and that
+  # script IS the artwork (Doc 04's zero-cost asset manifest). Without this line
+  # electron-builder logs "default Electron icon is used".
+  #
+  # IT DOES NOT REACH Sangam.exe ITSELF, and the warning going away hides that.
+  # Stamping an icon into the exe is rcedit's job, rcedit rides on
+  # `signAndEditExecutable` below, and that is off — verified by turning it on:
+  # the build dies unpacking winCodeSign's macOS symlinks, exactly as the
+  # comment there predicts. So the packed exe keeps Electron's atom until
+  # someone enables Developer Mode. Checked by extracting the icon from the
+  # built exe rather than trusting the absence of a warning.
+  #
+  # What this line DOES reach: the NSIS installer and the shortcuts it writes.
+  # The running window and its taskbar button are set separately, in
+  # electron/main.cjs, which needs no rcedit.
+  icon: build/icon.ico
   target:
     # `zip` is a PORTABLE build: the unpacked app, archived. Unzip and run
     # Sangam.exe — no installer, nothing written to the registry, nothing to

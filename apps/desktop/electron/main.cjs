@@ -64,6 +64,28 @@ const { app, BrowserWindow, dialog, ipcMain } = electron;
 
 const { pickHostFlavour, hostModuleUrl } = require('./host-flavour.cjs');
 const { secondInstanceNotice } = require('./single-instance.cjs');
+const { existsSync } = require('node:fs');
+
+/**
+ * The window icon, or undefined to let Electron use its own.
+ *
+ * Resolved at CALL time from two places, which is the pattern every other
+ * resource in this app had to learn: `build/` in a checkout, and beside the
+ * packed app in an installed copy. Computing it once at module load lands
+ * inside the asar the moment it is packed, which is the bug ffmpeg, the fonts
+ * and the ai-worker each shipped.
+ *
+ * Returns undefined rather than a missing path — Electron draws its default
+ * for undefined and logs nothing, but a path that does not exist is an error
+ * on some platforms.
+ */
+function iconPath() {
+  const candidates = [
+    path.join(__dirname, '..', 'build', 'icon.ico'),
+    path.join(process.resourcesPath ?? '', 'build', 'icon.ico'),
+  ];
+  return candidates.find((p) => p.length > 0 && existsSync(p));
+}
 
 const HOST_DIRS = {
   builtDir: path.join(__dirname, '..', 'dist', 'host'),
@@ -401,6 +423,16 @@ async function main() {
     height: 950,
     backgroundColor: '#0E0F12',
     show: false,
+    // Set here as well as in electron-builder.yml, because the two reach
+    // DIFFERENT things and only this one works today. electron-builder stamps
+    // the icon into Sangam.exe with rcedit, which rides on
+    // `signAndEditExecutable` — and that is off, because turning it on makes
+    // the build fail on an ordinary Windows account (verified: the winCodeSign
+    // archive contains macOS symlinks and unpacking them needs a privilege a
+    // normal user does not hold). So the packed exe keeps Electron's atom until
+    // someone enables Developer Mode. This line is what the WINDOW and the
+    // running app's taskbar button use, and it needs none of that.
+    icon: iconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
