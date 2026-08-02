@@ -111,12 +111,31 @@ const host = spawn(
 const vite = spawn(process.execPath, [viteBin], { cwd: appDir, stdio: 'inherit' });
 
 let shuttingDown = false;
+
+/**
+ * Stop one child and everything it started.
+ *
+ * `child.kill()` on Windows terminates only the process we spawned — vite's
+ * esbuild service and any ffmpeg the host has in flight are grandchildren and
+ * survive it, which is how port 5175 ends up still held after Ctrl+C and the
+ * next `dev:all` reports "engine host is not running". `taskkill /T` takes the
+ * tree. On POSIX the plain kill is right and the process group unwinds itself.
+ */
+function killTree(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    const killed = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    // taskkill is absent from a stripped PATH often enough to be worth the
+    // fallback; a direct kill is still better than leaving it running.
+    if (killed.error === undefined && killed.status === 0) return;
+  }
+  child.kill();
+}
+
 function shutdown(code) {
   if (shuttingDown) return;
   shuttingDown = true;
-  for (const child of [host, vite]) {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-  }
+  for (const child of [host, vite]) killTree(child);
   process.exitCode = code;
 }
 

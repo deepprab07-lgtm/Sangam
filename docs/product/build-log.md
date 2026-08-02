@@ -1569,3 +1569,24 @@ changelog written from commit subjects would lose.
   - Why nobody noticed: **`vitest` does not typecheck**, and CI runs only on
     `main` and pull requests, so a long-lived feature branch never built. 1372
     tests were green against code that could not be built.
+- **2026-08-02 (Windows, part two): CI on the platform the product is for.**
+  Prabhdeep develops on Windows 11 Pro — Linux is not the port target, it is
+  the accident. So the Linux-only CI matrix was the actual defect behind the
+  nine failures, not the fixtures.
+  - A `windows-latest` job now runs `pnpm -r build`, `pnpm -r test` and the
+    golden frames, with chocolatey's `ffmpeg-full` (the gyan.dev build, which
+    carries libzimg so the colour pipeline is exercised rather than degrading
+    to identity). **Never executed from here** — it is written from the
+    documented action set and the first run is its first run.
+  - `dev:all` now kills the process TREE on Windows (`taskkill /T`). A plain
+    `child.kill()` reaps only the process we spawned, leaving vite's esbuild
+    service and any in-flight ffmpeg holding port 5175 — which presents as
+    "engine host is not running" on the *next* run, several minutes later.
+  - Two Windows 11 traps documented in getting-started: `python` resolving to
+    the Microsoft Store alias (exit code 9009), and the 260-character path
+    limit during install or packaging.
+  - Coverage holes named rather than left silent: three cases still skip on
+    win32 — the ffmpeg-timeout kill (its stub ffmpeg is a `#!/bin/sh` script)
+    and two `rust-frames` cases that make a binary non-executable with
+    `chmod`. All three test Unix mechanisms, but the first covers real product
+    behaviour that is therefore unexercised on the primary platform.

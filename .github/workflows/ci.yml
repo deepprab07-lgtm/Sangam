@@ -26,6 +26,37 @@ jobs:
       - run: pnpm -r build
       - run: pnpm -r test
 
+  windows:
+    name: TypeScript on Windows (the primary target platform)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Chocolatey's ffmpeg-full is the gyan.dev build: it carries libzimg
+      # (so the colour pipeline is exercised rather than degrading to
+      # identity) and libfreetype for drawtext.
+      - name: Install ffmpeg
+        run: choco install ffmpeg-full --no-progress -y
+      - name: Show what ffmpeg CI resolved
+        run: |
+          ffmpeg -hide_banner -version
+          ffmpeg -hide_banner -filters | Select-String zscale
+        shell: pwsh
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # BUILD, not just test: vitest transpiles without typechecking, so a
+      # break in a shared contract is green in every test and fails only here.
+      - run: pnpm -r build
+      - run: pnpm -r test
+      # Path separators, drive letters and `pathToFileURL` are exactly what a
+      # Linux-only run cannot see. Nine such failures shipped undetected
+      # because this job did not exist.
+      - name: Golden frames
+        run: node goldens/run.mjs
+
   packaging:
     name: Packaging (built host, ffmpeg licence)
     runs-on: ubuntu-latest
