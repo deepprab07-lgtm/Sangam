@@ -57,9 +57,14 @@ impl Service {
     }
 
     fn request(&mut self, id: u64, path: &str, at: f64, width: u32) -> Result<(Value, Vec<u8>)> {
-        self.round_trip(&format!(
-            r#"{{"id":{id},"path":"{path}","at":{at},"width":{width}}}"#
-        ))
+        // Serialized, not interpolated. The line is JSON, and a caller that
+        // hands this a raw `C:\Users\...` would otherwise produce a string
+        // containing `\U` — not a valid escape, so the service rejects the
+        // whole request and every later assertion misreports a fixture problem
+        // as a renderer one. The raw-line tests keep using `round_trip`.
+        self.round_trip(
+            &serde_json::json!({ "id": id, "path": path, "at": at, "width": width }).to_string(),
+        )
     }
 
     /// Close stdin and assert clean exit.
@@ -73,8 +78,8 @@ impl Service {
 
 #[test]
 fn serves_framed_responses_with_cli_parity() -> Result<()> {
-    let a = media_a().to_str().unwrap();
-    let b = media_b().to_str().unwrap();
+    let a = &common::json_path(media_a());
+    let b = &common::json_path(media_b());
     let mut svc = Service::spawn(&[])?;
 
     // Three requests: two media, one repeat (the repeat reuses A's decoder).
@@ -119,7 +124,7 @@ fn serves_framed_responses_with_cli_parity() -> Result<()> {
 
 #[test]
 fn omitted_width_serves_source_resolution() -> Result<()> {
-    let b = media_b().to_str().unwrap();
+    let b = &common::json_path(media_b());
     let mut svc = Service::spawn(&[])?;
     let (header, payload) =
         svc.round_trip(&format!(r#"{{"id":9,"path":"{b}","at":0.5}}"#))?;
@@ -132,8 +137,8 @@ fn omitted_width_serves_source_resolution() -> Result<()> {
 
 #[test]
 fn serves_compose_requests_over_the_same_framing() -> Result<()> {
-    let a = media_a().to_str().unwrap().to_owned();
-    let c = media_c().to_str().unwrap().to_owned();
+    let a = common::json_path(media_a());
+    let c = common::json_path(media_c());
     let mut svc = Service::spawn(&[])?;
 
     // Two layers, rect crop + rounded corners + feather on the top one, at a
@@ -204,7 +209,7 @@ fn compose_of_one_full_frame_layer_equals_the_decoded_frame() -> Result<()> {
     // The degenerate composition (one layer, output = source size, no crop)
     // must be a pass-through of the decoded frame — same bytes the milestone-1
     // frame request serves, which is itself CLI-parity-checked above.
-    let b = media_b().to_str().unwrap().to_owned();
+    let b = common::json_path(media_b());
     let mut svc = Service::spawn(&[])?;
     let (header, composed) = svc.round_trip(&format!(
         r#"{{"id":21,"compose":{{"width":320,"height":240,"layers":[{{"path":"{b}","at":0.5}}]}}}}"#
@@ -257,7 +262,7 @@ fn capabilities_reports_what_this_build_renders() -> Result<()> {
     );
 
     // The loop keeps serving after a capabilities request.
-    let a = media_a().to_str().unwrap();
+    let a = &common::json_path(media_a());
     let (header, payload) = svc.request(32, a, 1.0, 320)?;
     assert_eq!(header["ok"], Value::Bool(true));
     assert_eq!(payload, cli_frame(a, 1.0, 320)?);
@@ -266,7 +271,7 @@ fn capabilities_reports_what_this_build_renders() -> Result<()> {
 
 #[test]
 fn compose_with_effects_and_stills_rides_the_same_protocol() -> Result<()> {
-    let a = media_a().to_str().unwrap().to_owned();
+    let a = common::json_path(media_a());
     let mut svc = Service::spawn(&[])?;
 
     // A still PNG written here, so the whole non-video path is exercised over
@@ -290,7 +295,7 @@ fn compose_with_effects_and_stills_rides_the_same_protocol() -> Result<()> {
            {{"path":"{a}","at":1.0,"effects":[{{"type":"color.basic","params":{{"saturation":-100,"contrast":25}}}}]}},
            {{"path":"{}","kind":"still","fit":"none","transform":{{"x":40,"y":-20}}}}
         ]}}}}"#,
-        badge.to_str().unwrap()
+        common::json_path(&badge)
     )
     .replace('\n', "");
     let (header, payload) = svc.round_trip(&line)?;
@@ -350,7 +355,7 @@ fn compose_with_effects_and_stills_rides_the_same_protocol() -> Result<()> {
 
 #[test]
 fn round_trip_bench_100_sequential_requests() -> Result<()> {
-    let a = media_a().to_str().unwrap();
+    let a = &common::json_path(media_a());
     let mut svc = Service::spawn(&[])?;
     let n = 100u32;
 

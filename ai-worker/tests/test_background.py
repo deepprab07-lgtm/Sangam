@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import parse_json_stream
 from sangam_ai.background import mock_matte, parse_bg_color
 from sangam_ai.probe import probe_media
 
@@ -83,7 +84,7 @@ def test_estimate_only_returns_sane_eta_without_running(
         mock_env,
     )
     assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout)
+    payload = parse_json_stream(result.stdout)
     assert payload["backend"] == "mock"
     assert payload["mode"] == "blur"
     # 2 s source: sane means "positive and bounded", not wall-clock accurate.
@@ -101,7 +102,7 @@ def test_color_mode_puts_bg_color_in_corner_subject_in_center(
     out = tmp_path / "color.mp4"
     result = _run(["--input", str(small_video), "--output", str(out), "--mode", "color"], mock_env)
     assert result.returncode == 0, result.stderr
-    _assert_common_payload(json.loads(result.stdout), "color", out)
+    _assert_common_payload(parse_json_stream(result.stdout), "color", out)
 
     info = probe_media(str(out))
     assert abs(info.duration_seconds - 2.0) <= 0.2
@@ -126,7 +127,7 @@ def test_remove_mode_over_custom_bg_color_for_mp4(
         mock_env,
     )
     assert result.returncode == 0, result.stderr
-    _assert_common_payload(json.loads(result.stdout), "remove", out)
+    _assert_common_payload(parse_json_stream(result.stdout), "remove", out)
 
     frame = _first_frame_rgb(out)
     assert _close(_pixel(frame, 4, 4), (255, 0, 0)), _pixel(frame, 4, 4)
@@ -139,7 +140,7 @@ def test_remove_mode_writes_transparent_vp9_webm(
     out = tmp_path / "removed.webm"
     result = _run(["--input", str(small_video), "--output", str(out), "--mode", "remove"], mock_env)
     assert result.returncode == 0, result.stderr
-    _assert_common_payload(json.loads(result.stdout), "remove", out)
+    _assert_common_payload(parse_json_stream(result.stdout), "remove", out)
 
     info = probe_media(str(out))
     assert abs(info.duration_seconds - 2.0) <= 0.2
@@ -164,7 +165,7 @@ def test_blur_mode_keeps_size_and_duration(
         mock_env,
     )
     assert result.returncode == 0, result.stderr
-    _assert_common_payload(json.loads(result.stdout), "blur", out)
+    _assert_common_payload(parse_json_stream(result.stdout), "blur", out)
 
     info = probe_media(str(out))
     assert abs(info.duration_seconds - 2.0) <= 0.2
@@ -178,23 +179,53 @@ def test_unknown_mode_is_structured_error(
     out = tmp_path / "out.mp4"
     result = _run(["--input", str(small_video), "--output", str(out), "--mode", "sparkle"], mock_env)
     assert result.returncode == 1
-    error = json.loads(result.stderr)["error"]
+    error = parse_json_stream(result.stderr)["error"]
     assert error["code"] == "background.unknown_mode"
     assert not out.exists()
 
 
-def test_model_backend_without_rembg_is_backend_unavailable(
+def test_model_backend_never_silently_becomes_the_mock(
     small_video: Path, cli_env: dict[str, str], tmp_path: Path
 ) -> None:
+    """`SANGAM_BG_BACKEND=model` must either run the model or refuse by name.
+
+    Which half of this runs depends on the machine, and BOTH are real
+    contracts. The test used to assert only the first half, under the name
+    "without rembg" — a premise that is false on any machine where the GPU
+    extra is installed, which is this project's own target hardware. There it
+    did not skip: the model ran, exited 0, and the assertion `returncode == 1`
+    failed, reporting an installed dependency as a bug.
+
+    What must hold on every machine is the thing worth pinning: a run asked for
+    the model backend never quietly produces a mock matte and calls it success.
+    """
+    from sangam_ai.backends import rembg_bg
+
+    available, detail = rembg_bg.availability_detail()
+
     env = dict(cli_env)
     env["SANGAM_BG_BACKEND"] = "model"
     out = tmp_path / "model_out.mp4"
     result = _run(["--input", str(small_video), "--output", str(out), "--mode", "remove"], env)
-    assert result.returncode == 1
-    error = json.loads(result.stderr)["error"]
-    assert error["code"] == "backend.unavailable"
-    assert "pip install" in error["message"]
-    assert not out.exists()
+
+    if not available:
+        assert result.returncode == 1, f"rembg is unavailable ({detail}) but the run succeeded"
+        error = parse_json_stream(result.stderr)["error"]
+        assert error["code"] == "backend.unavailable"
+        assert "pip install" in error["message"]
+        assert not out.exists()
+        return
+
+    # rembg IS importable here, so the model backend is expected to do the work.
+    assert result.returncode == 0, result.stderr
+    payload = parse_json_stream(result.stdout)
+    # "model" is what the caller ASKS for; the payload names the backend that
+    # served it. The claim under test is that it is a real one — the mock is
+    # required to identify itself, and reports no inference device at all.
+    assert payload["backend"] != "mock", "asked for the model and silently got the mock"
+    assert payload["backend"] == "rembg"
+    assert "device" in payload
+    assert out.exists()
 
 
 def test_unknown_backend_env_is_structured_error(
@@ -206,13 +237,13 @@ def test_unknown_backend_env_is_structured_error(
         ["--input", str(small_video), "--output", str(tmp_path / "o.mp4"), "--mode", "color"], env
     )
     assert result.returncode == 1
-    assert json.loads(result.stderr)["error"]["code"] == "background.unknown_backend"
+    assert parse_json_stream(result.stderr)["error"]["code"] == "background.unknown_backend"
 
 
 def test_refuses_to_overwrite_input(small_video: Path, mock_env: dict[str, str]) -> None:
     result = _run(["--input", str(small_video), "--output", str(small_video), "--mode", "color"], mock_env)
     assert result.returncode == 1
-    assert json.loads(result.stderr)["error"]["code"] == "background.output_is_input"
+    assert parse_json_stream(result.stderr)["error"]["code"] == "background.output_is_input"
 
 
 def test_missing_input_is_structured_error(mock_env: dict[str, str], tmp_path: Path) -> None:
@@ -221,7 +252,7 @@ def test_missing_input_is_structured_error(mock_env: dict[str, str], tmp_path: P
         mock_env,
     )
     assert result.returncode == 1
-    assert json.loads(result.stderr)["error"]["code"] == "probe.not_found"
+    assert parse_json_stream(result.stderr)["error"]["code"] == "probe.not_found"
 
 
 def test_color_mode_streams_progress_lines_on_stderr(
@@ -264,7 +295,7 @@ def test_stride_runs_end_to_end_with_mock(
         mock_env,
     )
     assert result.returncode == 0, result.stderr
-    payload = json.loads(result.stdout)
+    payload = parse_json_stream(result.stdout)
     assert payload["stride"] == 3
     assert out.exists()
 
@@ -277,9 +308,9 @@ def test_bad_stride_and_model_are_structured_errors(
         ["--input", str(small_video), "--output", str(out), "--mode", "blur", "--stride", "0"], mock_env
     )
     assert bad_stride.returncode == 1
-    assert json.loads(bad_stride.stderr)["error"]["code"] == "background.bad_stride"
+    assert parse_json_stream(bad_stride.stderr)["error"]["code"] == "background.bad_stride"
     bad_model = _run(
         ["--input", str(small_video), "--output", str(out), "--mode", "blur", "--model", "huge"], mock_env
     )
     assert bad_model.returncode == 1
-    assert json.loads(bad_model.stderr)["error"]["code"] == "background.unknown_model"
+    assert parse_json_stream(bad_model.stderr)["error"]["code"] == "background.unknown_model"

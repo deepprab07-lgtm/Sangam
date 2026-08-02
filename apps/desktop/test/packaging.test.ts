@@ -19,7 +19,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import {
   applyFfmpegRuntime,
   bundleSearchDirs,
@@ -63,16 +63,42 @@ afterEach(async () => {
 });
 
 /**
- * A stand-in bundle: two shell scripts that answer `-version` with a chosen
- * configuration line. Enough to exercise resolution, classification and the
- * PATH prepend without a 100 MB download.
+ * The executable suffix the resolver builds filenames with. A bundle on
+ * Windows is `ffmpeg.exe`, and a fixture writing a bare `ffmpeg` is testing
+ * a filename that platform will never look for.
+ */
+const EXE = process.platform === 'win32' ? '.exe' : '';
+
+/**
+ * Can a stand-in binary actually be made to RUN here?
+ *
+ * On POSIX a shell script with a shebang is a perfectly good fake ffmpeg. On
+ * Windows nothing cheap is: a text file named `.exe` has no PE header so
+ * CreateProcess refuses it, `execFile` rejects `.cmd`/`.bat` outright since the
+ * 2024 argument-injection fix, and a copy of `node.exe` exits on `-version`.
+ *
+ * So the two assertions that need the binary to PRINT its configuration are
+ * POSIX-only. That is deliberately NOT a hole on the primary platform: every
+ * claim those tests make that does not require execution is asserted
+ * unconditionally (with `inspect: false`), the classification itself is pure
+ * and covered by the `classifyConfiguration` cases above, and `inspectFfmpeg`
+ * already has a "cannot run → unknown, never throws" case which is exactly
+ * what Windows exercises here for real.
+ */
+const CAN_RUN_A_FAKE_BINARY = process.platform !== 'win32';
+
+/**
+ * A stand-in bundle: two files named the way the resolver looks for them, and
+ * on POSIX shell scripts that answer `-version` with a chosen configuration
+ * line. Enough to exercise resolution, classification and the PATH prepend
+ * without a 100 MB download.
  */
 async function makeBundle(dir: string, configuration: string, opts: { licenseText?: boolean } = {}): Promise<string> {
   await mkdir(dir, { recursive: true });
   const script = (name: string): string =>
     `#!/bin/sh\nif [ "$1" = "-version" ]; then\n  echo "ffmpeg version 9.9-test Copyright (c) the FFmpeg developers"\n  echo "configuration: ${configuration}"\n  exit 0\nfi\necho "${name} ran: $@"\n`;
   for (const name of ['ffmpeg', 'ffprobe']) {
-    const path = join(dir, name);
+    const path = join(dir, `${name}${EXE}`);
     await writeFile(path, script(name));
     await chmod(path, 0o755);
   }
@@ -149,15 +175,24 @@ describe('ffmpeg licence classification', () => {
 
 describe('ffmpeg resolution', () => {
   it('prefers a bundle over PATH and reports it as bundled', async () => {
+    // A real ffmpeg IS on this PATH, so "bundle wins" is a genuine contest.
     const dir = await makeBundle(join(work, 'bundle'), '--disable-gpl --disable-nonfree --enable-shared');
-    const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: process.env['PATH'] ?? '' } });
+    const runtime = await resolveFfmpegRuntime({
+      env: { SANGAM_FFMPEG_DIR: dir, PATH: process.env['PATH'] ?? '' },
+      inspect: false,
+    });
     expect(runtime.ffmpeg.source).toBe('bundle');
-    expect(runtime.ffmpeg.path).toBe(join(dir, 'ffmpeg'));
-    expect(runtime.ffprobe.path).toBe(join(dir, 'ffprobe'));
-    expect(runtime.build.license).toBe('lgpl');
-    expect(runtime.build.bundleable).toBe(true);
+    expect(runtime.ffmpeg.path).toBe(join(dir, `ffmpeg${EXE}`));
+    expect(runtime.ffprobe.path).toBe(join(dir, `ffprobe${EXE}`));
     expect(runtime.licenseTextPath).toBe(join(dir, 'COPYING.LGPLv2.1'));
     expect(runtime.present).toBe(true);
+  });
+
+  it.runIf(CAN_RUN_A_FAKE_BINARY)('reads the licence off the bundled binary itself [POSIX stand-in]', async () => {
+    const dir = await makeBundle(join(work, 'lgpl'), '--disable-gpl --disable-nonfree --enable-shared');
+    const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: '' } });
+    expect(runtime.build.license).toBe('lgpl');
+    expect(runtime.build.bundleable).toBe(true);
   });
 
   it('refuses to call a half-bundle a bundle', async () => {
@@ -165,22 +200,42 @@ describe('ffmpeg resolution', () => {
     // would mean imports and renders came from two different ffmpeg builds.
     const dir = join(work, 'half');
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, 'ffmpeg'), '#!/bin/sh\nexit 0\n');
-    await chmod(join(dir, 'ffmpeg'), 0o755);
-    const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: '' } });
+    // Named the way the resolver looks, or this passes on Windows for the
+    // wrong reason — "no ffmpeg.exe either" rather than "ffprobe is missing".
+    await writeFile(join(dir, `ffmpeg${EXE}`), '#!/bin/sh\nexit 0\n');
+    await chmod(join(dir, `ffmpeg${EXE}`), 0o755);
+    const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: '' }, inspect: false });
     expect(runtime.bundleDir).toBeNull();
     expect(runtime.ffmpeg.source).not.toBe('bundle');
   });
 
-  it('flags a GPL build as not shippable while still using it', async () => {
-    const dir = await makeBundle(join(work, 'gpl'), '--enable-gpl --enable-libx264 --enable-libx265');
+  it.runIf(CAN_RUN_A_FAKE_BINARY)(
+    'flags a GPL build as not shippable while still using it [POSIX stand-in]',
+    async () => {
+      const dir = await makeBundle(join(work, 'gpl'), '--enable-gpl --enable-libx264 --enable-libx265');
+      const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: '' } });
+      // A developer's GPL ffmpeg is fine to RUN — it is only bundling that is
+      // forbidden, so this must not degrade into "ffmpeg missing".
+      expect(runtime.present).toBe(true);
+      expect(runtime.build.license).toBe('gpl');
+      expect(runtime.build.bundleable).toBe(false);
+      expect(runtime.summary).toContain('must not be bundled');
+    },
+  );
+
+  it('a bundled binary that will not run is still resolved, and reported unknown', async () => {
+    // The Windows half of the pair above, and a real state everywhere: a
+    // corrupt or wrong-architecture bundle. Resolution must still succeed —
+    // degrading to "ffmpeg missing" would hide the actual problem — while the
+    // licence goes to 'unknown', which is not bundleable.
+    const dir = await makeBundle(join(work, 'unrunnable'), '--disable-gpl');
     const runtime = await resolveFfmpegRuntime({ env: { SANGAM_FFMPEG_DIR: dir, PATH: '' } });
-    // A developer's GPL ffmpeg is fine to RUN — it is only bundling that is
-    // forbidden, so this must not degrade into "ffmpeg missing".
+    expect(runtime.ffmpeg.source).toBe('bundle');
     expect(runtime.present).toBe(true);
-    expect(runtime.build.license).toBe('gpl');
-    expect(runtime.build.bundleable).toBe(false);
-    expect(runtime.summary).toContain('must not be bundled');
+    if (!CAN_RUN_A_FAKE_BINARY) {
+      expect(runtime.build.license).toBe('unknown');
+      expect(runtime.build.bundleable).toBe(false);
+    }
   });
 
   it('reports a missing ffmpeg as a normal state with a reason, never a throw', async () => {
@@ -194,15 +249,19 @@ describe('ffmpeg resolution', () => {
   it('SANGAM_FFMPEG wins, and finds ffprobe beside it', async () => {
     const dir = await makeBundle(join(work, 'env'), '--disable-gpl');
     const runtime = await resolveFfmpegRuntime({
-      env: { SANGAM_FFMPEG: join(dir, 'ffmpeg'), PATH: '' },
+      env: { SANGAM_FFMPEG: join(dir, `ffmpeg${EXE}`), PATH: '' },
+      inspect: false,
     });
     expect(runtime.ffmpeg.source).toBe('env');
-    expect(runtime.ffprobe.path).toBe(join(dir, 'ffprobe'));
+    expect(runtime.ffprobe.path).toBe(join(dir, `ffprobe${EXE}`));
   });
 
   it('names every documented bundle location it will search', () => {
+    // resolve(), not the literal: bundleSearchDirs absolutises the override so
+    // the caller always gets a comparable path. On Windows `/opt/x` is a path
+    // on the current drive, so `C:\opt\x` is the correct answer, not a bug.
     const dirs = bundleSearchDirs({ SANGAM_FFMPEG_DIR: '/opt/x' });
-    expect(dirs[0]).toBe('/opt/x');
+    expect(dirs[0]).toBe(resolve('/opt/x'));
     expect(dirs.some((d) => d.endsWith(join('vendor', 'ffmpeg')))).toBe(true);
   });
 
@@ -218,18 +277,18 @@ describe('ffmpeg resolution', () => {
     // mcp/src/ffmpeg.ts, which spawn the bare names.
     const dir = await makeBundle(join(work, 'apply'), '--disable-gpl');
     const env: NodeJS.ProcessEnv = { SANGAM_FFMPEG_DIR: dir, PATH: '/usr/bin' };
-    await applyFfmpegRuntime({ env });
+    await applyFfmpegRuntime({ env, inspect: false });
     expect((env['PATH'] ?? '').split(delimiter)[0]).toBe(dir);
-    expect(env['SANGAM_FFMPEG']).toBe(join(dir, 'ffmpeg'));
-    expect(env['SANGAM_FFPROBE']).toBe(join(dir, 'ffprobe'));
+    expect(env['SANGAM_FFMPEG']).toBe(join(dir, `ffmpeg${EXE}`));
+    expect(env['SANGAM_FFPROBE']).toBe(join(dir, `ffprobe${EXE}`));
   });
 
   it('applying twice does not stack the directory onto PATH', async () => {
     const dir = await makeBundle(join(work, 'twice'), '--disable-gpl');
     const env: NodeJS.ProcessEnv = { SANGAM_FFMPEG_DIR: dir, PATH: '/usr/bin' };
-    await applyFfmpegRuntime({ env });
+    await applyFfmpegRuntime({ env, inspect: false });
     const once = env['PATH'];
-    await applyFfmpegRuntime({ env });
+    await applyFfmpegRuntime({ env, inspect: false });
     expect(env['PATH']).toBe(once);
   });
 });
@@ -418,8 +477,14 @@ describe('ai-worker resolution', () => {
 describe('installCommand', () => {
   it('names the directory that was actually resolved, where pyproject.toml is', () => {
     // SANGAM_AI_WORKER points at the SOURCE root; pip wants its parent.
-    const line = installCommand('asr', { SANGAM_AI_WORKER: '/opt/Sangam/resources/ai-worker/src' });
-    expect(line).toBe('pip install "/opt/Sangam/resources/ai-worker[asr]"');
+    //
+    // The expectation is composed with the same path arithmetic the product
+    // uses rather than written out, because the separator and drive letter are
+    // the platform's business — the claim under test is "the PARENT directory,
+    // with the extra appended", and that is what this now asserts.
+    const src = '/opt/Sangam/resources/ai-worker/src';
+    const line = installCommand('asr', { SANGAM_AI_WORKER: src });
+    expect(line).toBe(`pip install "${resolve(src, '..')}[asr]"`);
   });
 
   it('says so rather than inventing a path when nothing resolved', () => {
@@ -434,12 +499,13 @@ describe('installCommand', () => {
     for (const entry of MODEL_REGISTRY) {
       expect(entry.requires).toMatch(/^[a-z]+$/);
     }
+    const src = '/opt/Sangam/resources/ai-worker/src';
     const report = await listModels({
       SANGAM_MODELS_DIR: work,
-      SANGAM_AI_WORKER: '/opt/Sangam/resources/ai-worker/src',
+      SANGAM_AI_WORKER: src,
     });
     for (const model of report.models) {
-      expect(model.requires).toContain('pip install "/opt/Sangam/resources/ai-worker[');
+      expect(model.requires).toContain(`pip install "${resolve(src, '..')}[`);
     }
   });
 });

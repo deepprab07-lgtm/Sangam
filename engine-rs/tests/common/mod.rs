@@ -10,6 +10,48 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+/// Spell a path so it can be embedded directly in a JSON string literal.
+///
+/// The service protocol is JSON, and several tests build a request line by
+/// interpolation rather than with a serializer. That is fine until the path is
+/// `C:\Users\...`, because inside a JSON string `\U` is not an escape sequence
+/// — the line is malformed, the service answers `bad request`, and every
+/// assertion downstream reads as a broken renderer instead of a broken fixture.
+///
+/// Forward slashes are the fix rather than doubling the backslashes, because
+/// the result has to satisfy three consumers at once and this form satisfies
+/// all of them: JSON (no escapes needed), the Windows file APIs the service
+/// opens it with, and the ffmpeg CLI the parity references shell out to.
+pub fn json_path(path: &std::path::Path) -> String {
+    path.to_str()
+        .expect("test path is valid UTF-8")
+        .replace('\\', "/")
+}
+
+/// Spell a filesystem path so it survives ffmpeg's FILTER-DESCRIPTION parser.
+///
+/// A filtergraph is not a shell: inside it `\` is an escape character and `:`
+/// separates one option from the next. A Windows path is made of both, so
+/// interpolating one raw produces `lut3d=file='C:\Users\...\x.cube'` — which
+/// ffmpeg reads as an option named `C`, then a run of escapes, and rejects with
+/// `No option name near '\Users\...'`. Quoting does not save it; the escape
+/// pass runs first.
+///
+/// Two substitutions make it unambiguous, and neither costs anything on Unix
+/// (no backslashes, no drive letter, so both are no-ops there):
+///   - `\` → `/`, which Windows ffmpeg accepts in paths;
+///   - `:` → `\:`, so the drive letter cannot look like an option separator.
+///
+/// Same family as the `\,` / `\\,` trap in the TypeScript renderer that CLAUDE.md
+/// records: a filter string is its own little language, and paths need escaping
+/// on the way in.
+pub fn filter_path(path: &std::path::Path) -> String {
+    path.to_str()
+        .expect("test path is valid UTF-8")
+        .replace('\\', "/")
+        .replace(':', "\\:")
+}
+
 fn make_media(cell: &'static OnceLock<PathBuf>, name: &str, lavfi: &str) -> &'static PathBuf {
     cell.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("sangam-rs-test-{}", std::process::id()));

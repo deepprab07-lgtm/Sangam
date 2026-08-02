@@ -1,15 +1,48 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+
+
+def parse_json_stream(stream: str) -> Any:
+    """Read the payload out of a CLI stream that may have a preamble.
+
+    The modules print ONE compact JSON object, but they are not the only thing
+    writing to the pipe: importing a model runtime can splash lines first. On a
+    machine with onnxruntime-gpu and an incomplete CUDA install — an ordinary
+    developer box, and precisely this project's target hardware — every
+    `sangam_ai.background` run is preceded by four `Failed to load
+    cublasLt64_13.dll` lines, and a whole-stream `json.loads` dies on them.
+
+    That is a TEST-side assumption, not a product bug: the real consumer already
+    parses the last valid JSON line (`parseJsonFromStdout` on the TypeScript
+    side, and the note in `sangam_ai.doctor`). Parsing the same way here keeps
+    the tests pinned to the documented contract instead of a stricter one no
+    caller relies on.
+    """
+    try:
+        return json.loads(stream)
+    except json.JSONDecodeError:
+        pass
+    for line in reversed(stream.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            continue
+    raise AssertionError(f"no JSON object anywhere in stream:\n{stream}")
 
 
 def _ffmpeg(args: list[str]) -> None:

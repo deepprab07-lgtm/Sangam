@@ -682,7 +682,7 @@ fn effect_arithmetic_matches_the_filter_in_isolation() -> Result<()> {
             serde_json::json!({ "path": cube.to_str().unwrap() }),
             vec![format!(
                 "lut3d=file='{}':interp=tetrahedral",
-                cube.to_str().unwrap()
+                common::filter_path(&cube)
             )],
             // One channel in 691200 lands on an exact f32 tie between two
             // tetrahedron weights and rounds the other way. Bounded, not waved
@@ -947,7 +947,7 @@ fn color_lut_matches_lut3d_tetrahedral_within_tolerance() -> Result<()> {
     )?;
     let fx = vec![format!(
         "lut3d=file='{}':interp=tetrahedral",
-        cube.to_str().unwrap()
+        common::filter_path(&cube)
     )];
     let reference = ffmpeg_layer_reference(w, h, &path, 1.5, &fx)?;
     assert_within_gate("color.lut (17³ .cube, tetrahedral)", &reference, &mine.data);

@@ -13,6 +13,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 
 // Same reason as packaging.test.ts: main.cjs exits when it is not run by
 // Electron, so this decision lives in its own CJS module to be reachable here.
@@ -73,8 +74,15 @@ describe('secondInstanceNotice', () => {
     expect(notice).not.toBe(null);
     // Both paths, so the user can see which is which rather than being told
     // only that something was refused.
-    expect(notice?.detail).toContain('/p/Shorts');
-    expect(notice?.detail).toContain('/p/Wedding');
+    //
+    // Resolved, not literal: `platform` only chooses the case-folding rule for
+    // the "is this the same folder?" comparison. What gets SHOWN is
+    // path.resolve() on the real host, and that is right — on Windows
+    // `/p/Shorts` is a path on the current drive, so `C:\p\Shorts` is the
+    // honest thing to put in front of a user. Asserting the POSIX literal
+    // tested the fixture's separator rather than the product's behaviour.
+    expect(notice?.detail).toContain(resolve('/p/Shorts'));
+    expect(notice?.detail).toContain(resolve('/p/Wedding'));
     // And what to do about it.
     expect(notice?.detail).toContain('Open project…');
     // It must be clear nothing was changed — the fear on reading "already
@@ -88,7 +96,7 @@ describe('secondInstanceNotice', () => {
       open: null,
       platform: 'linux',
     });
-    expect(notice?.detail).toContain('/p/Wedding');
+    expect(notice?.detail).toContain(resolve('/p/Wedding'));
     expect(notice?.detail).toContain('no project open yet');
     // No second path to report, and it must not invent one.
     expect(notice?.detail).not.toContain('null');
