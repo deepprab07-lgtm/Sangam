@@ -34,15 +34,15 @@ def collect() -> dict[str, Any]:
         import onnxruntime  # type: ignore[import-untyped]
 
         info["ortVersion"] = onnxruntime.__version__
-        preload = getattr(onnxruntime, "preload_dlls", None)
-        if preload is not None:
-            try:
-                preload()
-            except Exception as err:  # noqa: BLE001
-                info["preloadDlls"] = f"failed: {err}"
+        # Captured, not just triggered: preload_dlls reports missing CUDA
+        # libraries by printing, so calling it and discarding the output threw
+        # away the one piece of evidence that distinguishes "GPU ready" from
+        # "provider compiled in, libraries absent". See rembg_bg.
+        info["dllLoadFailures"] = rembg_bg.dll_load_failures()
         info["providers"] = list(onnxruntime.get_available_providers())
     except ImportError as err:
         info["ortVersion"] = f"not importable: {err}"
+        info["dllLoadFailures"] = []
 
     available, detail = rembg_bg.availability_detail()
     info["rembg"] = detail if available else f"unavailable — {detail}"
@@ -70,6 +70,24 @@ def collect() -> dict[str, Any]:
             "python -m pip install --upgrade onnxruntime-gpu (RTX 50-series needs a recent build), and check "
             "the NVIDIA driver is current."
         )
+    elif info["dllLoadFailures"]:
+        # The provider is listed but its libraries are not on this machine.
+        # Reported as its own case because the fix is completely different from
+        # every branch above: nothing is wrong with the pip installs.
+        missing = ", ".join(
+            sorted({line.split(":")[0].removeprefix("Failed to load ").strip() for line in info["dllLoadFailures"]})
+        )
+        advice.append(
+            f"onnxruntime-gpu lists CUDAExecutionProvider but could NOT load its CUDA libraries ({missing}) — "
+            "inference will fall back to the CPU. The provider list reflects how the wheel was built, not what "
+            "this machine has. Install the matching NVIDIA CUDA runtime and cuDNN "
+            "(https://onnxruntime.ai/docs/install/#cuda-and-cudnn), or get them as wheels — this exact line "
+            "took an RTX 5070 from cpu to cuda: "
+            "python -m pip install nvidia-cuda-runtime nvidia-cublas nvidia-cufft nvidia-cudnn-cu13 "
+            "(the cuda-runtime/cublas/cufft packages are UNSUFFIXED now; the older -cu13 spellings are "
+            "deprecated and fail to build, while plain 'nvidia-cudnn' is a placeholder needing NVIDIA's "
+            "private index — only cuDNN still carries the -cuXX suffix)"
+        )
     if not available:
         advice.append('rembg missing in THIS interpreter: python -m pip install "rembg[gpu]"')
     if not advice:
@@ -94,6 +112,8 @@ def run(argv: list[str] | None = None) -> int:
     print(f"platform:    {info['platform']}")
     print(f"onnxruntime: {info.get('ortVersion', 'n/a')} [{info['ortPackages']}]")
     print(f"providers:   {', '.join(info['providers']) or 'none'}")
+    for line in info.get("dllLoadFailures", []):
+        print(f"dll:         {line}")
     print(f"device:      {info['device']}")
     print(f"rembg:       {info['rembg']}")
     for line in info["advice"]:

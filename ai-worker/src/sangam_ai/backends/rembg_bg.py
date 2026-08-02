@@ -58,9 +58,57 @@ def is_available() -> bool:
     return availability_detail()[0]
 
 
+def dll_load_failures() -> list[str]:
+    """Libraries onnxruntime tried and failed to load, as it reported them.
+
+    `preload_dlls()` is the only thing that knows, and the ONLY way it says so
+    is by PRINTING: it returns None and raises nothing even when every CUDA
+    library is missing. Letting it write freely does two kinds of damage — the
+    lines land on stdout, which is our JSON channel, and the failure they
+    describe stays invisible to the code that decides what to report.
+
+    That invisibility is not hypothetical. On a box with an RTX 5070, a current
+    driver and `onnxruntime-gpu` installed but no CUDA runtime, every
+    `cudart`/`cublas`/`cufft` load fails, `get_available_providers()` still
+    lists `CUDAExecutionProvider` — because that reflects how the wheel was
+    BUILT, not what it can load — and the doctor cheerfully printed "GPU
+    inference ready" above a stack that was about to run on the CPU.
+
+    Returns [] when the libraries loaded, when onnxruntime is absent, or when
+    the installed version predates preload_dlls (nothing to report either way).
+    """
+    import contextlib
+    import io
+
+    try:
+        import onnxruntime  # type: ignore[import-untyped]
+    except ImportError:
+        return []
+    preload = getattr(onnxruntime, "preload_dlls", None)
+    if preload is None:
+        return []
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            preload()
+    except Exception as err:  # noqa: BLE001 — diagnostic path, never fatal
+        return [f"preload_dlls raised: {err}"]
+    return [
+        line.strip()
+        for line in said.getvalue().splitlines()
+        if line.strip().lower().startswith("failed to load")
+    ]
+
+
 def device() -> str:
-    """'cuda' when onnxruntime lists the CUDA provider, else 'cpu'. Cheap —
-    no session/model download — so estimates can report it honestly."""
+    """'cuda' when CUDA inference will really run, else 'cpu'. Cheap — no
+    session or model download — so estimates can report it honestly.
+
+    Listing the provider is necessary but NOT sufficient: the provider list is
+    a property of the build, so it names CUDA on a machine that cannot load a
+    single CUDA library. Both have to hold, or this says 'cpu' — which is what
+    the run will actually use.
+    """
     import contextlib
     import sys
 
@@ -71,13 +119,8 @@ def device() -> str:
             # ORT 1.21+: load CUDA/cuDNN DLLs from nvidia pip wheels if
             # present (Windows especially — without this the provider can
             # exist but fail to load).
-            preload = getattr(onnxruntime, "preload_dlls", None)
-            if preload is not None:
-                try:
-                    preload()
-                except Exception:  # noqa: BLE001 — diagnostic path, never fatal
-                    pass
-            if "CUDAExecutionProvider" in onnxruntime.get_available_providers():
+            failures = dll_load_failures()
+            if "CUDAExecutionProvider" in onnxruntime.get_available_providers() and not failures:
                 return "cuda"
     except ImportError:
         pass
