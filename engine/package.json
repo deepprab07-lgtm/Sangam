@@ -2,6 +2,7 @@
   "name": "@sangam/engine",
   "version": "0.0.1",
   "description": "Sangam engine, Phase 0 TypeScript fast path: document store, edit ops, FFmpeg executor, frame server",
+  "license": "UNLICENSED",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

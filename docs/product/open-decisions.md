@@ -1,13 +1,14 @@
-# The five open decisions (one now settled)
+# The five open decisions (two now settled)
 
 Doc 05 §7 asks Prabhdeep five questions and the plan has been proceeding on
 assumptions ever since. This file makes each one decidable in a few minutes:
 what the options are, **what the code already assumes**, what changing that
 assumption would now cost, and a recommendation with its reasoning.
 
-They are yours; this is the brief. **Number 3 has since been answered** —
-Windows only for now — and its section records the answer and what it settles
-rather than the recommendation it replaced.
+They are yours; this is the brief. **Numbers 2 and 3 have since been answered** —
+the OSS posture (closed app, Apache-2.0 on `mcp/` and `formats/`) and the
+platform (Windows only for now). Each of those sections records the answer and
+what it settles, ahead of the recommendation it replaced.
 
 Last updated: 2 August 2026.
 
@@ -41,7 +42,30 @@ rename now while it costs a day.
 
 ---
 
-## 2. Open-source posture
+## 2. Open-source posture — **DECIDED, 2 August 2026: Doc 05's lean**
+
+Prabhdeep took the recommendation below. Written down the same day in three
+files, so the repo no longer defaults to "all rights reserved" by omission:
+
+| where | licence |
+|---|---|
+| root, `apps/`, `engine/`, `engine-rs/`, `ai-worker/` | proprietary — `LICENSE` |
+| `mcp/` | **Apache-2.0** — `mcp/LICENSE` |
+| `formats/` | **Apache-2.0** — `formats/LICENSE` |
+
+Apache-2.0 rather than MIT for the express patent grant, which matters on a
+protocol and a file format other people will implement against, and which
+matches the ASWF projects this repo already depends on (OTIO, OCIO). The
+`license` field in each `package.json` matches (`UNLICENSED` / `Apache-2.0`).
+
+**Two things are deliberately unfinished.** The licence text has not been
+reviewed by a lawyer — it is written to remove ambiguity, not to be an EULA —
+and the copyright holder is recorded as "Magadha Studios", which should be
+confirmed as the correct legal entity before anything is sold.
+
+The original brief follows.
+
+### The brief that this replaced
 
 Doc 05's own lean: **closed app + free MCP + open `.sgfx` / `.sgt` formats.**
 
@@ -188,7 +212,7 @@ wedge is real.
 | # | decision | blocked work | deadline |
 |---|---|---|---|
 | 1 | Name | appId, MCP server name | before the first signed installer |
-| 2 | OSS posture | the LICENSE files, which do not exist | before the repo is shown to anyone |
+| 2 | ~~OSS posture~~ | **DECIDED 2 Aug 2026: closed app, Apache-2.0 `mcp/` + `formats/`.** Files written; lawyer review and the legal entity still outstanding | settled |
 | 3 | ~~Platform order~~ | **DECIDED 2 Aug 2026: Windows only for now.** Authenticode, not Apple | settled |
 | 4 | Indie vs venture | licence enforcement, cloud metering | before writing either |
 | 5 | Alpha audience | sample project, WER benchmark, Phase-0 kill check | now — it gates the wedge |

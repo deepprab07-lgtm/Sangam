@@ -2,6 +2,7 @@
   "name": "@sangam/desktop",
   "version": "0.0.1",
   "description": "Sangam desktop app: Premiere-grammar editor UI + built-in Claude panel over the shared command API",
+  "license": "UNLICENSED",
   "author": "Sangam",
   "repository": {
     "type": "git",

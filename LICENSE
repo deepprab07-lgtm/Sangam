@@ -1,0 +1,81 @@
+Sangam — Proprietary Software Licence
+Copyright (c) 2026 Magadha Studios. All rights reserved.
+
+This licence covers this repository EXCEPT the directories listed under
+"Separately licensed parts" below, which are open source and carry their own
+LICENCE files. Where this file and one of those disagree, the one nearer the
+code wins.
+
+------------------------------------------------------------------------------
+Separately licensed parts
+------------------------------------------------------------------------------
+
+  mcp/       Apache License 2.0 — see mcp/LICENSE
+             The Model Context Protocol server. Free to use, modify and
+             redistribute, with or without the Sangam application. It runs
+             standalone against its own project directory.
+
+  formats/   Apache License 2.0 — see formats/LICENSE
+             The `.sangam` document schema and the `.sgfx` / `.sgt` format
+             definitions. Open so that other tools can read and write Sangam
+             projects, effects and templates without permission.
+
+Everything else — the application, the rendering engine (`engine/`,
+`engine-rs/`), the desktop app (`apps/`), the AI worker (`ai-worker/`), the
+documentation and the assets — is proprietary and governed by the terms below.
+
+------------------------------------------------------------------------------
+Grant
+------------------------------------------------------------------------------
+
+No licence is granted by this file. All rights are reserved by the copyright
+holder. Where a separate written agreement (an end-user licence agreement, a
+subscription, or a commercial licence) has been entered into, that agreement
+governs use of the software and this file does not limit it.
+
+Absent such an agreement you may NOT copy, modify, merge, publish, distribute,
+sublicense, sell, or create derivative works of the covered parts.
+
+------------------------------------------------------------------------------
+Permitted without a separate agreement
+------------------------------------------------------------------------------
+
+1. Viewing the source in this repository.
+2. Building and running it locally to evaluate it, to develop against the
+   openly licensed parts above, or to contribute back to this project.
+3. Reporting bugs, quoting short excerpts to do so, and proposing changes.
+
+These permissions do not extend to redistribution, hosting the software as a
+service, or any commercial use.
+
+------------------------------------------------------------------------------
+Third-party components
+------------------------------------------------------------------------------
+
+Sangam links and ships third-party software under its own terms, including
+FFmpeg under the LGPL (dynamically linked, never built with --enable-gpl or
+--enable-nonfree), HarfBuzz, Skia and the fonts in `assets/fonts`, each under
+the OFL. Those licences are unaffected by this one and are reproduced with the
+distributed application. See docs/engineering/packaging.md.
+
+------------------------------------------------------------------------------
+No warranty
+------------------------------------------------------------------------------
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+Note
+
+This file records the posture decided on 2 August 2026 (docs/product/
+open-decisions.md §2): closed app, free MCP server, open formats. It is written
+to remove the ambiguity of having no licence at all, which defaulted to "all
+rights reserved" while looking like an oversight. It has NOT been reviewed by a
+lawyer, and it should be before the software is sold or an EULA is shipped.
+The copyright holder line above should be confirmed as the correct legal entity.

@@ -2,6 +2,7 @@
   "name": "@sangam/mcp",
   "version": "0.0.1",
   "description": "Sangam MCP server: Claude drives the editor through validated tools and sees its work via rendered frames",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/server.js",
   "bin": {

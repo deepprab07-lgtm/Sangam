@@ -262,9 +262,12 @@ Full brief, with what each is blocking and when it stops being cheap, in
 - Name/brand: keep "Sangam" or rename. Trademark and domain unchecked.
   **Free to change only until the first installer ships** (appId, MCP server
   name).
-- Open-source posture — lean: closed app + free MCP + open `.sgfx`/`.sgt`
-  formats, which is what is built. **The repo has no LICENSE file at all**,
-  which is the worst state: it says nothing while looking like an oversight.
+- ~~Open-source posture~~ **DECIDED 2 Aug 2026: Doc 05's lean** — closed app +
+  free MCP + open formats, which is what was already built. Written down in
+  three files: proprietary `LICENSE` at the root, **Apache-2.0** on `mcp/` and
+  `formats/`, with `license` fields to match. Not reviewed by a lawyer, and the
+  copyright holder line needs confirming as the correct legal entity before
+  anything is sold.
 - ~~Platform order~~ **DECIDED 2 Aug 2026: Windows only for now.** Not
   "Windows first" — macOS is off the roadmap, so the certificate to buy is
   Authenticode and no Apple account is needed. Linux is a development
@@ -358,10 +361,12 @@ A `.sgfx` effect is now a FILE a user can write: `SANGAM_SGFX_DIR` or
 Refusals are named at boot and in `describe_capabilities`; a manifest may not
 redefine a built-in; an export made where that folder is not warns by name.
 
-`docs/product/open-decisions.md` is the brief for the five product questions,
-including the two that stop being cheap soon: the repo has **no LICENSE file**,
-and the appId and MCP server name are free to change only until the first
-installer ships.
+`docs/product/open-decisions.md` is the brief for the five product questions.
+**Two are now answered** — platform (Windows only) and OSS posture (closed app,
+Apache-2.0 `mcp/` and `formats/`). Of the three left, the one with a clock on it
+is the **name**: the appId and MCP server name are free to change only until an
+installer reaches users. A local installer now exists, but nothing has shipped,
+so the clock has not started.
 
 ## Rules a new session gets wrong
 

@@ -86,6 +86,16 @@ runners and a signing certificate — see
 - [`open-decisions.md`](docs/product/open-decisions.md) — the five product
   questions the plan is still assuming answers to
 
+## Licence
+
+Closed app, free MCP server, open formats — decided 2 August 2026.
+
+| | |
+|---|---|
+| the application, engine, AI worker | proprietary — [`LICENSE`](LICENSE) |
+| [`mcp/`](mcp/) — the MCP server | **Apache-2.0**. Runs standalone, with or without the app |
+| [`formats/`](formats/) — `.sangam`, `.sgfx`, `.sgt` schemas | **Apache-2.0**. Read and write Sangam projects from any tool |
+
 ## Design rules that do not bend
 
 Originals are never modified. AI output arrives as normal, editable timeline
