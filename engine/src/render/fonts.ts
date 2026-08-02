@@ -87,6 +87,54 @@ export function resetFontCache(): void {
   defaultCache = null;
 }
 
+/**
+ * A sentence explaining the font bundle, when there ISN'T one — otherwise
+ * null.
+ *
+ * This exists because of how the failure presents. `defaultFontFile()` hands
+ * back a path that may not exist so the error can name where it looked; the
+ * renderer then puts that path in `fontfile=`; ffmpeg's drawtext fails to open
+ * it and, being built with libfontconfig, quietly asks FONTCONFIG for a
+ * default face instead. On Linux and macOS fontconfig has a config file and
+ * something gets drawn. On WINDOWS it does not, and the whole render dies
+ * with:
+ *
+ *     Fontconfig error: Cannot load default config file: File not found
+ *
+ * — which says nothing about fonts being missing, nothing about Sangam, and
+ * sends the reader off to install fontconfig on a machine that has no such
+ * thing. Anywhere that error can surface, this sentence should surface with
+ * it.
+ */
+export function fontBundleProblem(): string | null {
+  const dir = bundledFontDir();
+  if (BUNDLED.some((name) => existsSync(join(dir, name)))) return null;
+  if (SYSTEM_FALLBACKS.some((path) => existsSync(path))) return null;
+  return (
+    `No usable font file was found. Sangam ships its fonts in assets/fonts; looked in ${dir} ` +
+    `(override with SANGAM_FONT_DIR).`
+  );
+}
+
+/**
+ * Translate a fontconfig complaint in ffmpeg's stderr, or return null when
+ * there is none.
+ *
+ * Lives here rather than in the renderer because the explanation is entirely
+ * about fonts, and because it must be testable on a machine where fontconfig
+ * works fine — which is every machine this project's CI runs on.
+ */
+export function fontconfigExplanation(stderr: string): string | null {
+  if (!/fontconfig/i.test(stderr)) return null;
+  return (
+    'This is a FONT problem, not a fontconfig one: ffmpeg could not open the font file a text ' +
+    'layer asked for, and fell back to fontconfig — which has no default configuration on ' +
+    'Windows, so the render died instead of merely changing typeface. ' +
+    (fontBundleProblem() ??
+      'The bundled fonts are present, so check the fontFile on the text layer.')
+  );
+}
+
 export interface ResolvedFont {
   /** The font file to hand ffmpeg. */
   path: string;

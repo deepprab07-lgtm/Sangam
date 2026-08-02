@@ -15,6 +15,21 @@ import { emptyDocument, rt, type SangamDocument } from '@sangam/formats';
 import { applyEdits, type ApplyResult, type EditOp } from '../src/ops.js';
 import { toOtio } from '../src/interchange/otio.js';
 
+/**
+ * Assert a `target_url` is the file:// URL for a POSIX-shaped absolute path.
+ *
+ * The fixtures use `/media/a.mp4`, which is absolute on every platform — but
+ * on Windows it is absolute on the CURRENT DRIVE, so Node's `pathToFileURL`
+ * quite correctly returns `file:///C:/media/a.mp4`. Pinning the Unix string
+ * made two of these cases a Windows-only failure in an exporter that was
+ * doing exactly the right thing. The drive letter is the platform's business;
+ * the rest of the URL is the exporter's.
+ */
+function expectFileUrl(url: string | undefined, posixPath: string): void {
+  const tail = posixPath.replace(/^\//, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  expect(url).toMatch(new RegExp(`^file:///(?:[A-Za-z]:/)?${tail}$`));
+}
+
 function mustApply(doc: SangamDocument, ops: EditOp[]): ApplyResult {
   const out = applyEdits(doc, ops);
   if (!out.ok) throw new Error(`apply failed: ${JSON.stringify(out.issues)}`);
@@ -144,7 +159,7 @@ describe('OTIO shape', () => {
     if (clip.OTIO_SCHEMA !== 'Clip.2') throw new Error('unreachable');
     const ref = clip.media_references.DEFAULT_MEDIA;
     expect(ref.OTIO_SCHEMA).toBe('ExternalReference.1');
-    expect(ref.target_url).toBe('file:///media/a.mp4');
+    expectFileUrl(ref.target_url, '/media/a.mp4');
     expect(ref.available_range!.duration.value).toBe(1800); // 60s at 30fps
     expect(clip.active_media_reference_key).toBe('DEFAULT_MEDIA');
   });
@@ -155,7 +170,7 @@ describe('OTIO shape', () => {
     const withBase = toOtio(doc, { baseDir: '/projects/p1' });
     const clip = withBase.timeline.tracks.children[0]!.children[0]!;
     if (clip.OTIO_SCHEMA !== 'Clip.2') throw new Error('unreachable');
-    expect(clip.media_references.DEFAULT_MEDIA.target_url).toBe('file:///projects/p1/media/a.mp4');
+    expectFileUrl(clip.media_references.DEFAULT_MEDIA.target_url, '/projects/p1/media/a.mp4');
     expect(withBase.dropped.map((d) => d.kind)).not.toContain('relative_paths');
 
     const without = toOtio(doc);

@@ -15,8 +15,22 @@ import {
   activeSequence,
 } from '@sangam/formats';
 import { FfmpegRenderer } from '../src/render/ffmpeg.js';
+import { bundledFontDir } from '../src/render/fonts.js';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * The Devanagari face these cases draw with.
+ *
+ * It used to be `/usr/share/fonts/truetype/freefont/FreeSerif.ttf`, which is a
+ * Debian path: on Windows the file is absent, `resolveFont` substitutes, and
+ * the case was no longer testing what it said. Worse, a font the renderer
+ * cannot open is exactly how a drawtext ends up asking FONTCONFIG for a
+ * default — and on Windows fontconfig has no config file to load, so the
+ * render dies with `Cannot load default config file` instead of a font error.
+ * The bundle exists on every platform; use it.
+ */
+const DEV_FONT = join(bundledFontDir(), 'NotoSansDevanagari-Regular.ttf');
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -2177,7 +2191,7 @@ describe('FfmpegRenderer — text animators', () => {
           id: 'fx_txt', type: 'text.basic',
           params: {
             text: 'नमस्ते', fontSize: 56, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0,
-            fontFile: '/usr/share/fonts/truetype/freefont/FreeSerif.ttf',
+            fontFile: DEV_FONT,
           },
         },
         fx_anim: {
@@ -2316,7 +2330,7 @@ describe('FfmpegRenderer.exportSequence — motion graphics', () => {
           id: 'fx_txt', type: 'text.basic',
           params: {
             text: 'नमस्ते', fontSize: 48, color: '0xFFFFFF', x: 0, y: 0, opacity: 100, borderWidth: 0,
-            fontFile: '/usr/share/fonts/truetype/freefont/FreeSerif.ttf',
+            fontFile: DEV_FONT,
           },
         },
         fx_anim: {

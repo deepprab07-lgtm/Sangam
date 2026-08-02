@@ -1531,3 +1531,41 @@ changelog written from commit subjects would lose.
     log curve does not fail or throw — it just grades every shot wrong forever.
   - 1369 TS tests (102 formats + 659 engine + 129 mcp + 481 desktop, 1 skipped)
     + 17 golden cases.
+
+- **2026-08-02 (Windows): the first run on the primary target platform, and
+  what it found.** Prabhdeep cloned the repo to Windows and ran `pnpm -r test`:
+  9 failures across 4 files. None was a renderer bug; all four were the project
+  being written on Linux by someone who never ran it anywhere else.
+  - `fonts.test.ts` asserted `path).toContain('assets/fonts')` — on the very
+    resolver that exists BECAUSE `/usr/share/fonts` is not a Windows path. It
+    was reading the separator, not the directory.
+  - `otio.test.ts` pinned `file:///media/a.mp4`. `/media/a.mp4` is absolute on
+    Windows too, but on the current DRIVE, so `pathToFileURL` correctly returns
+    `file:///C:/media/a.mp4`. The exporter was right and the test was wrong.
+  - `textlayout.test.ts` hard-coded a DejaVu path. Eight cases guarded it with
+    `it.runIf(hasFont)` and skipped; four in `font coverage` did not and failed.
+    Both halves were bad: a silent skip is not coverage. It resolves through
+    `bundledFontDir()` now and all 52 run everywhere.
+  - `render.test.ts` named a Debian FreeSerif for its two Devanagari cases and
+    died with `Fontconfig error: Cannot load default config file: File not
+    found` — which is the interesting one, because it is a REAL failure mode:
+    when ffmpeg cannot open the `fontfile=` it was given, drawtext falls back
+    to fontconfig, and on Windows fontconfig has no config to fall back to. So
+    a missing font is a dead render there, reported in the vocabulary of a
+    library the user does not have. `fontconfigExplanation()` now translates
+    it, and says where the bundle was looked for.
+- **2026-08-02: the desktop build had been broken for two waves and nothing
+  said so.** Found while verifying the Windows fixes. Two independent breaks,
+  stacked so the second was invisible behind the first:
+  - `commands.ts` hand-copied the template slot-kind union, so the rig wave's
+    `'boolean'` slot failed `tsc`. It imports `SlotKind` from the format now —
+    the same anti-drift rule the effect catalogue has.
+  - `formats/src/id.ts` opened with `import { randomBytes } from 'node:crypto'`
+    and the UI imports timecode helpers from that package, so vite stubbed the
+    module and rollup refused the bundle. Web Crypto (`globalThis.crypto
+    .getRandomValues`) is standard in Node 18+ and in browsers and needs no
+    stub. `keyframeValue.ts` had already documented this hazard in a comment
+    and mirrored 50 lines of math to avoid it.
+  - Why nobody noticed: **`vitest` does not typecheck**, and CI runs only on
+    `main` and pull requests, so a long-lived feature branch never built. 1372
+    tests were green against code that could not be built.

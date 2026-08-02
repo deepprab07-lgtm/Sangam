@@ -2,7 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Development branches too, not just main. A long-lived feature branch with
+    # no pull request open never ran CI, and the desktop build sat broken
+    # across two waves while 1372 tests stayed green — vitest transpiles
+    # without typechecking, so only `pnpm -r build` would have caught it.
+    branches: [main, 'claude/**']
   pull_request:
 
 jobs:

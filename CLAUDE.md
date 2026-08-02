@@ -433,6 +433,27 @@ Hard-won, and not obvious from the code:
   ripple trim, marker CRUD, LUTs, proxies, `.sgt` templates — because nothing
   said they were there. Land a feature and name it in `feature-spec.md`
   Appendix A in the same commit.
+- **`pnpm -r test` does not typecheck. Run `pnpm -r build` before every
+  commit.** vitest transpiles and throws the types away, so a break in a
+  shared contract — the desktop `commands.ts` copy of a format union, say —
+  is green in 1372 tests and fails only at `tsc`. Two such breaks shipped
+  stacked on this branch, the second hidden behind the first, because CI runs
+  only on `main` and pull requests and a feature branch never built. Golden
+  frames do not cover it either: they exercise the engine, not the app.
+- **A test fixture with a Unix path is a Windows failure with a delay
+  fuse.** `/usr/share/fonts/...` skips silently under `it.runIf`, or fails
+  outright without it; `toContain('assets/fonts')` reads the separator rather
+  than the directory; `/media/a.mp4` is absolute on Windows too, but on the
+  current DRIVE, so `pathToFileURL` legitimately adds `C:`. Resolve fixtures
+  through the same helper the product uses (`bundledFontDir()`,
+  `sampleMediaPath()`), and assert the part the code is responsible for. Nine
+  of these fired the first time the repo was cloned to Windows — the primary
+  target platform.
+- **The UI may take only TYPES from `@sangam/formats`, and a runtime import
+  anywhere in that package's graph breaks the vite build for everyone.** The
+  error names rollup and `__vite-browser-external`, never the file that
+  imported it. Prefer web-standard APIs (`globalThis.crypto`) over `node:*` in
+  `formats/`, since that package is the one both sides read.
 
 ## Known-wrong things, filed rather than hidden
 

@@ -1,14 +1,22 @@
 /**
  * Stable ID generation. IDs are short, URL-safe, and prefixed by entity kind
  * so a human or an LLM reading the document can tell what an ID refers to.
+ *
+ * WEB CRYPTO, NOT `node:crypto`. This module used to open with
+ * `import { randomBytes } from 'node:crypto'`, and that one line broke the
+ * DESKTOP BUILD: the UI imports timecode helpers from this package, vite
+ * stubs `node:crypto` as `__vite-browser-external`, and rollup then refuses
+ * the bundle with `"randomBytes" is not exported` — a failure whose message
+ * mentions neither ids nor the file that imported the package. `globalThis
+ * .crypto` is standard in Node 18+ and in every browser, so the same code
+ * runs in the engine, the host and the renderer with nothing stubbed.
  */
-
-import { randomBytes } from 'node:crypto';
 
 const ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZabcdefghjkmnpqrstvwxyz23456789';
 
 function shortId(length = 8): string {
-  const bytes = randomBytes(length);
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
   let out = '';
   for (let i = 0; i < length; i++) {
     out += ALPHABET[bytes[i]! % ALPHABET.length];

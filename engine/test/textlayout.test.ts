@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   MAX_UNITS,
   clusterize,
@@ -27,7 +28,18 @@ import {
 } from '../src/render/textanim.js';
 import { DEFAULT_RANGE_SELECTOR } from '@sangam/formats';
 
-const FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+/**
+ * A LATIN face with no Devanagari coverage — half these cases are about what
+ * happens when the font cannot draw the string.
+ *
+ * This used to be `/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf`,
+ * which does not exist on Windows. The guarded cases then skipped silently
+ * and the four unguarded ones in `font coverage` failed outright. Resolving
+ * through `bundledFontDir()` — the same helper the renderer uses — makes the
+ * whole file run on every platform, which is the point of bundling the fonts
+ * in the first place.
+ */
+const FONT = join(bundledFontDir(), 'NotoSans-Bold.ttf');
 const hasFont = existsSync(FONT);
 
 /**
@@ -54,7 +66,10 @@ describe('loadFontMetrics', () => {
 
   it('returns null (rather than throwing) for a missing or non-font file', () => {
     expect(loadFontMetrics('/definitely/not/a/font.ttf')).toBeNull();
-    expect(loadFontMetrics('/etc/hostname')).toBeNull();
+    // A file that exists and is not a font. This source file will do, and
+    // unlike /etc/hostname it exists on Windows too — where the old fixture
+    // was testing the missing-file branch a second time.
+    expect(loadFontMetrics(fileURLToPath(import.meta.url))).toBeNull();
   });
 });
 

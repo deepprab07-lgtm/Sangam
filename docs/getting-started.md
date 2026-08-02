@@ -189,6 +189,7 @@ python -m pip install onnxruntime-gpu
 | `SyntaxError: does not provide an export named …` on startup | A pulled change needs a rebuild. `dev:all` now does this automatically; otherwise `pnpm -r build`. |
 | `EBUSY: resource busy or locked` on import (Windows) | A project folder inside a watched source directory. Keep projects outside `apps/`; the default already does. |
 | Port 5175 already in use | An old host is still running. `taskkill /F /IM node.exe` (Windows) or `pkill -f dev-server.ts`. |
+| `Fontconfig error: Cannot load default config file` on a render (Windows) | Not a fontconfig problem. ffmpeg could not open the font file a text layer named, and fell back to fontconfig — which has no default config on Windows, so the render dies instead of merely changing typeface. The error now says this and names where the bundled fonts were looked for; check the layer's font, or set `SANGAM_FONT_DIR`. |
 | Preview plays but the exported file looks different | Check `warnings` on the export result — animated params ffmpeg cannot vary over time are baked and listed there ([animation.md](engineering/animation.md)). |
 | Background removal produced a soft-edged rectangle | The mock matte ran, not the model. Open **Check GPU setup**; it names the exact interpreter it inspected. |
 | AI job seems stuck at low progress | Per-frame model work on a long clip is genuinely slow. The estimate is shown before you run; use Quality **Auto**, or test on a 10-second cut first. |

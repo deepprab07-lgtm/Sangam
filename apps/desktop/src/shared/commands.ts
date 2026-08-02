@@ -8,6 +8,7 @@
  */
 
 import type { TimelineSummary } from '@sangam/engine';
+import type { SlotKind } from '@sangam/formats';
 
 /** Times cross the wire as {num,den} rationals or plain seconds. */
 export type WireTime = number | { num: number; den: number };
@@ -638,7 +639,7 @@ export interface CommandMap {
       slots: Array<{
         key: string;
         label: string;
-        kind: 'text' | 'color' | 'number' | 'media';
+        kind: SlotKind;
         default?: string | number;
         mediaKinds?: string[];
         required: boolean;
@@ -662,7 +663,7 @@ export interface CommandMap {
         slots: Array<{
           key: string;
           label: string;
-          kind: 'text' | 'color' | 'number' | 'media';
+          kind: SlotKind;
           default?: string | number;
           mediaKinds?: string[];
           required: boolean;

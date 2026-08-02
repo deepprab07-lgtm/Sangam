@@ -115,7 +115,12 @@ function dumpFilters(where: string, filters: string[]): void {
   console.error(`--- ${where} filter graph ---`);
   for (const f of filters) console.error(`  ${f}`);
 }
-import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
+import {
+  defaultFontFile,
+  fontconfigExplanation,
+  resolveFont,
+  substitutionNote,
+} from './fonts.js';
 import { mediaOnline, sourceTimecodeAt } from '../media-link.js';
 import { applyLinks } from '../rig.js';
 import { multicamView } from './multicam.js';
@@ -331,7 +336,13 @@ async function runFfmpeg(args: string[], kind: FfmpegJobKind = 'frame'): Promise
     }
     throw new RenderError(
       'render.failed',
-      `ffmpeg failed: ${stderr || (err as Error).message}\nCommand tail: ${commandTail(full)}`,
+      `ffmpeg failed: ${stderr || (err as Error).message}` +
+        // `Fontconfig error: Cannot load default config file` is printed by
+        // the fontconfig LIBRARY, not by ffmpeg, so it arrives with no
+        // context and sends the reader off to install fontconfig on a machine
+        // that has no such thing. Say what it really means.
+        (fontconfigExplanation(stderr) === null ? '' : `\n${fontconfigExplanation(stderr)}`) +
+        `\nCommand tail: ${commandTail(full)}`,
     );
   }
 }
