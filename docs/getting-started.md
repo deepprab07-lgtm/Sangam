@@ -10,8 +10,17 @@ problems people actually hit (each one here has bitten a real setup).
 | **Node 22+** | the app, engine and MCP server | `node --version` |
 | **pnpm 10+** | workspace package manager | `npm i -g pnpm` then `pnpm --version` |
 | **ffmpeg + ffprobe on PATH** | all rendering and export | `ffmpeg -version` |
-| **ffmpeg built with libzimg** | colour management (`zscale`) | `ffmpeg -filters \| grep zscale` |
+| **ffmpeg built with libzimg** | colour management (`zscale`) | see below — the check differs by shell |
 | **Python 3.10+** (optional) | AI features (captions, background removal…) | `python --version` |
+
+Checking for `zscale`:
+
+```bash
+ffmpeg -filters | grep zscale            # macOS / Linux
+```
+```powershell
+ffmpeg -filters | Select-String zscale   # Windows PowerShell — there is no grep
+```
 
 **libzimg is usually already there** — Homebrew, Debian/Ubuntu and the common
 Windows builds (gyan.dev, BtbN) all ship it. If `zscale` is missing, the app
@@ -153,6 +162,10 @@ python -m pip install "rembg[gpu]"
 # verify GPU inference is actually available
 PYTHONPATH=ai-worker/src python -m sangam_ai.doctor
 ```
+```powershell
+# the same check on Windows PowerShell — VAR=value prefixes are Unix-only
+$env:PYTHONPATH="ai-worker/src"; python -m sangam_ai.doctor
+```
 
 `sangam_ai.doctor` prints the interpreter, the installed onnxruntime
 distribution(s), the execution providers, and a specific `advice:` line if
@@ -184,6 +197,17 @@ python -m pip install onnxruntime-gpu
 
 ```bash
 pnpm -r test                                        # formats, engine, mcp, desktop
+node goldens/run.mjs                                # 17 golden frames
 cd ai-worker && PYTHONPATH=src python -m pytest -q  # AI worker
 cd engine-rs && cargo test --release                # Rust engine (needs libav dev headers)
 ```
+
+On Windows PowerShell, the two that carry an inline environment variable
+become:
+
+```powershell
+cd ai-worker; $env:PYTHONPATH="src"; python -m pytest -q
+```
+
+`pnpm -r test`, `node goldens/run.mjs` and `cargo test` are the same on every
+platform.
