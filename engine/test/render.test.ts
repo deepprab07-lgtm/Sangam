@@ -2308,7 +2308,7 @@ describe('FfmpegRenderer.exportSequence — motion graphics', () => {
     }
   }, 150_000);
 
-  it('reports the whole-line fallback in export warnings for a shaped script', async () => {
+  it('reports the CONJUNCT approximation in export warnings for Devanagari', async () => {
     const doc = docWithLayer(
       'text',
       {
@@ -2336,7 +2336,11 @@ describe('FfmpegRenderer.exportSequence — motion graphics', () => {
       const out = join(dir, 'dev.mp4');
       const result = await renderer.exportSequence(doc, { outputPath: out, crf: 24 });
       const warnings = result.warnings?.join(' ') ?? '';
-      expect(warnings).toMatch(/shaped as one run/);
+      // Devanagari no longer falls back to one run — it animates per akshara.
+      // What IS still approximate is the width of a conjunct, and the export
+      // says so by count rather than leaving the caption quietly mis-spaced.
+      expect(warnings).toMatch(/conjunct cluster/);
+      expect(warnings).not.toMatch(/shaped as one run/);
       expect(warnings).toMatch(/rotation is not rendered/);
     } finally {
       await rm(dir, { recursive: true, force: true });

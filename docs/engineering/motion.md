@@ -246,37 +246,63 @@ is drawtext's own per-run ascent. Subtracting it pins every character to a
 shared baseline. A regression test measures the lowest ink per glyph band and
 asserts they agree within 3 px.
 
-**Devanagari — the honest answer.** Devanagari reorders (the matra ि is typed
-after its consonant and drawn before it), forms conjuncts, and stacks marks;
-Arabic joins; Thai stacks. Splitting those into code points and drawing each
-alone produces dotted circles and reordered nonsense. So `layoutText`
-**detects complex scripts and falls back to a single whole-line unit**, with a
-warning, keeping the original shaped-`drawtext` geometry (`text_shaping` ON,
-ink-box centring). The line still renders correctly through HarfBuzz and the
-animators still apply — they just apply to the line as one unit instead of
-character by character.
+### Devanagari: the AKSHARA path
 
-That is the right trade for this audience: **the Hinglish wedge is romanized
-Latin, and it animates per character exactly.** Native-Devanagari lyric work
-animates per line until the GPU compositor can shape and position glyphs
-itself. Nothing renders as mojibake, and nothing is silent — the fallback is
-in `ExportResult.warnings`:
+`feature-spec.md` §4.5 called this the worst gap in the text engine, and it
+was: *"Complex scripts fall back to whole-line animation — which means
+Hinglish in Devanagari cannot use per-character caption styles, and that is
+the wedge."* A Hindi creator got one sliding block of text where an English
+creator got Word Pop.
+
+The fix is the one the spec named: **animate per CLUSTER, not per codepoint.**
+Splitting Devanagari into code points is mojibake — the matra ि is typed after
+its consonant and drawn before it, क् + ष becomes the single conjunct क्ष, and
+a lone matra draws a dotted circle. But splitting at ORTHOGRAPHIC SYLLABLE
+boundaries is not: an akshara is exactly the unit inside which all of that
+reordering happens, so each one handed to its own `drawtext` **with shaping
+still ON** comes back correct. It is also the unit a reader perceives as "a
+character", which is what a per-character animation is trying to move.
+
+`clusterize()` implements the rule: a code point starts a new cluster unless it
+attaches to the one before it (a matra, nukta, anusvara, visarga or accent) or
+the one before it binds forward (the virama, ZWJ, ZWNJ). Latin, digits and
+spaces are one cluster each, so **a mixed Hinglish line animates at one
+granularity throughout** — `kya हाल hai` is `k · y · a · ␠ · हा · ल · ␠ · h ·
+a · i`.
+
+`isClusterable()` bounds it to the nine Indic blocks from Devanagari (U+0900)
+to Malayalam (U+0D7F), which share one code point layout inside their block —
+signs at +0x00, letters from +0x05, matras from +0x3E, the virama at +0x4D.
+Sinhala, Thai, Khmer, Myanmar, Tibetan, Hebrew and Arabic keep the whole-line
+fallback. Arabic in particular is not a cluster problem at all: a letter's
+shape depends on its NEIGHBOURS, so no split is safe.
+
+**What is approximate, and where it is said.** A cluster's advance is the sum
+of its members' `hmtx` advances. For an ordinary akshara that is right — an
+above- or below-base mark carries a zero advance and a spacing matra carries
+its real one. A cluster containing a **virama** is a conjunct, and the shaper
+replaces its glyphs with a ligature or a narrower half-form that `hmtx` knows
+nothing about, so the sum is too WIDE and everything after it shifts right.
+That lands in `ExportResult.warnings` by count rather than being hidden:
 
 ```
-per-character animation falls back to whole-line: the text uses a script that
-must be shaped as one run (Devanagari, Arabic, Thai and friends reorder and
-form conjuncts, so drawing code points separately would render mojibake)
+2 conjunct cluster(s) in this line: each one DRAWS correctly (the whole akshara
+is shaped in one pass) but its width is measured as the sum of its parts …
 ```
 
-Word-level granularity was considered and rejected: shaping clusters never
-cross a space, so splitting on spaces would be *safe*, but the per-word
-**widths** would still need shaped metrics we cannot get from `hmtx`, so the
-words could not be positioned. Guessing them would be exactly the silent
-approximation this project refuses.
+Exact positions need glyph metrics from a real shaper, which is the Rust text
+path, not this font-table reader.
 
-The same fallback (with its own warning) covers a font whose metrics cannot be
-read and any line longer than `MAX_UNITS` (96 characters — one real filter per
-character).
+Word-level granularity was considered and rejected before the cluster rule
+existed: shaping never crosses a space, so splitting on spaces would be
+*safe*, but the per-word **widths** would still need shaped metrics `hmtx`
+cannot give, so the words could not be positioned. The cluster path has the
+same measurement problem confined to conjuncts, which is a far smaller error
+and a nameable one.
+
+The whole-line fallback (with its own warning) still covers Arabic and
+friends, a font whose metrics cannot be read, and any line longer than
+`MAX_UNITS` (96 units — one real filter each).
 
 ### Export
 
@@ -441,11 +467,25 @@ exist on Windows or macOS — so **no title rendered at all on the primary
 target platform**. Resolution now happens at call time against the bundle,
 with system faces as a dev-checkout fallback only.
 
-**The honest limit: mixed scripts in one text layer.** One `drawtext` call
-means one font, and no single Noto face carries both Devanagari and Latin, so
-`नमस्ते doston` draws one script and boxes the other. The resolver minimises
-the damage (fewest undrawable characters wins) and the remainder is warned
-about. Real per-run fallback means splitting the string by script and drawing
-positioned runs — a renderer change, not a resolver one. Devanagari-only
-titles and romanized Hinglish, the two things creators actually type, both
-resolve cleanly.
+**Mixed scripts in one text layer — fixed for a SPLIT layout, still a limit
+for a plain one.** One `drawtext` call means one font, and no single Noto face
+carries both Devanagari and Latin, so `नमस्ते doston` in a single draw renders
+one script and boxes the other.
+
+A per-character or per-cluster layout is one `drawtext` PER UNIT, so the
+constraint stops applying there: `layoutText` takes a resolver and each unit
+picks the face that can actually draw its own text (`LayoutUnit.font`). The
+baseline still lines up because the `y` expression subtracts each draw's OWN
+`ascent`. **Any text layer with an animator — which is every kinetic caption —
+therefore renders mixed Hinglish whole**, and the `devanagari` golden case is
+the frame that proves it.
+
+That fix arrived with a real bug attached, found by rendering a Hindi title
+and looking at it: `buildTextLayerSteps` read the font off the effect's params
+while the layout had been measured against the SUBSTITUTED face, so every
+animated Devanagari title drew a row of empty boxes. The resolved path is now
+threaded through (`TextInstant.fontFile`) instead of re-derived.
+
+What is still limited is a **plain title with no animator**: it is one shaped
+`drawtext` by design, so a mixed string there resolves to the single face that
+covers the most of it and the rest is warned about.

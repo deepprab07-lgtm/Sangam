@@ -1372,8 +1372,12 @@ export function fixedDraw(unit: UnitState): TextUnitDraw {
  *    the run's ascent pins every character to a shared baseline instead
  *    (verified with a pixel test). Shaping is turned OFF here so the glyph
  *    advances ffmpeg uses are the same unkerned `hmtx` advances we measured.
+ *  - **per cluster** (Indic): the same baseline geometry, but shaping stays
+ *    ON. That is the entire point of the akshara path — each cluster must
+ *    reorder its matra and form its conjunct INSIDE its own draw, and turning
+ *    shaping off would hand back the dotted circles the split exists to avoid.
  *  - **whole line**: exactly the pre-animator geometry — `x='(w-text_w)/2+X'`,
- *    `y='(h-text_h)/2+Y'`, shaping ON, which is what keeps Devanagari correct.
+ *    `y='(h-text_h)/2+Y'`, shaping ON, which is what keeps Arabic correct.
  */
 export function buildTextLayerSteps(
   effect: Effect,
@@ -1381,12 +1385,22 @@ export function buildTextLayerSteps(
   units: readonly UnitState[],
   draws: readonly TextUnitDraw[],
   lineWidth: number,
+  /**
+   * The font the caller RESOLVED — after coverage substitution — not the one
+   * the effect stores. Those differ exactly when it matters: a Hindi title on
+   * a Latin font measured against the substituted Devanagari face and drew
+   * with the Latin one, i.e. a row of empty boxes. Optional only so a caller
+   * with no resolver still gets the old behaviour rather than an empty path.
+   */
+  resolvedFontFile?: string,
 ): string[] {
   if (units.length === 0) return [];
-  const fontFile = str(effect.params, 'fontFile', DEFAULT_FONT());
+  const fontFile = resolvedFontFile ?? str(effect.params, 'fontFile', DEFAULT_FONT());
   const borderWidth = Math.max(0, Math.round(numOr(effect.params, 'borderWidth', 0)));
   const borderColor = str(effect.params, 'borderColor', '0x000000');
-  const perCharacter = layout.granularity === 'character';
+  // Both split granularities are POSITIONED by us; only the code-point path
+  // turns shaping off.
+  const positioned = layout.granularity !== 'line';
   const lw = lineWidth.toFixed(3);
   const lh = layout.lineHeightPx.toFixed(3);
   const asc = layout.ascentPx.toFixed(3);
@@ -1397,18 +1411,18 @@ export function buildTextLayerSteps(
     const draw = draws[i];
     if (draw === undefined) return;
     const opts = [
-      `fontfile='${filterPath(fontFile)}'`,
+      // The UNIT's font, not the layer's: a split layout is one drawtext each,
+      // so a Hinglish line draws its Latin and its Devanagari with the faces
+      // that can each render them.
+      `fontfile='${filterPath(unit.font || fontFile)}'`,
       `text='${escapeDrawtext(unit.text)}'`,
       `fontsize='${draw.fontSize}'`,
       `fontcolor=${draw.color}`,
       `alpha='${draw.alpha}'`,
     ];
-    if (perCharacter) {
-      opts.push(
-        `x='(w-${lw})/2+(${draw.x})'`,
-        `y='(h-${lh})/2+${asc}+(${draw.y})-ascent'`,
-        'text_shaping=0',
-      );
+    if (positioned) {
+      opts.push(`x='(w-${lw})/2+(${draw.x})'`, `y='(h-${lh})/2+${asc}+(${draw.y})-ascent'`);
+      if (layout.granularity === 'character') opts.push('text_shaping=0');
     } else {
       opts.push(`x='(w-text_w)/2+(${draw.x})'`, `y='(h-text_h)/2+(${draw.y})'`);
     }

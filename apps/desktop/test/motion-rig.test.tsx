@@ -200,7 +200,11 @@ describe('the rig section', () => {
 
   it('adds a control to the selected clip through add_effect', async () => {
     await renderWorkspace();
-    fireEvent.click(await screen.findByLabelText('Add a Number control to this clip'));
+    const add = (await screen.findByLabelText('Add a Number control to this clip')) as HTMLButtonElement;
+    // The panel is disabled until the project.sangam read settles; clicking a
+    // disabled button is a no-op that reads as "the handler never fired".
+    await waitFor(() => expect(add.disabled).toBe(false));
+    fireEvent.click(add);
     await waitFor(() => expect(editsWithOp('add_effect').length).toBeGreaterThan(0));
     const op = editsWithOp('add_effect')[0]!;
     expect(op['type']).toBe('control.number');
@@ -215,6 +219,7 @@ describe('the rig section', () => {
     await renderWorkspace();
     const name = (await screen.findByLabelText('Control name')) as HTMLInputElement;
     await waitFor(() => expect(name.value).toBe('Bar size'));
+    await waitFor(() => expect(name.disabled).toBe(false));
     fireEvent.blur(name, { target: { value: 'Speed' } });
 
     await waitFor(() => expect(editsWithOp('set_effect_params').length).toBeGreaterThan(0));

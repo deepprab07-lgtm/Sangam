@@ -734,7 +734,7 @@ documented honestly in `docs/engineering/motion.md`.
 | Gap | Effect on the user |
 |---|---|
 | **Per-character rotation is stored but never drawn** | `drawtext` cannot rotate one glyph. Fix requires the Skia or Rust text path. This is already filed as known-wrong. |
-| **Complex scripts fall back to whole-line animation** | Devanagari, Arabic and Thai must be shaped as one run — which means **Hinglish in Devanagari cannot use per-character caption styles**, and that is the wedge. HarfBuzz cluster-level animation is the fix: animate per *cluster*, not per codepoint. |
+| ~~**Complex scripts fall back to whole-line animation**~~ **DONE for Indic** | Devanagari now animates per AKSHARA — `clusterize()` splits at orthographic-syllable boundaries and each cluster is shaped in its own draw, so matras reorder and conjuncts form inside the unit. A mixed Hinglish line animates at one granularity throughout, and each unit picks the font that can draw it, so Latin + Devanagari in one animated line renders whole. Bounded to the nine Indic blocks; Arabic still cannot be split (joining is not a cluster property), and a conjunct's WIDTH is the sum of its parts until a real shaper replaces the font-table reader — reported, not hidden. |
 | **Wiggly selector** | AE's second selector type — randomised per character. Half of "energetic" type. |
 | **Expression selector** | Needs 2.4 |
 | **Multiple selectors per animator** | Compound selections (e.g. wiggle *within* a range) |
@@ -1369,7 +1369,7 @@ does not raise.
 | Gap | What it does | Lands as |
 |---|---|---|
 | **Variable font axis animation** | Animate weight, width, slant from one file. AE shipped this in 2026 and it is the biggest recent motion-typography feature | effect + pipeline |
-| **OpenType feature control** (ligatures, alternates, stylistic sets) | Load-bearing for **Devanagari conjuncts** — which is the wedge | pipeline |
+| **OpenType feature control** (ligatures, alternates, stylistic sets) | Load-bearing for **Devanagari conjuncts**. The conjuncts themselves now DRAW correctly — each akshara is shaped in one pass by HarfBuzz inside ffmpeg — so what is left is control over which features apply, and reading GSUB/GPOS for exact conjunct WIDTHS | pipeline |
 | Font fallback chain, per-script selection | `describe_capabilities` is specified to report which fonts carry Devanagari; nothing specifies what happens when a glyph is missing | pipeline |
 | Character panel fundamentals (kerning, leading, baseline shift, caps) | `text.animator` has tracking; the static controls are unlisted | effect |
 | Paragraph controls (justification, indents, hyphenation) | §4.5 names the text box; the controls inside it are separate work | effect |
@@ -1476,7 +1476,7 @@ stated user, in order:
 | ~~5~~ | ~~**Mastering codec + alpha export**~~ **DONE** | Output can enter a professional pipeline now. What is left of the delivery story is MXF and DNxHD's fixed rasters |
 | 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |
 | ~~7~~ | ~~**Expression controls**~~ **DONE** | Exactly as cheap as predicted, and it did unblock parametric templates. Zero new tools: one op inside `apply_edits` |
-| 8 | **Variable fonts + OpenType Devanagari shaping** | Directly load-bearing for the stated wedge |
+| 8 | **Variable fonts** + ~~OpenType Devanagari shaping~~ **(shaping half DONE)** | Devanagari animates per akshara and mixed Hinglish renders whole — the wedge half is shipped. Variable-font AXIS animation is still open and is blocked on the render lane, not on effort: `drawtext` exposes no way to set an axis coordinate, and no bundled face is variable, so it belongs with the Skia/Rust text path rather than being faked through named instances |
 | 9 | **Multicam with waveform sync** | Largest editorial absence, and an agent is unusually good at it |
 | ~~10~~ | ~~**Relink / offline media**~~ **DONE** | A missing file renders a MEDIA OFFLINE card instead of nothing, `list_media` reports `online` and finds candidates in a folder you name, and `relink_media` is an ordinary undoable op |
 | ~~11~~ | ~~**Source timecode**~~ **DONE** | Read at import, offset per clip (`sourceTimecodeIn`), settable on media and sequences, and written into every export. Drop frame included, with an exhaustive round-trip test |
@@ -1596,7 +1596,11 @@ squash and stretch), rotation, opacity, **anchorX/anchorY**, and as of the fix i
 (they ran before the fit, which undid them). The anchor follows After Effects:
 position moves the ANCHOR, so a layer anchored on its left edge with x at 0
 puts that edge at the frame centre ·
-`text.basic` · `text.animator` (AE-style range selectors) · `shape.basic`
+`text.basic` · `text.animator` (AE-style range selectors, and **Devanagari
+animates per AKSHARA** — orthographic-syllable clusters, each shaped in its own
+draw, so matras reorder and conjuncts form inside the unit; a mixed Hinglish
+line animates at one granularity and each unit picks the font that can draw it,
+so Latin + Devanagari in one animated title renders whole) · `shape.basic`
 (rect, ellipse, polygon, star, per-corner radii) · **39 blend modes** ·
 rect/ellipse masks with feather and invert · **track mattes** (`trackMatte` on
 a clip: alpha/luma, each invertible, the source being a placed LAYER with its

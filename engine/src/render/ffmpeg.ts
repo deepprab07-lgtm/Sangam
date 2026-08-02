@@ -724,6 +724,16 @@ function animatorState(params: Effect['params']): AnimatorState {
  * offsets, so the drawn result is exact at every sample.
  */
 interface TextInstant {
+  /**
+   * The font that will ACTUALLY be drawn with, after coverage substitution.
+   *
+   * Carried rather than re-read from the effect's params, because those two
+   * were different and the difference was a real bug: the layout measured
+   * against the substituted Devanagari face while `drawtext` was handed the
+   * Latin one the user asked for, so every animated Hindi title rendered a
+   * row of empty boxes. Found by rendering one and looking at it.
+   */
+  fontFile: string;
   layout: TextLayout;
   units: ReturnType<typeof evaluateTextUnits>['units'];
   /** Per unit: x from the reference line-box left edge, y from its baseline. */
@@ -743,9 +753,15 @@ function textInstant(
   // Resolve BEFORE laying out: the metrics that drive per-character advances
   // must come from the font ffmpeg will actually draw with, or every glyph
   // lands in the wrong place.
-  const resolved = resolveFont(text, pstr(textParams, 'fontFile', DEFAULT_FONT_FILE()));
+  const requested = pstr(textParams, 'fontFile', DEFAULT_FONT_FILE());
+  const resolved = resolveFont(text, requested);
   const fontFile = resolved.path;
-  const layout = layoutText(text, base.fontSize, fontFile);
+  // The line's own font decides the line box and the whole-line fallback; the
+  // resolver is handed on so each SPLIT unit can pick the face that draws it,
+  // which is what lets a Hinglish line carry two scripts.
+  const layout = layoutText(text, base.fontSize, fontFile, (unitText, fallback) =>
+    unitText.trim() === '' ? fallback : resolveFont(unitText, requested).path,
+  );
   const swap = substitutionNote(resolved);
   if (swap !== null) layout.warnings.push(swap);
   const evaluated = evaluateTextUnits(layout, base, animatorParams.map(animatorState));
@@ -756,11 +772,15 @@ function textInstant(
   const dyLine = (refLayout.lineHeightPx - layout.lineHeightPx) / 2 + (layout.ascentPx - refLayout.ascentPx);
 
   return {
+    fontFile,
     layout,
     units: evaluated.units,
     offsets: evaluated.units.map((u) => ({
-      x: base.x + u.x + (layout.granularity === 'character' ? dxLine : 0),
-      y: base.y + u.y + (layout.granularity === 'character' ? dyLine : 0),
+      // Both SPLIT granularities are positioned by us and so need the
+      // re-centring nudge; the whole-line fallback is centred by drawtext
+      // itself and must not get it twice.
+      x: base.x + u.x + (layout.granularity !== 'line' ? dxLine : 0),
+      y: base.y + u.y + (layout.granularity !== 'line' ? dyLine : 0),
     })),
     lineWidth: evaluated.lineWidth,
     warnings: [...layout.warnings, ...evaluated.warnings],
@@ -791,7 +811,14 @@ function textLayerStatic(
     y: instant.offsets[i]!.y.toFixed(3),
   }));
   return {
-    steps: buildTextLayerSteps(textEffect, instant.layout, instant.units, draws, instant.lineWidth),
+    steps: buildTextLayerSteps(
+      textEffect,
+      instant.layout,
+      instant.units,
+      draws,
+      instant.lineWidth,
+      instant.fontFile,
+    ),
     warnings: instant.warnings,
   };
 }
@@ -886,6 +913,7 @@ function textLayerExport(
       reference.instant.units,
       draws,
       reference.lineWidth,
+      reference.instant.fontFile,
     ),
     warnings: [...warnings],
   };

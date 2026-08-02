@@ -54,6 +54,8 @@ export interface TextBaseState {
 
 export interface UnitState {
   text: string;
+  /** The font file this unit draws with, carried through from the layout. */
+  font: string;
   blank: boolean;
   /** Pixels from the LEFT EDGE of the (tracked) line box. */
   x: number;
@@ -154,6 +156,7 @@ export function evaluateTextUnits(
 
     raw.push({
       text: unit.text,
+      font: unit.font,
       blank: unit.blank,
       x: unit.x + dx,
       y: dy,
@@ -182,6 +185,7 @@ export function evaluateTextUnits(
   // its own slot horizontally so a "pop" reads as a pop and not a nudge.
   const units: UnitState[] = raw.map((u) => ({
     text: u.text,
+    font: u.font,
     blank: u.blank,
     x: u.x + (u.advance * (1 - u.fontSize / base.fontSize)) / 2,
     y: u.y,

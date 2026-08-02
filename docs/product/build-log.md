@@ -1346,3 +1346,47 @@ changelog written from commit subjects would lose.
     trace in the document at all.
   - 1299 TS tests (102 formats + 591 engine + 129 mcp + 477 desktop, 1 skipped)
     + 16 golden cases.
+
+- **2026-08-02 (the wedge): Devanagari kinetic captions, per akshara.**
+  `feature-spec.md` §4.5 named this the worst gap in the text engine:
+  *"Complex scripts fall back to whole-line animation — which means Hinglish in
+  Devanagari cannot use per-character caption styles, and that is the wedge."*
+  A Hindi creator got one sliding block of text where an English creator got
+  Word Pop.
+  - **The fix is the one the spec named: animate per CLUSTER.** Splitting
+    Devanagari into code points is mojibake — the matra ि is typed after its
+    consonant and drawn before it, क् + ष becomes the conjunct क्ष, a lone
+    matra draws a dotted circle. Splitting at ORTHOGRAPHIC SYLLABLE boundaries
+    is not: an akshara is exactly the unit inside which that reordering
+    happens, so each one handed to its own `drawtext` **with shaping still on**
+    comes back correct. It is also the unit a reader calls "a character".
+  - `clusterize()` is the rule and it is orthography, not rendering, so it is
+    tested with no font in sight. Bounded by `isClusterable()` to the nine
+    Indic blocks from Devanagari to Malayalam, which share one code point
+    layout. Arabic is NOT a cluster problem — a letter's shape depends on its
+    neighbours — so it keeps the whole-line fallback and says so.
+  - **The mixed line, and a real bug found by looking at one.** Rendering
+    `kya हाल hai` with an animator came back as `kya ▯▯▯ hai`. Two causes, both
+    fixed: `buildTextLayerSteps` read the font off the effect's params while
+    the layout had been measured against the SUBSTITUTED face, so every
+    animated Devanagari title drew tofu; and one `drawtext` means one font
+    while no bundled face carries both scripts. A split layout is one draw per
+    unit, so `LayoutUnit.font` is now resolved PER UNIT and the constraint
+    stops applying — the filed known-wrong shrinks to "a plain title with no
+    animator", which is still one shaped draw by design.
+  - **What is still approximate is named**: a conjunct's width is the sum of
+    its parts, because the shaper substitutes a narrower ligature or half-form
+    that `hmtx` cannot see, so spacing after one is a little wide. Reported by
+    count in the export warnings. Exact positions need a real shaper — the
+    Rust text path.
+  - Golden case `17-devanagari`: a conjunct, a mixed Hinglish line and a
+    matra-heavy word, animated. Every way this fails — a matra on the wrong
+    side, a dotted circle, a split conjunct, tofu — renders happily and exits
+    zero, so the frames exist to be READ.
+  - **Variable-font axis animation, the other half of build-order #8, is NOT
+    done and is not being faked.** `drawtext` exposes no way to set an axis
+    coordinate and no bundled face is variable, so it belongs with the
+    Skia/Rust text path; feature-spec now says that rather than leaving it
+    looking like effort.
+  - 1300 TS tests (102 formats + 605 engine + 129 mcp + 477 desktop, 1 skipped)
+    + 17 golden cases.

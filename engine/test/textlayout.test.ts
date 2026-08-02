@@ -6,13 +6,17 @@
 
 import { describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   MAX_UNITS,
+  clusterize,
   hasComplexScript,
+  isClusterable,
   layoutText,
   loadFontMetrics,
   uncoveredCodePoints,
 } from '../src/render/textlayout.js';
+import { bundledFontDir } from '../src/render/fonts.js';
 import {
   compressSeries,
   evaluateTextUnits,
@@ -25,6 +29,15 @@ import { DEFAULT_RANGE_SELECTOR } from '@sangam/formats';
 
 const FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
 const hasFont = existsSync(FONT);
+
+/**
+ * The bundled Devanagari face — the one a Hindi caption actually draws with.
+ * Resolved through the same helper the renderer uses rather than a literal
+ * path, because a path computed anywhere but at call time is a packaging bug
+ * waiting to happen.
+ */
+const DEV = join(bundledFontDir(), 'NotoSansDevanagari-Regular.ttf');
+const hasDev = existsSync(DEV);
 
 describe('loadFontMetrics', () => {
   it.runIf(hasFont)('reads units-per-em, ascender and advances from a TrueType file', () => {
@@ -64,6 +77,57 @@ describe('hasComplexScript', () => {
   }
 });
 
+describe('clusterize', () => {
+  /**
+   * The segmentation rule, with no font in sight — this is orthography, not
+   * rendering, and it has to be right before any of the drawing matters.
+   */
+  const table: Array<[string, string[]]> = [
+    // Consonant + matra: the matra is TYPED after and DRAWN before its
+    // consonant, which is exactly why splitting code points is mojibake and
+    // splitting clusters is not.
+    ['कि', ['कि']],
+    ['हाल', ['हा', 'ल']],
+    // Virama binds forward: क् + ष is one conjunct, not two units.
+    ['क्ष', ['क्ष']],
+    ['नमस्ते', ['न', 'म', 'स्ते']],
+    // Anusvara and candrabindu attach to the base before them.
+    ['हिंदी', ['हिं', 'दी']],
+    // ZWJ/ZWNJ bind, so an author who forced a half-form keeps it whole.
+    ['क\u200dष', ['क\u200dष']],
+    // Latin, digits and spaces are one cluster each, so a mixed line is even.
+    ['ab 1', ['a', 'b', ' ', '1']],
+    ['', []],
+  ];
+  for (const [text, expected] of table) {
+    it(`splits ${JSON.stringify(text)} into ${expected.length} cluster(s)`, () => {
+      expect(clusterize(text)).toEqual(expected);
+    });
+  }
+
+  it('never loses or reorders a character', () => {
+    for (const [text] of table) expect(clusterize(text).join('')).toBe(text);
+  });
+});
+
+describe('isClusterable', () => {
+  it('claims the Indic blocks and nothing else', () => {
+    expect(isClusterable('नमस्ते')).toBe(true);
+    expect(isClusterable('kya हाल hai')).toBe(true);
+    // Bengali and Tamil share Devanagari's block layout.
+    expect(isClusterable('\u0995\u09be')).toBe(true);
+    // Arabic joins across a word; Thai stacks across syllables. Neither is a
+    // cluster question, and claiming them would ship mojibake.
+    expect(isClusterable('مرحبا')).toBe(false);
+    expect(isClusterable('สวัสดี')).toBe(false);
+    // Sinhala is inside 0900-0DFF but does NOT share the layout, so the rule
+    // deliberately stops at Malayalam.
+    expect(isClusterable('\u0dc3')).toBe(false);
+    // Plain Latin has no cluster question to answer.
+    expect(isClusterable('namaste')).toBe(false);
+  });
+});
+
 describe('layoutText', () => {
   it.runIf(hasFont)('splits romanized Hinglish into one unit per character', () => {
     const l = layoutText('doston', 72, FONT);
@@ -85,16 +149,53 @@ describe('layoutText', () => {
     expect(l.units[1]!.advance).toBeGreaterThan(0);
   });
 
-  it.runIf(hasFont)('falls back to ONE unit for Devanagari, and says why', () => {
-    const l = layoutText('नमस्ते', 72, FONT);
-    expect(l.granularity).toBe('line');
-    expect(l.units).toHaveLength(1);
-    expect(l.units[0]!.text).toBe('नमस्ते');
-    expect(l.warnings.join(' ')).toMatch(/shaped as one run/);
+  it.runIf(hasDev)('splits Devanagari into AKSHARAS, not code points', () => {
+    // नमस्ते = न · म · स्ते. Three units a reader would call characters, and
+    // the conjunct स्ते stays whole — splitting it would draw dotted circles.
+    const l = layoutText('नमस्ते', 72, DEV);
+    expect(l.granularity).toBe('cluster');
+    expect(l.units.map((u) => u.text)).toEqual(['न', 'म', 'स्ते']);
+    // Every unit is positioned left to right and the line has real width.
+    expect(l.units[0]!.x).toBe(0);
+    expect(l.units[1]!.x).toBeGreaterThan(0);
+    expect(l.totalWidth).toBeGreaterThan(l.units[2]!.x);
   });
 
-  it.runIf(hasFont)('falls back for Hinglish text that still carries Devanagari', () => {
-    expect(layoutText('kya हाल hai', 72, FONT).granularity).toBe('line');
+  it.runIf(hasDev)('names the conjunct rather than pretending the width is exact', () => {
+    const l = layoutText('नमस्ते', 72, DEV);
+    expect(l.warnings.join(' ')).toMatch(/conjunct cluster/);
+    // …and a line with no virama in it makes no such claim.
+    expect(layoutText('कमल', 72, DEV).warnings).toEqual([]);
+  });
+
+  it.runIf(hasDev)('animates MIXED Hinglish at one granularity throughout', () => {
+    // The wedge, in one assertion: a line that code-switches mid-sentence
+    // used to collapse to a single unit because one Devanagari character was
+    // in it. Latin letters are their own clusters, so the whole line moves
+    // character by character.
+    const l = layoutText('kya हाल hai', 72, DEV);
+    expect(l.granularity).toBe('cluster');
+    expect(l.units.map((u) => u.text)).toEqual(
+      ['k', 'y', 'a', ' ', 'हा', 'ल', ' ', 'h', 'a', 'i'],
+    );
+    expect(l.units[3]!.blank).toBe(true);
+  });
+
+  it.runIf(hasFont)('still clusters when the font cannot DRAW the script', () => {
+    // A Latin font asked for Devanagari renders tofu whichever path is taken,
+    // so the layout decision does not change — but the coverage warning is
+    // what the user actually needs, and it must survive the cluster route.
+    const l = layoutText('नमस्ते', 72, FONT);
+    expect(l.granularity).toBe('cluster');
+    expect(l.warnings.join(' ')).toMatch(/no glyph for/);
+  });
+
+  it.runIf(hasFont)('still falls back to one run for a script it cannot cluster', () => {
+    // Arabic joins across a whole word: the shape of a letter depends on its
+    // neighbours, which is not a cluster property and cannot be split.
+    const l = layoutText('مرحبا', 72, FONT);
+    expect(l.granularity).toBe('line');
+    expect(l.warnings.join(' ')).toMatch(/shaped as one run/);
   });
 
   it('falls back with a warning when the font cannot be measured', () => {
@@ -194,10 +295,30 @@ describe('evaluateTextUnits', () => {
   });
 
   it.runIf(hasFont)('still animates the whole-line fallback as a single unit', () => {
-    const layout = layoutText('नमस्ते', 60, FONT);
+    // Arabic, not Devanagari: Devanagari now takes the cluster path, and this
+    // case is about what happens when a script genuinely cannot be split.
+    const layout = layoutText('مرحبا', 60, FONT);
+    expect(layout.granularity).toBe('line');
     const { units } = evaluateTextUnits(layout, base, [animator({ opacity: 0 })]);
     expect(units).toHaveLength(1);
     expect(units[0]!.alpha).toBe(0);
+  });
+
+  it.runIf(hasDev)('animates Devanagari CLUSTER BY CLUSTER — the wedge', () => {
+    // The selector reaches half the line, and the units it does not reach are
+    // untouched. Before the akshara path this was one unit and the whole
+    // caption faded together, which is precisely what a Hindi creator could
+    // not get and an English one could.
+    const layout = layoutText('नमस्ते', 60, DEV);
+    const { units } = evaluateTextUnits(layout, base, [
+      animator({
+        selector: { ...DEFAULT_RANGE_SELECTOR, units: 'characters', start: 0, end: 1 },
+        opacity: 0,
+      }),
+    ]);
+    expect(units).toHaveLength(3);
+    expect(units[0]!.alpha).toBe(0);
+    expect(units[2]!.alpha).toBe(1);
   });
 });
 
@@ -274,9 +395,11 @@ describe('font coverage', () => {
     const coverage = layout.warnings.find((w) => w.includes('no glyph'));
     expect(coverage).toBeDefined();
     expect(coverage).toContain('Noto Sans Devanagari');
-    // The complex-script fallback reason is still reported alongside it —
-    // they are different problems and fixing one does not fix the other.
-    expect(layout.warnings.some((w) => w.includes('whole-line'))).toBe(true);
+    // The layout succeeded — Devanagari clusters — and the coverage problem is
+    // reported alongside it. They are different problems: this font can be
+    // MEASURED for Devanagari (the cmap answers, with .notdef) but cannot DRAW
+    // it, and fixing the layout does not fix the tofu.
+    expect(layout.granularity).toBe('cluster');
   });
 
   it('adds no coverage warning on the per-character path for covered text', () => {

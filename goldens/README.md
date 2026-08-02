@@ -57,6 +57,7 @@ The second gate is the one that catches a clip drawn in the wrong place.
 | `14-track-matte` | one layer cutting another: the EDGE of the cut, which two sample points cannot see |
 | `15-graph-effects` | glow, soft focus and drop shadow on real footage — the class of effect that needs the layer split |
 | `16-rig` | one control driving two layers and animating them together — the case for a feature that leaves NO trace in the document |
+| `17-devanagari` | the WEDGE: Hindi kinetic captions per akshara, a conjunct kept whole, and Latin + Devanagari in one animated line — failures here (a matra on the wrong side, a dotted circle, tofu) render happily and can only be caught by reading the frame |
 
 Uncovered, and worth adding when someone touches them: speed ramps,
 adjustment layers, shape layers, and the Ultra Key.

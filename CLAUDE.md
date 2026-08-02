@@ -309,7 +309,9 @@ mattes** are in. **The rig** is in too: four `control.*` effects that draw
 nothing plus `set_param_link` (`driven = control * scale + offset`,
 declarative rather than an expression language, cycles impossible by
 construction), which makes `.sgt` templates parametric — every control becomes
-a slot. The colour fields are
+a slot. **Devanagari kinetic captions animate per AKSHARA**, and a mixed
+Hinglish line renders whole because a split layout picks a font per unit — the
+gap `feature-spec.md` §4.5 called the wedge. The colour fields are
 reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
 none of them. Export now
 reaches a professional pipeline: **ProRes, DNxHR, lossless Animation and ALPHA**
@@ -432,10 +434,17 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 - A crop inside a transition window reveals black: `xfade` needs `yuv420p` and
   flattens the alpha the crop cut.
 - One `drawtext` call means one font, and no bundled face carries Devanagari
-  *and* Latin, so a layer mixing them draws one and boxes the other. Warned.
+  *and* Latin, so a PLAIN title mixing them draws one and boxes the other.
+  Warned. A layer with an animator is one draw per unit and picks a font per
+  unit, so kinetic captions render mixed Hinglish whole.
 - Per-character *rotation* is stored and keyframable but not rendered.
-- Complex scripts (Devanagari, Arabic, Thai) fall back to whole-line text
-  animation, because they must be shaped as one run.
+- Arabic, Thai, Khmer, Tibetan and Sinhala still fall back to whole-line text
+  animation — joining and cross-syllable stacking are not cluster properties.
+  Indic scripts from Devanagari to Malayalam animate per AKSHARA instead.
+- A conjunct cluster's WIDTH is the sum of its parts, so spacing after one is a
+  little wide: the shaper substitutes a narrower ligature or half-form that
+  `hmtx` cannot see. Reported by count in the export warnings; the real fix is
+  glyph metrics from a shaper, i.e. the Rust text path.
 - `renderPreview` renders the whole sequence per chunk (O(seq)); the Rust
   frame service is the fix.
 - The app has only ever run headless, under xvfb with no GPU. Menus, native
