@@ -47,11 +47,24 @@ frames piped out, matte piped back in as gray rawvideo, `alphamerge` +
 
 Results and estimates carry `backendDetail` (why this backend was chosen,
 naming the exact interpreter) and, for the model backend, `device`
-(`cuda` | `cpu` from onnxruntime's provider list; the session is created
-CUDA-first). **`python -m sangam_ai.doctor`** prints a one-shot environment
-report — interpreter, onnxruntime distribution(s), providers, rembg state —
-with targeted pip advice (e.g. the CPU `onnxruntime` package shadowing
+(`cuda` | `cpu`; the session is created CUDA-first). **`python -m
+sangam_ai.doctor`** prints a one-shot environment report — interpreter,
+onnxruntime distribution(s), providers, any library that failed to load, rembg
+state — with targeted pip advice (e.g. the CPU `onnxruntime` package shadowing
 `onnxruntime-gpu`, the top real-world cause of silent CPU inference).
+
+**`device` is not read off the provider list**, and the distinction cost a day.
+`get_available_providers()` reports how the WHEEL WAS BUILT, so it names
+`CUDAExecutionProvider` on a machine that cannot load a single CUDA library —
+which is how the doctor came to print "GPU inference ready" above four
+`Failed to load cudart64_13.dll` lines, and how the UI's first-run panel came to
+tell a user their models ran on the GPU while every one of them ran on the CPU.
+`rembg_bg.device()` now requires both halves: the provider listed AND
+`dll_load_failures()` empty. That second function exists because
+`preload_dlls()` — the only thing that knows — returns `None`, raises nothing,
+and reports purely by PRINTING, so the call has to be made with stdout captured
+or the evidence is thrown away. Capturing it also keeps that noise off the JSON
+channel, which is what `--json` shares with every other module here.
 
 Speed levers (per-frame matting is expensive — ~12x realtime on CUDA for
 BiRefNet): `--model best|fast` (BiRefNet quality vs u2netp speed, both

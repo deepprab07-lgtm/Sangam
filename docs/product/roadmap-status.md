@@ -5,7 +5,7 @@ built and verified, what is built but unproven on real hardware, and what has
 not been started. It is written to be read in five minutes by someone
 deciding what to do next, not to make the project look finished.
 
-Last updated: 1 August 2026.
+Last updated: 2 August 2026.
 
 ## Phase 0 — proof of the loop · **done**
 
@@ -31,18 +31,28 @@ with its licence checked against the binary; model weights have a root that
 survives updates, an inventory and a delete). Producing an actual installer,
 and signing it, has not started.
 
-## Phase 2 — AI suite · **done in software, unproven on a GPU**
+## Phase 2 — AI suite · **done in software, one backend proven on a GPU**
 
 Enhancement, viral clips, voice cleanup, background removal, reframing, beat
 detection, silence and filler detection, Hinglish transcription, and local
 TTS all exist with honest time estimates and a `doctor` command that explains
 exactly why a GPU path is or is not active.
 
-The gap that matters: **the model backends have never run on a real NVIDIA
-machine from this repo.** The code paths exist and are guarded; the CPU and
-mock paths are what CI exercises. Until someone runs rembg/BiRefNet, RIFE and
-Real-ESRGAN on the RTX baseline and looks at the output, "works" means "the
-plumbing works".
+The gap that mattered was that **no model backend had ever run on a real NVIDIA
+machine from this repo.** That is now half closed. On 2 August 2026 the dev
+machine became an RTX 5070/12 GB, and **rembg/BiRefNet ran a real background
+matte on CUDA** — checked by running it, not by reading a status line. **RIFE
+and Real-ESRGAN still have not run on a GPU at all**, so for them "works" still
+means "the plumbing works", and the CPU and mock paths remain what CI exercises.
+
+Getting there also caught a bug worth remembering, because it is the failure
+mode that makes this whole section necessary: `doctor` reported `device: cuda`
+and "GPU inference ready" on a machine where every CUDA library failed to load,
+because it trusted `get_available_providers()` — which describes how the wheel
+was BUILT, not what can load — and the UI's first-run panel repeated the claim.
+A GPU backend that is merely *listed* is not a GPU backend that *ran*. The
+verdict now requires both, and the difference is visible: the background test
+takes ~60 s when the model really runs and ~5 s when it quietly does not.
 
 ## Phase 3 — motion graphics · **done**
 
@@ -110,6 +120,16 @@ and milestone 1 (decoder pool + stdio frame service) are done. Milestone 2
 (CPU compositor with parity gates) is done and **live**: with
 `SANGAM_RUST_FRAMES=1`, plain compositions render at ~6 ms/frame against
 ~110 ms through ffmpeg.
+
+**Every millisecond in this section was measured in the Linux container**, this
+figure and milestone 3's below. On 2 August 2026 the Rust path compiled and its
+45 tests passed **on Windows** for the first time — and the switch turned out to
+have never worked there at all, because the client looked for a binary without
+the `.exe` cargo writes, so `available()` was false and the fast path declined
+in silence. Fixed, and the engine suite went from 649 passed / 14 skipped to
+659 / 4 once eleven routing tests stopped skipping themselves. **Nothing has
+been timed on Windows yet**, and the compositor is scalar CPU code, so the new
+GPU does not enter into it. Trust the ratios, not the absolute numbers.
 
 Milestone 3 is the large one and has **started**. Its first slice is done and
 wired end to end: the compositor renders `color.basic` and `color.lut` (ported

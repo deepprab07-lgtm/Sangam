@@ -15,6 +15,30 @@ all 29 golden frames render byte-for-byte as they did before this wiring
 existed (verified, mean 0.00 on every one). This is a fast path, never a
 correctness dependency.
 
+**It was also off on Windows no matter what you set, until 2 August 2026.**
+`defaultBinaryPath()` returned `engine-rs/target/release/sangam-frames` and
+cargo writes `sangam-frames.exe`, so `available()` — an `existsSync` on that
+name — was false with a freshly built binary sitting beside it. The fast path
+declined before the handshake, and `tryRustFrame` returned a bare `null`, so the
+trace below never got a row and there was nothing to read. On the ONLY platform
+this ships to, the entire Phase-2 performance story could not engage and said
+nothing about it.
+
+Two things made it survive. The filename was spelled twice — once in the product
+and once as a hard-coded constant in `engine/test/rust-frames.test.ts` — so the
+tests gated on the same wrong name and **eleven of them skipped themselves while
+the suite reported green**; the engine went 649 passed / 14 skipped → 659 / 4 on
+the fix. And the decline was untraced, which this file's own rule forbids for
+exactly this reason. Both are fixed: `RUST_FRAMES_BIN` is exported from
+`rust-frames.ts` and imported by the test, and a missing binary is now
+`declineRust('no service binary at …')`, naming the path it looked for.
+
+A related Windows-only teardown bug came with it: the service keeps decoders
+open, and Windows refuses to unlink an open file, so removing a temp media
+directory threw `EBUSY` after every test in the file had passed. `close()` kills
+without waiting; `closeAndWait()` waits for the process to actually be gone, and
+that is what a test must call before deleting what it rendered.
+
 ## The one rule: route on the service's own answer
 
 The protocol ignores unknown object fields. That is the right rule for an

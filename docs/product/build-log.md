@@ -1658,3 +1658,77 @@ changelog written from commit subjects would lose.
     `ffprobe` (8), `taskkill` (1, win32-guarded) and `node` (1) remain, and
     that inventory command is now a rule in CLAUDE.md so the next one is
     caught by grep rather than by a screenshot.
+- **2026-08-02 (Windows, part four): all four toolchains green on one machine,
+  and the GPU finally ran something.** Development moved off the online repo to
+  Prabhdeep's Windows 11 box. `pnpm -r build` clean, 1361 TypeScript tests,
+  17/17 golden frames, 124 Python tests, and — for the first time ever —
+  **45 Rust tests, because `engine-rs` had never been built on Windows at all.**
+  - Sixteen more Unix-shaped fixtures, in the two languages the first sweep
+    never reached. `test_doctor.py` handed its child a from-scratch environment
+    with a POSIX PATH and no `SystemRoot`; without it Winsock cannot initialise,
+    so `import asyncio` died with `WinError 10106` before the doctor printed a
+    byte. `tests/service.rs` built its JSON request line by interpolation, so
+    `C:\Users\...` produced `\U` — not a valid escape — and EVERY request came
+    back `bad request`, which reads as a broken renderer rather than a broken
+    fixture. The lut3d cases put a Windows path inside an ffmpeg FILTER
+    DESCRIPTION, where `\` escapes and `:` separates options: the same family as
+    the `\,` / `\\,` trap already recorded for the TypeScript renderer.
+  - **A product bug, and the worst kind: a confident wrong claim.** `doctor`
+    printed `device: cuda` and "GPU inference ready" while all four CUDA
+    libraries failed to load, and the UI's first-run panel repeated it to the
+    user. `get_available_providers()` describes how the WHEEL WAS BUILT, not
+    what the machine can load. The code even called `preload_dlls()` — the only
+    thing that knows — and threw away what it printed, because that function
+    returns `None`, raises nothing, and reports purely by PRINTING. Capturing it
+    fixed a second bug for free: those lines were landing on stdout ahead of the
+    `--json` payload, which is why consumers had to hunt for the last valid JSON
+    line.
+  - Then the same mistake, made by the fixer. The first CUDA package list was
+    verified with `doctor` — which never creates a session and so cannot see
+    cuDNN — and committed. The first real model run died on `cudnn64_9.dll`; the
+    fix for that hard-crashed with `0xC0000409` because a CUDA 12 cuDNN drags in
+    `cublasLt64_12`; and uninstalling one cuDNN wheel silently deleted the
+    other's DLLs, since both unpack to `nvidia/cudnn/bin`. onnxruntime declares
+    its own extras, so the advice is now `pip install
+    "onnxruntime-gpu[cuda,cudnn]"`, proven by a background job taking 60 s
+    instead of the 5 s that means the backend reported itself unavailable.
+    **rembg/BiRefNet has now run on a real GPU; RIFE and Real-ESRGAN have not.**
+  - The Windows Rust toolchain is written down in `getting-started.md` §8
+    because three of its four requirements fail without naming themselves. The
+    sharpest: **LLVM 17, not the latest.** `ffmpeg-sys-next` uses bindgen 0.64,
+    and with libclang 22 it silently emits every FFmpeg struct as opaque —
+    `AVFormatContext` becomes `{ _address: u8 }` — so the build dies inside
+    `ffmpeg-next` with dozens of `E0609 no field on type` that look like a broken
+    crate. clang parses the same headers cleanly on its own, so nothing anywhere
+    points at the version skew. An experimental `Cargo.toml` edit chasing those
+    errors was reverted once the real cause was found; the manifest is identical
+    to what CI builds on Linux.
+  - Two ffmpeg builds now coexist on purpose and **PATH order is load-bearing**:
+    gyan 8.1.2 first, because the Rust harness SPAWNS ffmpeg to build fixtures
+    with `-c:v libx264` which the LGPL build deliberately lacks; BtbN LGPL
+    shared 6.1 second, because the engine LINKS against its `avcodec-60`.
+  - **And then building it revealed that the Rust fast path had never worked on
+    Windows at all.** `defaultBinaryPath()` looked for
+    `engine-rs/target/release/sangam-frames`; cargo writes `sangam-frames.exe`.
+    `available()` is an `existsSync` on that name, so it was false with a
+    freshly built binary beside it, `SANGAM_RUST_FRAMES=1` was a no-op, and
+    `tryRustFrame` returned a bare `null` — untraced, so the fallback table had
+    no row and there was nothing to read. The whole Phase-2 performance story
+    could not engage on the only platform that ships, silently.
+    - It survived because the filename was spelled TWICE. `rust-frames.test.ts`
+      hard-coded the same extensionless name, so its gates were false too and
+      **eleven routing tests skipped themselves while the suite reported
+      green** — the engine went 649 passed / 14 skipped → **659 / 4** on a
+      one-character fix. A second spelling of a name is a second place for it
+      to be wrong; `RUST_FRAMES_BIN` is exported and imported now, and the
+      decline is traced with the path it looked for.
+    - With the tests finally running, one more Windows-only bug fell out
+      immediately: `EBUSY` unlinking the temp media, because the service keeps
+      decoders open and Windows will not delete an open file. `close()` kills
+      without waiting, so `closeAndWait()` now exists for teardown. POSIX had
+      hidden this too — unlinking an open file is legal there.
+    - Found by an audit that was only looking for stale documentation. The
+      lesson is the one already in CLAUDE.md, one layer down: **green tests are
+      not a working feature, and a SKIPPED test is not a green one.** The
+      earlier "1361 passed" in this session was inflated by silent skips; the
+      honest figure on Windows is 1371.

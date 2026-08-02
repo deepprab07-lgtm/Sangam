@@ -199,7 +199,10 @@ Phase 1, 100 beta end of Phase 2.
 desktop-first (Windows primary, macOS close behind), dev/test machine with an
 **NVIDIA RTX 4060-class GPU, 8 GB VRAM** — local-model choices must fit this baseline
 (anything needing more, e.g. SeedVR2 Max mode at 18–24 GB, is a cloud path, not a
-local default).
+local default). **The actual dev box since 2 Aug 2026 is an RTX 5070 / 12 GB**,
+so "it ran here" is no longer proof that a model fits the baseline; 8 GB remains
+the floor to design against. (SeedVR2 still exceeds 12 GB, so its cloud path is
+unchanged.)
 
 | Phase | Duration (solo full-time) | Goal / headline |
 |---|---|---|
@@ -342,12 +345,12 @@ What remains, and what each waits on:
 
 | | waits on |
 |---|---|
-| Signing, Windows and macOS artifacts | a certificate, an Apple account, their own runners |
+| Signing and the Windows installer | an **Authenticode** certificate — the long-lead item, and not solvable by writing code. macOS is off the roadmap (decided 2 Aug 2026), so no Apple account and no notarization; the row used to say otherwise and sent readers shopping for one |
 | A Python runtime on the user's machine | shipping source, not a frozen binary — `check_health.aiWorkerPath` says where it looked |
 | A real LGPL ffmpeg bundle | producing and verifying the build per platform |
 | Licence enforcement, cloud metering | the indie-vs-venture decision (Doc 05 §7) |
 | The bundled sample project, the Hinglish WER benchmark, Phase 0's kill check | **real creator AUDIO** — `assets/sample/mountain-road.mp4` is the first real footage in the repo but has no audio track, so it unblocks rendering, not any of these |
-| GPU model backends (rembg/BiRefNet, RIFE, Real-ESRGAN) | an NVIDIA machine — the code paths exist and are guarded |
+| GPU model backends: RIFE, Real-ESRGAN | nothing but someone running them. The dev box is an RTX 5070/12 GB now, so "an NVIDIA machine" is no longer the blocker — **rembg/BiRefNet came off this row on 2 Aug 2026**, verified by a real matte rather than a status line. These two have still never run on a GPU |
 | Rust milestone 3 beyond colour: blend modes, adjustment layers, transitions, the wgpu path | engineering |
 
 A `.sgfx` effect is now a FILE a user can write: `SANGAM_SGFX_DIR` or
@@ -390,6 +393,18 @@ Hard-won, and not obvious from the code:
   Better still: go through the shared helper (`padToSequence()`) rather than
   hand-writing the pad a fourth time — that is why the frame server never had
   this bug and the export did.
+  On Windows the same trap has two more mouths, both with a PATH in them, and
+  both in test code where it read as a broken renderer rather than a broken
+  fixture: `format!`-ing `C:\Users\…` into a JSON request line makes `\U`,
+  which is not a valid escape, so **every** request came back `bad request`;
+  and a path inside an ffmpeg filter description meets `\` as the escape *and*
+  `:` as the option separator, so `lut3d=file='C:\…'` parses as an option named
+  `C`. Use the helpers — `common::json_path()` and `common::filter_path()` in
+  `engine-rs/tests/common/mod.rs`, which spell `\` as `/` rather than doubling
+  it, because the result must satisfy JSON, the Windows file APIs and the
+  ffmpeg CLI at once. Where code owns a whole request line, a serializer
+  settles it outright. Both substitutions are no-ops on Unix, which is exactly
+  why nothing caught them for a year.
 - **A test that samples two points cannot measure a size.** The transform test
   asserted "red here, black there" and passed for months while scale was dead,
   because both assertions held either way. Measure the thing that changed —
@@ -409,6 +424,28 @@ Hard-won, and not obvious from the code:
   file-picker tests must dispatch real events or polyfill.
 - **A mock backend must say it is a mock**, in the result, every time. Same for
   an estimate, a substituted font, a dropped effect, an approximated word time.
+- **A backend that SAYS it is on the GPU is not one that RAN on the GPU.**
+  `onnxruntime.get_available_providers()` describes how the WHEEL WAS BUILT, so
+  it lists `CUDAExecutionProvider` on a machine where every CUDA library fails
+  to load. `preload_dlls()` is the only thing that knows, and it reports by
+  PRINTING — a caller that does not capture stdout throws the evidence away.
+  That is how `doctor` printed "GPU inference ready" above four
+  `Failed to load cudart64_13.dll` lines and the first-run panel repeated it.
+  Prove a GPU path by RUNNING one and timing it: the background matte takes
+  ~60 s on CUDA and ~5 s when it silently did not. Capture that noise too — a
+  `--json` mode's stdout is a payload, not a log.
+- **A path built without the platform's executable suffix is a feature that
+  silently does not exist.** `defaultBinaryPath()` looked for
+  `engine-rs/target/release/sangam-frames`; cargo writes `sangam-frames.exe`.
+  So on the only platform this ships to, `SANGAM_RUST_FRAMES=1` was a no-op —
+  `available()` was an `existsSync` on a name nothing creates — and the whole
+  Rust fast path could not engage. The test file hard-coded the same
+  extensionless spelling, so **eleven routing tests skipped themselves and the
+  suite still reported green**: the engine went from 649 passed/14 skipped to
+  659/4 on the one-character fix. Two rules fall out. Derive such a name from
+  ONE exported constant both sides import, never a second spelling. And when a
+  fast path declines, TRACE it — "binary not found" returning bare `null` is
+  indistinguishable from a path that is working.
 - **Report what you cannot do; never approximate silently.** Coded errors and
   warning lists are part of the deliverable, not decoration — `export_otio`'s
   drop list and `import_captions`' estimate warning are the pattern.
@@ -440,7 +477,7 @@ Hard-won, and not obvious from the code:
 - **`pnpm -r test` does not typecheck. Run `pnpm -r build` before every
   commit.** vitest transpiles and throws the types away, so a break in a
   shared contract — the desktop `commands.ts` copy of a format union, say —
-  is green in 1372 tests and fails only at `tsc`. Two such breaks shipped
+  is green in 1371 tests and fails only at `tsc`. Two such breaks shipped
   stacked on this branch, the second hidden behind the first, because CI runs
   only on `main` and pull requests and a feature branch never built. Golden
   frames do not cover it either: they exercise the engine, not the app.
@@ -452,7 +489,14 @@ Hard-won, and not obvious from the code:
   through the same helper the product uses (`bundledFontDir()`,
   `sampleMediaPath()`), and assert the part the code is responsible for. Nine
   of these fired the first time the repo was cloned to Windows — the primary
-  target platform.
+  target platform — and **sixteen more fired the second time**, once the Python
+  and Rust suites were run there too. The shape repeats in every language: a
+  stand-in ffmpeg written as `#!/bin/sh` when the resolver looks for
+  `ffmpeg.exe`; a child process handed an environment with no `SystemRoot`, so
+  Winsock cannot start and `import asyncio` dies with `WinError 10106` before
+  the program runs; `/opt/x` compared against a product that `resolve()`s, where
+  `C:\opt\x` is the CORRECT answer. Assume any suite you have not personally run
+  on Windows has these, in proportion to how long it has only run on Linux.
 - **Never spawn a Unix coreutil. `ffmpeg`, `ffprobe` and `node` are the only
   binaries this repo may name.** `cp`, `cat`, `stat -c`, `grep`, `sleep` are
   `spawn … ENOENT` on a normal Windows 11 box — the platform this ships on.
