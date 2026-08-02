@@ -1842,3 +1842,32 @@ changelog written from commit subjects would lose.
     two `geq`-generated displacement maps, verified byte-exact on identity and
     max 1 on a gradient, but NEAREST-NEIGHBOUR where perspective is bilinear,
     and needing the homography solved in TypeScript. Real work, not a swap.
+- **2026-08-02 (the net): an effect can now decline instead of killing the
+  render.** The replacements above fixed four instances; this is the net for
+  the next one, and it is the piece that was blocked all along — the probe is
+  async and `effectFilters()` is synchronous.
+  - Resolved the way the ffmpeg and font resolvers already do it: probe ONCE at
+    boot and publish. `applyFilterCaps()` runs after `applyFfmpegRuntime()` (so
+    it asks the binary that was actually chosen), caches the filter set, and
+    `filterMissing()` reads it synchronously from anywhere.
+  - A manifest declares `requiresFilter`. When the build lacks it the effect
+    emits NOTHING and is recorded; `check_health` reports
+    `effectsUnavailable: { 'distort.corner_pin': 'perspective' }`, so "that
+    slider does nothing" is answerable without a debugger. The distinction
+    matters because a missing filter does not degrade an effect — ffmpeg fails
+    to parse the whole graph and the frame dies with it.
+  - **It FAILS OPEN until probed.** A process that never called
+    `applyFilterCaps()` — a unit test, a one-shot script — behaves exactly as
+    before. Treating unknown as missing would silently disable the effect
+    library everywhere that forgot to ask, which is a worse failure than the
+    one being fixed, and the test suite says so in as many words.
+  - The manifest sweep now probes the binary it is about to use, so it reads as
+    "every effect either renders or declines cleanly" — and still catches a NEW
+    filter nobody declared. Verified against the real shipping binary: 514
+    filters, `perspective` absent, corner_pin emits `[]`, everything else
+    renders.
+  - One self-inflicted scare worth recording: the sweep timed out at 300 s on
+    the dev build straight after this change, which looked like the gate had
+    introduced a hang. It was a stray `ffmpeg` left behind by a diagnostic
+    `Start-Job` that `Stop-Job` does not kill. Re-run clean: 9.9 s. **Kill the
+    children before blaming the code.**

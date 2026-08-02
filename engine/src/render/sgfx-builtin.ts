@@ -229,6 +229,10 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
     id: 'distort.corner_pin',
     name: 'Corner Pin',
     category: 'distort',
+    // The only effect still on a GPL-only filter. Declaring it means a user
+    // whose build lacks `perspective` gets an effect that does nothing and is
+    // reported by name, rather than a render that dies.
+    requiresFilter: 'perspective',
     purpose:
       'Drags the four corners independently — a perspective warp. THIS IS THE RECEIVER FOR ' +
       'TRACKING DATA: a planar track writes these eight numbers to paste a layer onto a moving ' +

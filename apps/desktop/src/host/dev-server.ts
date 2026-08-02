@@ -24,7 +24,7 @@ import { isCommandError } from '../shared/commands.ts';
 import { applyFfmpegRuntime } from './ffmpeg-runtime.ts';
 import { applyModelEnv } from './models.ts';
 import { applyFontRuntime } from './fonts-runtime.ts';
-import { applySgfxRuntime } from '@sangam/engine';
+import { applyFilterCaps, applySgfxRuntime } from '@sangam/engine';
 import { createHandlers, dispatchCommand, type CommandHandlers, type HostState } from './handlers.ts';
 import { createMcpBridge } from './mcp-bridge.ts';
 import { defaultProjectsDir, uiTransportFor } from './shell.ts';
@@ -223,6 +223,12 @@ export async function startDevServer(options: DevServerOptions = {}): Promise<De
     // location, which stops being right the moment it is packed into an asar.
     const fonts = await applyFontRuntime();
     console.error(`sangam-host: ${fonts.summary}`);
+    // Ask this ffmpeg what filters it has, once, so an effect whose filter is
+    // absent can decline BY NAME instead of failing the parse of the whole
+    // graph and killing the frame. Must run after applyFfmpegRuntime, which
+    // decides which binary that is.
+    const filters = await applyFilterCaps();
+    console.error(`sangam-host: ${filters.size} ffmpeg filters available`);
   }
   // A user's own .sgfx effects. Outside the `once` guard above only in the
   // sense that it is cheap and idempotent; printed whatever happens, because

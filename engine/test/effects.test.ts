@@ -4,7 +4,7 @@
  * coverage lives in render.test.ts.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Effect } from '@sangam/formats';
 import {
   animatedEffectPlan,
@@ -20,6 +20,7 @@ import {
 } from '../src/render/effects.js';
 import { buildEncodeArgs } from '../src/render/ffmpeg.js';
 import { effectSpec } from '../src/render/catalog.js';
+import { declinedEffects, setFilterCaps } from '../src/render/filter-caps.js';
 
 const fx = (type: string, params: Effect['params']): Effect => ({ id: 'fx_t', type, params });
 
@@ -272,6 +273,41 @@ describe('buildEffect — color.hsl_secondary', () => {
 /* ------------------------------------------------------------------------ */
 /* §4.6 completion: the full Ultra Key parameter model                      */
 /* ------------------------------------------------------------------------ */
+
+describe('an effect whose filter this build lacks declines, and says so', () => {
+  afterEach(() => setFilterCaps(null));
+
+  it('emits nothing, and records which filter was missing', () => {
+    // A missing filter is not a degraded effect: ffmpeg fails to parse the
+    // WHOLE graph, so one unavailable filter kills a frame that was otherwise
+    // fine. `perspective` is GPL-only and absent from every shipped build.
+    setFilterCaps(['scale', 'overlay', 'lutyuv']);
+    expect(effectFilters(fx('distort.corner_pin', { x0: 0.1 }))).toEqual([]);
+    expect(declinedEffects()).toEqual({ 'distort.corner_pin': 'perspective' });
+  });
+
+  it('emits normally when the build does have it', () => {
+    setFilterCaps(['perspective', 'scale']);
+    expect(effectFilters(fx('distort.corner_pin', { x0: 0.1 }))[0]).toContain('perspective=');
+    expect(declinedEffects()).toEqual({});
+  });
+
+  it('FAILS OPEN before anything has been probed', () => {
+    // A process that never probed — a unit test, a one-shot script — must
+    // behave exactly as it did before the gate existed. Treating "unknown" as
+    // "missing" would silently disable effects everywhere that forgot to ask,
+    // which is a worse failure than the one this fixes.
+    setFilterCaps(null);
+    expect(effectFilters(fx('distort.corner_pin', { x0: 0.1 }))[0]).toContain('perspective=');
+    expect(declinedEffects()).toEqual({});
+  });
+
+  it('leaves effects that declare no requirement alone', () => {
+    setFilterCaps([]); // probed, and empty: nothing at all is available
+    expect(effectFilters(fx('blur.gaussian', { radius: 8 }))[0]).toContain('gblur=');
+    expect(declinedEffects()).toEqual({});
+  });
+});
 
 describe('effectFilters — color.basic exposure beyond three stops', () => {
   it('splits into instances ffmpeg will accept, instead of one it refuses', () => {

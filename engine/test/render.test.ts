@@ -19,6 +19,7 @@ import { bundledFontDir } from '../src/render/fonts.js';
 import { effectFilters } from '../src/render/effects.js';
 import { BUILTIN_SGFX } from '../src/render/sgfx-builtin.js';
 import { allEffectSpecs } from '../src/render/catalog.js';
+import { applyFilterCaps, declinedEffects, setFilterCaps } from '../src/render/filter-caps.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1371,6 +1372,11 @@ describe('every .sgfx manifest emits a filter ffmpeg accepts', () => {
     // and would be red for every user — the same false green as the
     // windows-latest coreutils trap in CLAUDE.md.
     const bin = process.env['SANGAM_FFMPEG'] ?? 'ffmpeg';
+    // Probe the SAME binary the sweep will run, so an effect that declares a
+    // filter this build lacks declines instead of emitting a name ffmpeg
+    // refuses. That makes this test "every effect either renders or declines
+    // cleanly", and it still catches a NEW filter nobody declared.
+    await applyFilterCaps();
     const failures: string[] = [];
     for (const manifest of BUILTIN_SGFX) {
       // One param swept at a time, the others left at their defaults: a full
@@ -1414,6 +1420,11 @@ describe('every .sgfx manifest emits a filter ffmpeg accepts', () => {
    */
   it('accepts every hand-written effect too, and names the ones it cannot try', async () => {
     const bin = process.env['SANGAM_FFMPEG'] ?? 'ffmpeg';
+    // Probe the SAME binary the sweep will run, so an effect that declares a
+    // filter this build lacks declines instead of emitting a name ffmpeg
+    // refuses. That makes this test "every effect either renders or declines
+    // cleanly", and it still catches a NEW filter nobody declared.
+    await applyFilterCaps();
     const failures: string[] = [];
     const skippedComplex: string[] = [];
     const skippedGenerated: string[] = [];

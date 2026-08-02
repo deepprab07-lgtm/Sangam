@@ -76,6 +76,7 @@ import { rasterizeShape, type GeneratedAsset, type ShapeRasterParams } from './s
 import type { TextLayout } from './textlayout.js';
 import type { UnitState } from './textanim.js';
 import { compileSgfx } from './sgfx.js';
+import { filterMissing, noteDeclinedEffect } from './filter-caps.js';
 import { sgfxById } from './sgfx-registry.js';
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
@@ -997,6 +998,13 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
       // forward-compatibility rule a document from a newer build relies on.
       const manifest = sgfxById(effect.type);
       if (manifest !== undefined) {
+        // A filter this build does not have would fail the parse of the WHOLE
+        // graph, not just this effect, so decline and record rather than emit
+        // a name ffmpeg will refuse. Fail-open until the probe has run.
+        if (manifest.requiresFilter !== undefined && filterMissing(manifest.requiresFilter)) {
+          noteDeclinedEffect(effect.type, manifest.requiresFilter);
+          return empty();
+        }
         // opts.scope, for the same reason every branching effect takes it: a
         // manifest with a `branch` step mints filter labels, and two clips
         // carrying the same effect id would collide in one filter_complex.

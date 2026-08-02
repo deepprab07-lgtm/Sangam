@@ -41,6 +41,7 @@ import {
   SubtitleError,
   SyncError,
   analyzeSync,
+  declinedEffects,
   mediaAbsolutePath,
   summarizeTimeline,
   type ColorStats,
@@ -1265,12 +1266,18 @@ export function createHandlers(state: HostState): CommandHandlers {
         commandFirstLine(ffmpegBin(), ['-version']),
         aiWorkerAvailable(),
       ]);
+      // Effects switched off because this ffmpeg lacks the filter they need —
+      // `{ 'distort.corner_pin': 'perspective' }`. Reported so "that slider
+      // does nothing" is answerable without a debugger; the alternative was a
+      // graph that failed to parse and took the whole render with it.
+      const declined = declinedEffects();
       return {
         ffmpeg: ffmpeg ?? 'not found',
         node: process.version,
         project: state.session ? state.session.directory : null,
         aiWorker,
         aiWorkerPath: aiWorkerSrc(),
+        ...(Object.keys(declined).length > 0 ? { effectsUnavailable: declined } : {}),
       };
     }),
 

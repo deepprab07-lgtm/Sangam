@@ -142,6 +142,17 @@ export interface SgfxManifest {
    * limitation somebody discovers in an export.
    */
   ffmpegNote?: string;
+  /**
+   * An ffmpeg filter this effect cannot work without.
+   *
+   * When the build does not have it, the effect emits NOTHING and is recorded
+   * (see filter-caps.ts) instead of contributing a filter name ffmpeg will
+   * refuse. That distinction is the whole point: a missing filter does not
+   * degrade the effect, it fails the parse of the entire graph and takes the
+   * frame with it. Set this for anything GPL-gated or otherwise optional in a
+   * normal libavfilter build.
+   */
+  requiresFilter?: string;
 }
 
 /**

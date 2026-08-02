@@ -54,6 +54,7 @@ export {
 export { readSgfxDir } from './render/sgfx-load.js';
 export type { SgfxLoadResult, SgfxRejection } from './render/sgfx-load.js';
 export { applySgfxRuntime, sgfxDir, suggestedSgfxDir } from './render/sgfx-runtime.js';
+export { applyFilterCaps, declinedEffects, filterMissing, setFilterCaps } from './render/filter-caps.js';
 export type { SgfxRuntime } from './render/sgfx-runtime.js';
 export { BUILTIN_SGFX } from './render/sgfx-builtin.js';
 export { RENDERER_COLOR, colorDeviations, colorWarnings } from './render/color-policy.js';
