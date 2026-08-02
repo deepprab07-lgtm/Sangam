@@ -409,7 +409,7 @@ export function MediaWorkspace() {
         <div className="media-import">
           <input
             value={importPath}
-            placeholder="/path/to/footage.mp4"
+            placeholder={t('bin.pathPlaceholder')}
             aria-label={t('bin.pathLabel')}
             disabled={disabled}
             onChange={(e) => setImportPath(e.target.value)}

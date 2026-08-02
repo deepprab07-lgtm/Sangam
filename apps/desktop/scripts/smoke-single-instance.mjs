@@ -36,13 +36,35 @@
 
 import { spawn } from 'node:child_process';
 import { access, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const APP_DIR = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAIN = join(APP_DIR, 'electron', 'main.cjs');
-const ELECTRON = join(APP_DIR, 'node_modules', '.bin', 'electron');
+/**
+ * The Electron executable itself, not the launcher shim.
+ *
+ * `node_modules/.bin/electron` is a Unix shell script; Windows gets
+ * `electron.CMD` beside it, and `spawn` refuses to run a `.cmd` at all without
+ * a shell since the 2024 argument-injection fix. So this resolved to a file
+ * CreateProcess cannot execute and the smoke died as "timed out waiting for the
+ * first shell", which names the symptom and hides the cause.
+ *
+ * The `electron` package's main export IS the absolute path to the real binary
+ * on every platform, so ask it rather than guessing at a filename.
+ */
+const ELECTRON = (() => {
+  try {
+    const resolved = createRequire(import.meta.url)('electron');
+    if (typeof resolved === 'string' && resolved.length > 0) return resolved;
+  } catch {
+    // Fall through to the shim; on POSIX it works, and the existence check
+    // below reports it properly if it does not.
+  }
+  return join(APP_DIR, 'node_modules', '.bin', 'electron');
+})();
 const READY_MS = 90_000;
 const PROBE_MS = 60_000;
 
@@ -72,7 +94,10 @@ if (!(await exists(join(APP_DIR, 'dist', 'ui', 'index.html')))) {
   process.exit(1);
 }
 
-const headless = !process.env.DISPLAY;
+// `DISPLAY`/`xvfb-run` are X11: Windows and macOS have neither and need
+// neither, so requiring them refused to run on the platform that ships.
+const needsX11 = process.platform !== 'win32' && process.platform !== 'darwin';
+const headless = needsX11 && !process.env.DISPLAY;
 const useXvfb = headless && (await onPath('xvfb-run'));
 if (headless && !useXvfb) {
   console.error('no DISPLAY and no xvfb-run — Electron cannot open a window.');

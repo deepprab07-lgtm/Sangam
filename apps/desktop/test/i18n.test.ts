@@ -31,6 +31,27 @@ describe('translate', () => {
     }
   });
 
+  it('shows a WINDOWS example path, with its backslashes intact', () => {
+    // Two bugs in one string, and the second was self-inflicted while fixing
+    // the first. It read `/path/to/footage.mp4` — a POSIX path shown to every
+    // user of a Windows-only product (open-decisions.md §3). Replacing it with
+    // `'C:\Users\you\Videos\clip.mp4'` in the TypeScript source then rendered
+    // as `C:UsersyouVideosclip.mp4`, because `\U`, `\y`, `\V` and `\c` are not
+    // escapes TS knows and collapse to the bare letter — the same trap as the
+    // `\,` / `\\,` one in the renderer, and the build and every other i18n
+    // assertion passed over it.
+    //
+    // So this asserts the rendered VALUE, which is the only thing that catches
+    // an escaping bug: a source-level check would read the escapes, not the
+    // string a user sees.
+    for (const { id } of UI_LANGUAGES) {
+      const value = translate(id, 'bin.pathPlaceholder');
+      expect(value).toContain('\\');
+      expect(value).toMatch(/^[A-Z]:\\/);
+      expect(value).not.toContain('/');
+    }
+  });
+
   it('substitutes placeholders in every language', () => {
     for (const { id } of UI_LANGUAGES) {
       const rendered = translate(id, 'media.proxyAll', { count: 4 });

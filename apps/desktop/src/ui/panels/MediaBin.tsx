@@ -206,7 +206,7 @@ export function MediaBin() {
       <div className="bin-import">
         <input
           value={importPath}
-          placeholder="/path/to/footage.mp4"
+          placeholder={t('bin.pathPlaceholder')}
           aria-label={t('bin.pathLabel')}
           disabled={summary === null}
           onChange={(e) => setImportPath(e.target.value)}

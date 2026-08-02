@@ -542,9 +542,16 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
   glyph metrics from a shaper, i.e. the Rust text path.
 - `renderPreview` renders the whole sequence per chunk (O(seq)); the Rust
   frame service is the fix.
-- The app has only ever run headless, under xvfb with no GPU. Menus, native
-  dialogs, window chrome and HiDPI are unexercised — including the
-  second-instance dialog, whose text is unit-tested but has never been shown.
+- The app ran only headless under xvfb until 2 Aug 2026, when all three Electron
+  smokes passed on real Windows with a display and a GPU: `smoke:electron`,
+  `smoke:packaged` (out of the installed asar) and `smoke:single-instance` —
+  so the second-instance dialog has now been shown, and both screenshots were
+  looked at. Each had refused to start there, for three separate Unix
+  assumptions: a `release/linux-unpacked/sangam` path, a `DISPLAY`/`xvfb-run`
+  gate, and `.bin/electron`, which is a shell script whose Windows sibling is a
+  `.CMD` that `spawn` will not run. **Still unexercised: native MENUS, native
+  file dialogs, window chrome and HiDPI** — the smokes drive the renderer and
+  the IPC bridge, not the OS chrome around them.
 - The ai-worker ships as Python SOURCE in `resources/ai-worker/src`, so an
   installed copy carries readable `.py` files. Freezing it would cost a second
   interpreter per platform and break the `pip install` upgrade path.

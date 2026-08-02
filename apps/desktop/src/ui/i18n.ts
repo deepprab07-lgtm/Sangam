@@ -262,6 +262,10 @@ const en = {
   'bin.title': 'Project',
   'bin.count': '{count} items',
   'bin.pathLabel': 'Media file path to import',
+  // A Windows example, because Windows is the only platform this ships to
+  // (open-decisions.md 3). The old /path/to/footage.mp4 was a POSIX path
+  // shown to every user of a Windows-only product.
+  'bin.pathPlaceholder': 'C:\\Users\\you\\Videos\\clip.mp4',
   'bin.importLabel': 'Import media',
   'bin.dropZone': 'Media bin (drop files here to import)',
   'bin.empty': 'Drop video files here — or type a file path above, or ask Claude to pull footage in.',
@@ -1370,6 +1374,7 @@ const hi: Catalogue = {
   'bin.title': 'प्रोजेक्ट',
   'bin.count': '{count} आइटम',
   'bin.pathLabel': 'इम्पोर्ट करने के लिए मीडिया फ़ाइल का पाथ',
+  'bin.pathPlaceholder': 'C:\\Users\\you\\Videos\\clip.mp4',
   'bin.importLabel': 'मीडिया इम्पोर्ट करें',
   'bin.dropZone': 'मीडिया बिन (इम्पोर्ट के लिए फ़ाइलें यहाँ छोड़िए)',
   'bin.empty': 'वीडियो फ़ाइलें यहाँ छोड़िए — या ऊपर पाथ लिखिए, या Claude से फ़ुटेज मँगवाइए।',
@@ -2443,6 +2448,7 @@ const hiLatn: Catalogue = {
   'bin.title': 'Project',
   'bin.count': '{count} items',
   'bin.pathLabel': 'Import karne ke liye media file ka path',
+  'bin.pathPlaceholder': 'C:\\Users\\you\\Videos\\clip.mp4',
   'bin.importLabel': 'Media import karein',
   'bin.dropZone': 'Media bin (import ke liye files yahan chhodiye)',
   'bin.empty': 'Video files yahan chhodiye — ya upar path likhiye, ya Claude se footage mangwaiye.',

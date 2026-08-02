@@ -33,12 +33,29 @@
 
 import { spawn } from 'node:child_process';
 import { access, mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const APP_DIR = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const MAIN = join(APP_DIR, 'electron', 'main.cjs');
-const PACKAGED = join(APP_DIR, 'release', 'linux-unpacked', 'sangam');
+/**
+ * The electron-builder output for THIS platform.
+ *
+ * Hard-coded to `release/linux-unpacked/sangam`, so `--packaged` could only
+ * ever run in the container this was written in: on Windows — the only platform
+ * Sangam ships to — electron-builder writes `release/win-unpacked/Sangam.exe`,
+ * and the smoke test refused to start, telling you to package an app you had
+ * already packaged. The directory name and the executable name BOTH differ, and
+ * so does the capitalisation, which is why guessing one of the three is not
+ * enough.
+ */
+const PACKAGED =
+  process.platform === 'win32'
+    ? join(APP_DIR, 'release', 'win-unpacked', 'Sangam.exe')
+    : process.platform === 'darwin'
+      ? join(APP_DIR, 'release', 'mac', 'Sangam.app', 'Contents', 'MacOS', 'Sangam')
+      : join(APP_DIR, 'release', 'linux-unpacked', 'sangam');
 const packaged = process.argv.includes('--packaged');
 const SHOT = join(APP_DIR, 'dist', packaged ? 'smoke-electron-packaged.png' : 'smoke-electron.png');
 const TIMEOUT_MS = 120_000;
@@ -60,7 +77,19 @@ async function onPath(command) {
   });
 }
 
-const electronBin = packaged ? PACKAGED : join(APP_DIR, 'node_modules', '.bin', 'electron');
+// Not `.bin/electron`: that shim is a Unix shell script, and its Windows
+// sibling is a `.CMD` that `spawn` will not run without a shell. The electron
+// package's main export is the absolute path to the real binary everywhere.
+const electronShim = (() => {
+  try {
+    const resolved = createRequire(import.meta.url)('electron');
+    if (typeof resolved === 'string' && resolved.length > 0) return resolved;
+  } catch {
+    /* fall through */
+  }
+  return join(APP_DIR, 'node_modules', '.bin', 'electron');
+})();
+const electronBin = packaged ? PACKAGED : electronShim;
 if (!(await exists(electronBin))) {
   console.error(
     packaged
@@ -81,7 +110,13 @@ if (!packaged && !(await exists(uiEntry))) {
 await mkdir(dirname(SHOT), { recursive: true });
 
 // A display, one way or another.
-const headless = !process.env.DISPLAY;
+//
+// `DISPLAY` and `xvfb-run` are X11. Windows has neither and needs neither —
+// a logged-in session always has a desktop — so testing for them there was a
+// Linux assumption that failed the run before it started, on the only platform
+// this product ships to. macOS is the same: a windowing server or nothing.
+const needsX11 = process.platform !== 'win32' && process.platform !== 'darwin';
+const headless = needsX11 && !process.env.DISPLAY;
 const useXvfb = headless && (await onPath('xvfb-run'));
 if (headless && !useXvfb) {
   console.error(
