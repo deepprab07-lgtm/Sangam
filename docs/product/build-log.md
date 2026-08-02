@@ -1641,3 +1641,20 @@ changelog written from commit subjects would lose.
   - Remaining `split('\n')` sites are version strings and JSON lines where a
     trailing `\r` is cosmetic or ignored by `JSON.parse`. Named here rather
     than churned.
+- **2026-08-02 (Windows, part three): CI is more forgiving than Windows.**
+  Five failures on Prabhdeep's Windows 11 machine — `spawn cp ENOENT` and
+  `spawn cat ENOENT` — on tests the `windows-latest` runner had just passed.
+  - Cause: `media-link.test.ts` shelled out to `cp` and `stat -c %s`, and both
+    it and `timecode-wiring.test.ts` ran `cat` to read a file they had written
+    a line earlier. All three are Unix coreutils. **Git for Windows puts them
+    on the GitHub runner's PATH**, so CI never saw it; a normal Windows 11 box
+    has none of them.
+  - The lesson is bigger than the fix: **a green Windows CI job is necessary,
+    not sufficient.** The runner is a developer machine with a Unix toolchain
+    installed, not the machine the product ships to.
+  - Fixed with `node:fs/promises` — `copyFile`, `stat().size`, `readFile`.
+    Spawning `cat` to read a file was never buying anything.
+  - Swept the whole repo for spawned binary names. Only `ffmpeg` (49),
+    `ffprobe` (8), `taskkill` (1, win32-guarded) and `node` (1) remain, and
+    that inventory command is now a rule in CLAUDE.md so the next one is
+    caught by grep rather than by a screenshot.

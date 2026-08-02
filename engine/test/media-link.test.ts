@@ -15,7 +15,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activeSequence, emptyDocument, rt, type SangamDocument } from '@sangam/formats';
@@ -88,8 +88,13 @@ describe('knowing what is offline', () => {
 describe('finding a replacement', () => {
   it('matches by name, and says whether the SIZE agrees too', async () => {
     const moved = join(awayDir, 'beach-b-roll.mp4');
-    await run('cp', [barsMp4, moved]);
-    const size = (await run('stat', ['-c', '%s', moved])).stdout.trim();
+    // node:fs, not `cp` and `stat -c`. Those are Unix coreutils: on a Windows
+    // 11 machine without Git Bash on PATH they are `spawn cp ENOENT`, and
+    // `stat -c` does not exist on Windows at all. The GitHub windows runner
+    // happens to have both, which is why CI passed this and a real Windows
+    // box did not — the runner is more forgiving than the platform we ship on.
+    await copyFile(barsMp4, moved);
+    const size = String((await stat(moved)).size);
 
     // The document remembers the size it imported, so an identical file is
     // an "exact" match rather than a hopeful one.
@@ -169,10 +174,10 @@ describe('rendering with a file that is gone', () => {
     await writeFile(p, png);
     const raw = join(dir, 'offline.raw');
     await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', p, '-f', 'rawvideo', '-pix_fmt', 'rgb24', raw]);
-    const buf = await run('cat', [raw], { encoding: 'buffer', maxBuffer: 1 << 24 }) as unknown as { stdout: Buffer };
+    const buf = await readFile(raw);
     const px = (x: number, y: number): [number, number, number] => {
       const i = (y * 320 + x) * 3;
-      return [buf.stdout[i]!, buf.stdout[i + 1]!, buf.stdout[i + 2]!];
+      return [buf[i]!, buf[i + 1]!, buf[i + 2]!];
     };
     /*
      * The border is the design system's red, and it is what makes the card
@@ -217,10 +222,10 @@ describe('rendering with a file that is gone', () => {
     await writeFile(p, png);
     const raw = join(dir, 'relinked.raw');
     await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', p, '-f', 'rawvideo', '-pix_fmt', 'rgb24', raw]);
-    const buf = await run('cat', [raw], { encoding: 'buffer', maxBuffer: 1 << 24 }) as unknown as { stdout: Buffer };
+    const buf = await readFile(raw);
     // testsrc2's top-left corner is a bright colour bar, not a dark card.
     const i = (40 * 320 + 20) * 3;
-    const sum = buf.stdout[i]! + buf.stdout[i + 1]! + buf.stdout[i + 2]!;
+    const sum = buf[i]! + buf[i + 1]! + buf[i + 2]!;
     expect(sum).toBeGreaterThan(200);
   }, 180_000);
 });

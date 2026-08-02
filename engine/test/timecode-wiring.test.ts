@@ -16,7 +16,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { activeSequence, emptyDocument, rt, type SangamDocument } from '@sangam/formats';
@@ -172,10 +172,13 @@ describe('the burn-in', () => {
   const inkInBottomStrip = async (png: Buffer, label: string): Promise<number> => {
     const p = join(dir, `${label}.png`);
     const raw = join(dir, `${label}.raw`);
-    await (await import('node:fs/promises')).writeFile(p, png);
+    await writeFile(p, png);
     await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', p,
       '-vf', 'crop=320:40:0:140,format=gray', '-f', 'rawvideo', '-pix_fmt', 'gray', raw]);
-    const buf = (await run('cat', [raw], { encoding: 'buffer', maxBuffer: 1 << 24 }) as unknown as { stdout: Buffer }).stdout;
+    // readFile, not `cat`. Spawning a Unix coreutil to read a file we just
+    // wrote is `spawn cat ENOENT` on a Windows box without Git Bash on PATH —
+    // which is a normal Windows 11 machine, and the platform this ships on.
+    const buf = await readFile(raw);
     let bright = 0;
     for (const v of buf) if (v > 200) bright++;
     return bright;

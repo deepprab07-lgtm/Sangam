@@ -453,6 +453,17 @@ Hard-won, and not obvious from the code:
   `sampleMediaPath()`), and assert the part the code is responsible for. Nine
   of these fired the first time the repo was cloned to Windows — the primary
   target platform.
+- **Never spawn a Unix coreutil. `ffmpeg`, `ffprobe` and `node` are the only
+  binaries this repo may name.** `cp`, `cat`, `stat -c`, `grep`, `sleep` are
+  `spawn … ENOENT` on a normal Windows 11 box — the platform this ships on.
+  Use `node:fs/promises` (`copyFile`, `readFile`, `stat`); spawning `cat` to
+  read a file you just wrote was never buying anything anyway.
+  **The GitHub `windows-latest` runner is MORE FORGIVING than a real Windows
+  machine** — Git for Windows puts `cp`/`cat`/`stat` on its PATH, so CI went
+  green on the exact tests that failed on Prabhdeep's laptop. A passing
+  Windows CI job is necessary, not sufficient. The inventory command that
+  finds regressions:
+  `grep -rnoE "(run|exec|execFile|spawn|spawnSync)\('[a-z0-9_.-]+'" --include=*.ts --include=*.mjs .`
 - **The UI may take only TYPES from `@sangam/formats`, and a runtime import
   anywhere in that package's graph breaks the vite build for everyone.** The
   error names rollup and `__vite-browser-external`, never the file that
