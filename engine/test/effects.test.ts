@@ -268,22 +268,37 @@ describe('buildEffect — color.hsl_secondary', () => {
 
 describe('effectFilters — distort.stabilize (shake reduction)', () => {
   it('emits nothing until a search range is asked for', () => {
-    expect(effectFilters(fx('distort.stabilize', { range: 0 }))).toEqual([]);
+    expect(effectFilters(fx('distort.stabilize', { range: 'off' }))).toEqual([]);
   });
 
   it('carries every param into deshake', () => {
     const steps = effectFilters(
-      fx('distort.stabilize', { range: 24, edge: 'clamp', blocksize: 16, contrast: 80 }),
+      fx('distort.stabilize', { range: '32', edge: 'clamp', blocksize: 16, contrast: 80 }),
     );
     expect(steps).toHaveLength(1);
     expect(steps[0]).toContain('deshake=');
     // rx and ry are driven from ONE user-facing param; a shake has no reason
     // to be wider than it is tall.
-    expect(steps[0]).toContain('rx=24');
-    expect(steps[0]).toContain('ry=24');
+    expect(steps[0]).toContain('rx=32');
+    expect(steps[0]).toContain('ry=32');
     expect(steps[0]).toContain('edge=clamp');
     expect(steps[0]).toContain('blocksize=16');
     expect(steps[0]).toContain('contrast=80');
+  });
+
+  it('offers only search ranges deshake will accept', () => {
+    // `rx must be a multiple of 16` is a hard filtergraph failure, not a clamp,
+    // so a 0-64 slider would be broken at every stop but five. This shipped as
+    // a slider for one commit because the filter string was checked against a
+    // unit test rather than against ffmpeg; the choices are what ffmpeg was
+    // measured to accept.
+    const range = effectSpec('distort.stabilize')?.params.find((p) => p.id === 'range');
+    expect(range?.type).toBe('choice');
+    expect(range?.choices).toEqual(['off', '16', '32', '48', '64']);
+    for (const c of range?.choices ?? []) {
+      if (c === 'off') continue;
+      expect(Number(c) % 16).toBe(0);
+    }
   });
 
   it("defaults contrast to 20, NOT ffmpeg's 125 — the difference is measured", () => {

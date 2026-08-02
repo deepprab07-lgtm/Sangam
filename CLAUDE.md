@@ -556,6 +556,18 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
   `.CMD` that `spawn` will not run. **Still unexercised: native MENUS, native
   file dialogs, window chrome and HiDPI** — the smokes drive the renderer and
   the IPC bridge, not the OS chrome around them.
+- **Three built-in effects name a GPL-only ffmpeg filter and cannot run in a
+  shipped build**: `blur.box` (`boxblur`), `noise.remove` (`hqdn3d`),
+  `distort.corner_pin` (`perspective`), plus `eq` in the shipped example pack.
+  A missing filter does not degrade — ffmpeg fails to parse the graph, so the
+  whole render dies. It survived because a developer's PATH ffmpeg is a GPL
+  build and these work perfectly there. Each now says so in
+  `describe_capabilities`; LGPL replacements exist and are verified present
+  (`avgblur`, `nlmeans`/`atadenoise`, `remap`) but none is a drop-in, so the
+  parameter surfaces change and it is a deliberate pass. **The general fix is a
+  filter-availability probe** in the shape of `probeColorCaps()`, so an effect
+  declines by name instead of killing the graph — blocked only by
+  `effectFilters()` being synchronous while a probe is async.
 - The ai-worker ships as Python SOURCE in `resources/ai-worker/src`, so an
   installed copy carries readable `.py` files. Freezing it would cost a second
   interpreter per platform and break the `pip install` upgrade path.

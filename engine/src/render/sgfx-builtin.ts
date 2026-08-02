@@ -29,6 +29,32 @@
 
 import type { SgfxManifest } from './sgfx.js';
 
+/**
+ * The note a manifest carries when its ffmpeg filter is GPL-only.
+ *
+ * THIS IS A KNOWN, UNFIXED SHIPPING BUG, written down where the code is rather
+ * than in a document nobody opens. `boxblur`, `hqdn3d`, `perspective` and `eq`
+ * live in libavfilter but are compiled in only under `--enable-gpl`, which Doc
+ * 02 §7 forbids in the shipped binary. So on the build a USER has they are
+ * `No such filter` — and a missing filter does not degrade, it fails to parse
+ * the whole graph and takes the render down with it.
+ *
+ * It survived because a developer's PATH ffmpeg is a GPL build: these effects
+ * work perfectly on the machine that wrote them. `render.test.ts`'s manifest
+ * sweep now catches it, but only when pointed at an LGPL build with
+ * SANGAM_FFMPEG — which is exactly how it was found.
+ *
+ * Each has an LGPL replacement, verified present in the shipping build, but
+ * none is a drop-in: the parameter surface changes, so it is a deliberate pass
+ * rather than a substitution.
+ */
+const GPL_ONLY = (filter: string, replacement: string): string =>
+  `GPL-ONLY FILTER — THIS EFFECT DOES NOT RUN IN A SHIPPED BUILD. \`${filter}\` is compiled into ` +
+  `libavfilter only under --enable-gpl, which Doc 02 §7 forbids, so a user gets ` +
+  `\`No such filter: '${filter}'\` and the whole graph dies rather than this effect degrading. It ` +
+  `works on a developer's GPL ffmpeg, which is why it shipped. The LGPL replacement is ` +
+  `${replacement} — not a drop-in, hence not yet done. `;
+
 const pct0 = (id: string, purpose: string, def = 0, max = 100): ReturnType<typeof spec> =>
   spec(id, 'number', purpose, { min: 0, max, default: def, unit: '%' });
 
@@ -69,10 +95,16 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
     category: 'blur',
     purpose: 'A cheap square-kernel blur. Harsher than Gaussian, and far faster.',
     params: [
-      spec('radius', 'number', 'Kernel radius. 0 is off', { min: 0, max: 100, default: 0, unit: 'px' }),
+      // Max 50, not 100: boxblur caps its radius against the plane it blurs and
+      // 4:2:0 chroma is half size, so 100 produced no frames at 640x360.
+      spec('radius', 'number', 'Kernel radius. 0 is off', { min: 0, max: 50, default: 0, unit: 'px' }),
       spec('passes', 'number', 'Repeats; 3 passes approximate a Gaussian', { min: 1, max: 6, default: 1 }),
     ],
     ffmpeg: [{ when: { param: 'radius', gt: 0 }, filter: 'boxblur=luma_radius=${radius}:luma_power=${passes}' }],
+    ffmpegNote:
+      GPL_ONLY('boxblur', 'avgblur, which is the same box average but has no `passes`') +
+      'Separately, the radius ceiling is a property of the SOURCE: boxblur refuses a radius wider ' +
+      'than the plane it blurs, and 4:2:0 chroma is half size. 50 is safe at 640x360 and above.',
   },
   {
     id: 'blur.motion_smear',
@@ -83,10 +115,18 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
       spec('horizontal', 'number', 'Horizontal smear', { min: 0, max: 60, default: 0, unit: 'px' }),
       spec('vertical', 'number', 'Vertical smear', { min: 0, max: 60, default: 0, unit: 'px' }),
     ],
-    ffmpeg: [{ when: { param: 'horizontal', gt: -1 }, filter: 'avgblur=sizeX=${horizontal}:sizeY=${vertical}' }],
+    // `gt: 0`, not `gt: -1`. The old guard was true at the DEFAULTS, so adding
+    // this effect and touching nothing emitted `avgblur=sizeX=0`, which ffmpeg
+    // refuses outright — the render died rather than doing nothing. Caught by
+    // the manifest sweep in render.test.ts, which hands every declared value to
+    // a real ffmpeg; no translation test could see it.
+    ffmpeg: [{ when: { param: 'horizontal', gt: 0 }, filter: 'avgblur=sizeX=${horizontal}:sizeY=${vertical}' }],
     ffmpegNote:
       'This is an axis-aligned average, NOT a directional motion blur — there is no angle, because ' +
-      'ffmpeg has no filter that does one. A true directional blur waits for the GPU path.',
+      'ffmpeg has no filter that does one. A true directional blur waits for the GPU path. ' +
+      'Also: `horizontal` gates the whole effect, because avgblur will not accept a zero X size. A ' +
+      'purely VERTICAL smear therefore needs horizontal set to at least 1, and 1 is visually ' +
+      'negligible — which is the honest workaround, not a bug to be surprised by later.',
   },
   {
     id: 'sharpen.unsharp',
@@ -94,13 +134,28 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
     category: 'stylize',
     purpose: 'Sharpening, or negative amounts for a soft-focus bloom.',
     params: [
-      spec('amount', 'number', 'Strength; negative softens', { min: -200, max: 200, default: 0, unit: '%' }),
+      // ffmpeg's OWN units, -2..5, not a percentage. This was declared as
+      // -200..200 '%' and interpolated straight into `luma_amount`, whose real
+      // range is -2..5 — so every value past ±5, which is 98% of the declared
+      // range, was a hard render failure. The manifest format deliberately has
+      // no arithmetic (sgfx.ts: interpolation is by declared type, guards are
+      // structured, both to keep a filtergraph injection impossible), so the
+      // fix is to declare the range ffmpeg actually has rather than scale into
+      // it. 1.0 is a normal sharpen; the hand-written `color.creative` reaches
+      // the same place by dividing its own percentage by 100.
+      spec('amount', 'number', 'Strength; negative softens. 1 is a normal sharpen', {
+        min: -2,
+        max: 5,
+        default: 0,
+      }),
       spec('radius', 'number', 'Kernel size, forced odd by ffmpeg', { min: 3, max: 23, default: 5, unit: 'px' }),
     ],
     ffmpeg: [{ when: { param: 'amount', ne: 0 }, filter: 'unsharp=luma_msize_x=5:luma_msize_y=5:luma_amount=${amount}' }],
     ffmpegNote:
       'The radius param is stored and animatable but NOT applied — ffmpeg fixes the kernel size at ' +
-      'graph build time and it cannot be commanded per frame, so a fixed 5x5 is used.',
+      'graph build time and it cannot be commanded per frame, so a fixed 5x5 is used. ' +
+      'Amount is in ffmpeg`s units (-2..5), not a percentage: it used to be declared -200..200 and ' +
+      'anything past ±5 killed the render.',
   },
   {
     id: 'stylize.mosaic',
@@ -190,8 +245,10 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
       },
     ],
     ffmpegNote:
-      'eval=init — the corners are read once when the graph is built, so an ANIMATED corner pin is ' +
-      'baked at the clip midpoint on export. Tracking will need the GPU path or a per-frame graph.',
+      GPL_ONLY('perspective', '`remap`, which is LGPL but takes displacement MAPS rather than corners, so the eight numbers have to be turned into two map images first — the largest of the four replacements') +
+      'Separately, eval=init — the corners are read once when the graph is built, so an ANIMATED ' +
+      'corner pin is baked at the clip midpoint on export. Tracking will need the GPU path or a ' +
+      'per-frame graph.',
   },
   {
     id: 'distort.flip',
@@ -218,11 +275,14 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
     purpose:
       'Takes roughly a third of the shake out of a handheld shot. Not a warp stabiliser — read the note.',
     params: [
-      spec('range', 'number', 'How far to look for the shake, in pixels. 0 is off', {
-        min: 0,
-        max: 64,
-        default: 0,
-        unit: 'px',
+      // A CHOICE, not a slider, because deshake rejects anything that is not a
+      // multiple of 16 — `rx must be a multiple of 16`, a hard graph failure,
+      // not a clamp. A 0-64 slider looks friendlier and is broken at 15 of its
+      // 65 stops... at every stop but five, in fact. Verified against the
+      // filter: 0, 16, 32, 48 and 64 are accepted and nothing else is.
+      spec('range', 'choice', 'How far to look for the shake, in pixels', {
+        choices: ['off', '16', '32', '48', '64'],
+        default: 'off',
       }),
       spec('edge', 'choice', 'What fills the border the correction uncovers', {
         choices: ['mirror', 'clamp', 'original', 'blank'],
@@ -248,7 +308,7 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
     ],
     ffmpeg: [
       {
-        when: { param: 'range', gt: 0 },
+        when: { param: 'range', ne: 'off' },
         filter: 'deshake=rx=${range}:ry=${range}:edge=${edge}:blocksize=${blocksize}:contrast=${contrast}',
       },
     ],
@@ -300,6 +360,7 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
       spec('chroma', 'number', 'Spatial chroma strength', { min: 0, max: 20, default: 0 }),
     ],
     ffmpeg: [{ when: { param: 'luma', gt: 0 }, filter: 'hqdn3d=luma_spatial=${luma}:chroma_spatial=${chroma}' }],
+    ffmpegNote: GPL_ONLY('hqdn3d', '`nlmeans` (spatial, higher quality, much slower, one strength rather than luma/chroma) or `atadenoise` (temporal)'),
   },
   {
     id: 'channel.invert',

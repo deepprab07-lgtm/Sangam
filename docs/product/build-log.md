@@ -1770,3 +1770,38 @@ changelog written from commit subjects would lose.
   - Counting the catalogue for the entry turned up two stale numbers in
     `feature-spec.md`: A-preamble said 33 effect types, A.6 said 34. Counted
     from `allEffectSpecs()` it is **43** — 24 hand-written, 19 manifests.
+- **2026-08-02 (the sweep): one new test found four bugs in effects that had
+  shipped for months, and one in the effect written an hour earlier.** The new
+  effect's `range` was a 0-64 slider for `deshake`'s `rx`, which **rejects
+  anything not a multiple of 16** — a hard graph failure at 60 of its 65 stops.
+  Every assertion about it passed, because the filter string was checked against
+  a unit test rather than against ffmpeg. It is a choice now: off/16/32/48/64.
+  - So `render.test.ts` gained a sweep that hands **every declared value of
+    every manifest param** to a real ffmpeg. It immediately found three more, all
+    long-shipped: `blur.motion_smear` guarded on `horizontal gt -1`, true at its
+    OWN DEFAULTS, so adding the effect and touching nothing emitted
+    `avgblur=sizeX=0` and killed the render; `sharpen.unsharp` declared
+    -200..200 '%' and interpolated it straight into `luma_amount`, whose real
+    range is -2..5, so 98% of its own slider was a render failure; `blur.box`
+    offered a radius of 100 that boxblur refuses at 640x360, because it caps the
+    radius against the plane and 4:2:0 chroma is half size.
+  - **Then the sweep was pointed at the LGPL build and found the real one.**
+    `boxblur`, `hqdn3d`, `perspective` and `eq` are compiled into libavfilter
+    ONLY under `--enable-gpl`. So `blur.box`, `noise.remove`,
+    `distort.corner_pin` and the shipped `stylize.spotlight` example are
+    `No such filter` on the build a user has — and a missing filter does not
+    degrade, it fails to parse the graph and takes the whole render with it.
+    Three catalogued effects, broken for every user, working perfectly on every
+    developer machine, for months.
+  - The shape is the one this log keeps recording: **a developer's PATH ffmpeg
+    is a GPL build.** Same family as vidstab two entries up, same family as Git
+    for Windows putting `cp` on the CI runner's PATH. The sweep only catches it
+    when `SANGAM_FFMPEG` points at an LGPL build, and that is now written into
+    the test beside the reason.
+  - Not fixed, deliberately: LGPL replacements exist and are verified present
+    (`avgblur`, `nlmeans`/`atadenoise`, `remap`) but none is a drop-in — each
+    changes the effect's parameter surface. The three declare the problem in
+    `describe_capabilities` meanwhile. The general fix is a filter-availability
+    probe shaped like `probeColorCaps()`, so an effect declines by NAME rather
+    than killing the graph; it is blocked only on `effectFilters()` being
+    synchronous while a probe is async.

@@ -16,6 +16,8 @@ import {
 } from '@sangam/formats';
 import { FfmpegRenderer } from '../src/render/ffmpeg.js';
 import { bundledFontDir } from '../src/render/fonts.js';
+import { effectFilters } from '../src/render/effects.js';
+import { BUILTIN_SGFX } from '../src/render/sgfx-builtin.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1329,6 +1331,74 @@ describe('FfmpegRenderer.renderFrame', () => {
     const lowerStart = rowBytes * 108;
     expect(rawWith.subarray(lowerStart).equals(rawWithout.subarray(lowerStart))).toBe(false);
   }, 60_000);
+});
+
+/**
+ * Every filter string the effect library can emit, handed to a real ffmpeg.
+ *
+ * `effects.test.ts` checks the TRANSLATION — params in, filter string out — and
+ * cannot see whether ffmpeg accepts the result. That gap shipped a bug the day
+ * this test was written: `distort.stabilize` offered a 0-64 slider for a
+ * `deshake` option that rejects anything not a multiple of 16, so a valid-
+ * looking string was a hard graph failure at 60 of its 65 stops. Every
+ * assertion about it passed.
+ *
+ * So this walks the manifests, builds each declared param combination, and
+ * makes ffmpeg parse it. A filter that does not exist, an option that does not
+ * exist, and a value outside what the filter accepts all fail here.
+ */
+describe('every .sgfx manifest emits a filter ffmpeg accepts', () => {
+  /** Values worth trying for one param: the extremes and the default. */
+  function probeValues(p: { type: string; min?: number; max?: number; default?: unknown; choices?: readonly string[] }): unknown[] {
+    if (p.type === 'choice') return [...(p.choices ?? [])];
+    if (p.type === 'color') return ['0x112233'];
+    const vals = new Set<unknown>();
+    if (p.default !== undefined) vals.add(p.default);
+    if (p.min !== undefined) vals.add(p.min);
+    if (p.max !== undefined) vals.add(p.max);
+    // A mid value, where an off-by-a-step constraint tends to bite.
+    if (p.min !== undefined && p.max !== undefined) vals.add(Math.round((p.min + p.max) / 2));
+    return [...vals];
+  }
+
+  it('accepts every manifest at its extremes, defaults and midpoints', async () => {
+    // Point SANGAM_FFMPEG at an LGPL build to make this catch the OTHER class:
+    // a filter that exists only under --enable-gpl. `perspective` and `eq` are
+    // both GPL-only, and both are named by shipped effects, so on the build
+    // that actually ships they are "No such filter" and the whole graph dies.
+    // A developer's PATH ffmpeg is usually GPL, so this sweep is green for them
+    // and would be red for every user — the same false green as the
+    // windows-latest coreutils trap in CLAUDE.md.
+    const bin = process.env['SANGAM_FFMPEG'] ?? 'ffmpeg';
+    const failures: string[] = [];
+    for (const manifest of BUILTIN_SGFX) {
+      // One param swept at a time, the others left at their defaults: a full
+      // cross product is thousands of ffmpeg runs for no extra signal.
+      for (const param of manifest.params) {
+        for (const value of probeValues(param)) {
+          const params: Record<string, unknown> = {};
+          for (const p of manifest.params) if (p.default !== undefined) params[p.id] = p.default;
+          params[param.id] = value;
+          const steps = effectFilters({ id: 'fx', type: manifest.id, params } as never);
+          if (steps.length === 0) continue;
+          try {
+            await execFileAsync(bin, [
+              '-hide_banner', '-loglevel', 'error', '-y',
+              // 640x360, the size the rest of this file uses. A tiny source
+              // makes size-dependent filters (boxblur's radius) fail for a
+              // reason the product does not have.
+              '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=0.2',
+              '-vf', steps.join(','), '-frames:v', '2', '-f', 'null', '-',
+            ]);
+          } catch (err) {
+            const msg = err instanceof Error ? (err as Error & { stderr?: string }).stderr ?? err.message : String(err);
+            failures.push(`${manifest.id} ${param.id}=${String(value)} → ${msg.trim().split('\n').slice(-1)[0]}`);
+          }
+        }
+      }
+    }
+    expect(failures, `filters ffmpeg refused:\n${failures.join('\n')}`).toEqual([]);
+  }, 300_000);
 });
 
 describe('FfmpegRenderer.renderContactSheet', () => {
