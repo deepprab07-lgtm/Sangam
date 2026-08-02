@@ -32,6 +32,9 @@ const MAX_OUTLIER_FRACTION = 0.02;
 const args = process.argv.slice(2);
 const update = args.includes('--update');
 const onlyCase = args.includes('--case') ? args[args.indexOf('--case') + 1] : null;
+// Re-encode the committed source clips. Changes every expected frame; see the
+// SOURCE_ARGS note. Never run automatically.
+const rebuildSourcesFlag = args.includes('--rebuild-sources');
 
 /* ------------------------------------------------------------------ */
 /* PNG decoding: enough of the format to compare two of our own files. */
@@ -79,18 +82,51 @@ function compare(a, b) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Deterministic source media                                          */
+/* Source media — COMMITTED, not regenerated                           */
 /* ------------------------------------------------------------------ */
 
-const SOURCES = {
+/**
+ * THE SOURCE CLIPS ARE FILES IN THE REPO (`goldens/media/`). They are not
+ * built on demand, and this is the single most important thing about the
+ * golden suite's reliability.
+ *
+ * They used to be generated into a gitignored `.work/media/` on first run and
+ * cached forever after. On the machine that recorded the expected frames that
+ * is invisible and everything passes. Anywhere else — a fresh clone, a CI
+ * runner, Windows — `ensureSources` re-encodes them with THAT machine's
+ * ffmpeg and x264, and 25 of the frames come back different: means of 5 to 35
+ * with up to 45% of channels off, which is not codec noise, it is a different
+ * picture. The suite had therefore never passed anywhere but the container it
+ * was written in, and nobody knew because CI ran only on `main` and pull
+ * requests.
+ *
+ * The evidence was sitting in the failure list the whole time: the four
+ * `real@*` cases matched to a mean of 0.00 on a completely different ffmpeg,
+ * because they read a COMMITTED file (`assets/sample/mountain-road.mp4`) that
+ * nothing re-encodes. The comment below already said as much about that clip.
+ * It just had not been applied to the synthetic ones.
+ *
+ * `ARGS` records how each file was produced, so it can be rebuilt
+ * deliberately — but rebuilding is a decision that re-records every frame, not
+ * something the runner does behind your back.
+ */
+const SOURCE_ARGS = {
   'bars.mp4': [
     '-f', 'lavfi', '-i', 'testsrc2=duration=8:size=640x360:rate=30',
     '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8:sample_rate=48000',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-shortest',
   ],
+  // x0/y0/x1/y1 AND seed are pinned. Their default is -1, which means
+  // RANDOM: ffmpeg picks fresh gradient endpoints on every invocation, so
+  // this one line rendered a different picture each run. Three runs of the
+  // identical command on the identical ffmpeg produced three different MD5s.
+  // That is what actually broke the golden suite everywhere but the machine
+  // whose one random draw was cached — not an ffmpeg version difference.
   'gradient.mp4': [
-    '-f', 'lavfi', '-i', 'gradients=duration=8:size=640x360:rate=30:c0=0x102030:c1=0xE5484D:speed=0.00001',
+    '-f', 'lavfi', '-i',
+    'gradients=duration=8:size=640x360:rate=30:c0=0x102030:c1=0xE5484D:speed=0.00001' +
+      ':x0=0:y0=0:x1=639:y1=359:seed=1',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
   ],
 };
@@ -108,19 +144,46 @@ const SOURCES = {
  * It is committed to the repo, so it is at least as deterministic as a
  * regenerated lavfi source — more so, since nothing re-encodes it.
  */
-async function ensureSources(dir) {
-  await mkdir(dir, { recursive: true });
+const MEDIA_DIR = join(ROOT, 'media');
+
+/**
+ * Resolve the committed clips. Nothing is encoded here — a missing file is an
+ * error that names `--rebuild-sources`, because silently producing one is
+ * exactly the behaviour that made this suite unportable.
+ */
+async function ensureSources() {
   const paths = {};
-  for (const [name, encodeArgs] of Object.entries(SOURCES)) {
-    const path = join(dir, name);
-    if (!existsSync(path)) {
-      await execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...encodeArgs, path]);
-    }
-    paths[name] = path;
+  const missing = [];
+  for (const name of Object.keys(SOURCE_ARGS)) {
+    const path = join(MEDIA_DIR, name);
+    if (existsSync(path)) paths[name] = path;
+    else missing.push(name);
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `goldens/media/ is missing ${missing.join(', ')}. These clips are committed to the repo — ` +
+        `a checkout should have them. Rebuilding them with a different ffmpeg CHANGES EVERY ` +
+        `EXPECTED FRAME, so it is deliberate: node goldens/run.mjs --rebuild-sources --update, ` +
+        `then look at goldens/expected/ before committing.`,
+    );
   }
   const sample = sampleMediaPath();
   if (existsSync(sample)) paths['sample.mp4'] = sample;
   return paths;
+}
+
+/** Re-encode the committed clips. Only ever run by hand — see the note above. */
+async function rebuildSources() {
+  await mkdir(MEDIA_DIR, { recursive: true });
+  for (const [name, encodeArgs] of Object.entries(SOURCE_ARGS)) {
+    const path = join(MEDIA_DIR, name);
+    await execFileAsync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...encodeArgs, path]);
+    console.error(`rebuilt goldens/media/${name}`);
+  }
+  console.error(
+    'Source clips rebuilt. Every expected frame is now stale — re-record with --update and LOOK at\n' +
+      'the images before committing, or the net pins whatever the renderer happens to do today.',
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -194,7 +257,8 @@ async function runCase(testCase, sources) {
   return results;
 }
 
-const sources = await ensureSources(join(WORK, 'media'));
+if (rebuildSourcesFlag) await rebuildSources();
+const sources = await ensureSources();
 const cases = await loadCases();
 if (cases.length === 0) {
   console.error(onlyCase === null ? 'no cases found' : `no case named "${onlyCase}"`);

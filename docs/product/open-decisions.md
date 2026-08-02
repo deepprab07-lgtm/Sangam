@@ -1,13 +1,15 @@
-# The five open decisions
+# The five open decisions (one now settled)
 
 Doc 05 §7 asks Prabhdeep five questions and the plan has been proceeding on
 assumptions ever since. This file makes each one decidable in a few minutes:
 what the options are, **what the code already assumes**, what changing that
 assumption would now cost, and a recommendation with its reasoning.
 
-Nothing here is a decision. They are yours; this is the brief.
+They are yours; this is the brief. **Number 3 has since been answered** —
+Windows only for now — and its section records the answer and what it settles
+rather than the recommendation it replaced.
 
-Last updated: 1 August 2026.
+Last updated: 2 August 2026.
 
 ---
 
@@ -73,10 +75,38 @@ Three files settle it: a proprietary licence at the root, MIT or Apache-2.0 on
 
 ---
 
-## 3. Platform order
+## 3. Platform order — **DECIDED, 2 August 2026: Windows only for now**
 
-**What the code assumes.** Windows-first, macOS close behind, Linux
-incidentally:
+Prabhdeep: *"I'm developing on Windows 11 Pro not on Linux, and this product
+is also for Windows only for now."* That is stronger than the recommendation
+below, which was "Windows first, macOS close behind" — macOS is now **not on
+the roadmap**, not merely second.
+
+**What it settles**
+
+- The certificate to buy is an Authenticode one. No Apple Developer account,
+  no notarization, no Apple Silicon hardware — the largest cash line in the
+  Phase-4 list is deleted, not deferred.
+- `electron-builder.yml` keeps its `mac` target as dead configuration. Leaving
+  it costs nothing and removing it would have to be undone; but nothing waits
+  on it, and `release.md` should stop listing it as a gap.
+- **CI is Windows-first.** A `windows-latest` job runs build, tests and the
+  golden frames. Ubuntu jobs remain only where the runner is the cheaper way
+  to exercise something platform-independent (Python, Rust, packaging).
+- Doc 03's RTX 4060 / 8 GB VRAM baseline is now the *only* baseline, so the
+  cloud-vs-local split for every model is a single decision rather than a
+  per-platform one. Nothing about Apple's unified memory needs sizing.
+- Linux stays incidental: it is what the container this was built in runs, and
+  it is where the only executed installer build happened. That is a
+  development convenience, not a supported target.
+
+**What it does NOT settle.** The wedge audience is Hinglish creators, whose
+phones are Android and whose desktops — where they exist — are Windows. That
+matches. But it is worth revisiting if the alpha finds editors on Macs, which
+is where a disproportionate share of *paid* editing work sits.
+
+**What the code assumed before this.** Windows-first, macOS close behind,
+Linux incidentally:
 
 - `electron-builder.yml` has `win` (nsis), `mac` (dmg) and `linux` targets, but
   **only the Linux one has ever been executed**.
@@ -87,13 +117,14 @@ incidentally:
 - The dev/test GPU baseline in Doc 03 is an RTX 4060 — a Windows machine.
 
 **What confirming Windows-first costs:** nothing; it is the state of the repo.
-**What changing to macOS-first costs:** an Apple Developer account and
-notarization before any user sees a build (macOS *refuses* to open unsigned
+**What changing to macOS-first would have cost:** an Apple Developer account
+and notarization before any user saw a build (macOS *refuses* to open unsigned
 apps, where Windows only warns), plus Apple Silicon build/test hardware.
 
-**Recommendation: confirm Windows-first.** It matches the wedge audience's
-hardware, the GPU baseline the AI features were sized against, and the one
-platform where an unsigned alpha can actually be handed to a tester.
+**Recommendation (superseded by the decision above): confirm Windows-first.**
+It matches the wedge audience's hardware, the GPU baseline the AI features
+were sized against, and the one platform where an unsigned alpha can actually
+be handed to a tester.
 
 ---
 
@@ -158,6 +189,6 @@ wedge is real.
 |---|---|---|---|
 | 1 | Name | appId, MCP server name | before the first signed installer |
 | 2 | OSS posture | the LICENSE files, which do not exist | before the repo is shown to anyone |
-| 3 | Platform order | nothing — confirm the assumption | before buying certificates |
+| 3 | ~~Platform order~~ | **DECIDED 2 Aug 2026: Windows only for now.** Authenticode, not Apple | settled |
 | 4 | Indie vs venture | licence enforcement, cloud metering | before writing either |
 | 5 | Alpha audience | sample project, WER benchmark, Phase-0 kill check | now — it gates the wedge |

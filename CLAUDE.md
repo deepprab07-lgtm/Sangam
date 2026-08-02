@@ -262,8 +262,12 @@ Full brief, with what each is blocking and when it stops being cheap, in
 - Open-source posture — lean: closed app + free MCP + open `.sgfx`/`.sgt`
   formats, which is what is built. **The repo has no LICENSE file at all**,
   which is the worst state: it says nothing while looking like an oversight.
-- Platform order: Windows-first then macOS (assumed, unconfirmed; it is what
-  the code and the GPU baseline assume).
+- ~~Platform order~~ **DECIDED 2 Aug 2026: Windows only for now.** Not
+  "Windows first" — macOS is off the roadmap, so the certificate to buy is
+  Authenticode and no Apple account is needed. Linux is a development
+  convenience (this repo was built in a container), not a target. **Write
+  every command, path, script and test for Windows first**; a Unix-shaped
+  fixture is a failure on the only platform that ships.
 - Ambition: sustainable indie vs. venture-scale. Blocks licence enforcement
   and cloud metering, and nothing built so far commits either way.
 - First wedge audience: direct access to Hinglish creators for the alpha.

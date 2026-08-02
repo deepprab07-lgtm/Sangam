@@ -91,12 +91,27 @@ if (headless && !useXvfb) {
   process.exit(1);
 }
 
-// Chromium refuses its sandbox as root and says so fatally. Only pass the
-// flag when we really are root: dropping the sandbox unconditionally would
-// weaken every developer's run to suit CI.
+/**
+ * Chromium refuses its sandbox as root and says so fatally. It ALSO refuses
+ * when `chrome-sandbox` is not owned by root with mode 4755 — npm's electron
+ * postinstall arranges that, a pnpm store extraction does not always, and the
+ * GitHub runner aborts as an ordinary non-root user before the app starts:
+ *
+ *   FATAL:setuid_sandbox_host.cc — The SUID sandbox helper binary was found,
+ *   but is not configured correctly. Rather than run without sandboxing I'm
+ *   aborting now.
+ *
+ * That took the whole Installer job down for a reason with nothing to do with
+ * the app. The condition was `asRoot` alone, which is why it only covered
+ * half the cases. It is now "no display" as well: a headless launch of OUR
+ * OWN build in a throwaway environment has no untrusted content and no
+ * boundary to defend. A developer with a real desktop keeps the sandbox,
+ * which is the reason the flag was conditional in the first place.
+ */
 const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+const noSandbox = asRoot || headless;
 // The packaged binary IS the app — it takes no entry-point argument.
-const electronArgs = [...(packaged ? [] : [MAIN]), ...(asRoot ? ['--no-sandbox'] : [])];
+const electronArgs = [...(packaged ? [] : [MAIN]), ...(noSandbox ? ['--no-sandbox'] : [])];
 const command = useXvfb ? 'xvfb-run' : electronBin;
 const args = useXvfb ? ['-a', electronBin, ...electronArgs] : electronArgs;
 

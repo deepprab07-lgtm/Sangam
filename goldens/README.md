@@ -18,10 +18,38 @@ node goldens/run.mjs --update     # re-record (review the diff before committing
 node goldens/run.mjs --case crop  # one case
 ```
 
-Source media is generated with ffmpeg's `lavfi` sources, deterministically,
-on every run — no binaries in git. Expected frames live in
-`goldens/expected/` at 320px wide, which is enough to catch geometry,
+Source media is **committed** to `goldens/media/` (~1.2 MB). Expected frames
+live in `goldens/expected/` at 320px wide, which is enough to catch geometry,
 colour and compositing regressions while keeping the repo small.
+
+### Why the sources are files and not a `lavfi` command
+
+This paragraph used to read "generated with ffmpeg's `lavfi` sources,
+deterministically, on every run — no binaries in git." **The word
+"deterministically" was false**, and it cost the suite its whole value.
+
+`gradients=…` leaves `x0`, `y0`, `x1` and `y1` at their default of `-1`,
+which means RANDOM: ffmpeg picks fresh gradient endpoints on every
+invocation. Three runs of the identical command on the identical ffmpeg
+produce three different files. The generated clips were cached in a
+gitignored `.work/media/`, so on the machine that recorded the expected
+frames everything passed forever — and on any other machine, 25 of the
+frames came back with means of 5 to 35 and up to 45% of channels off. Not
+codec noise. A different picture.
+
+The suite had therefore **never passed anywhere but the container it was
+written in**, and nobody knew, because CI ran only on `main` and pull
+requests while the work happened on a branch.
+
+The tell was in the failure list all along: the four `real@*` cases matched
+to a mean of **0.00** on a completely different ffmpeg, because they read a
+committed file that nothing re-encodes.
+
+`SOURCE_ARGS` in `run.mjs` still records how each clip was made — now with
+the endpoints and seed pinned, so it *is* reproducible — and
+`--rebuild-sources` re-encodes them. That is a deliberate act: it invalidates
+every expected frame, so re-record with `--update` and **look at the images**
+before committing.
 
 ## The tolerance, and why it is two numbers
 

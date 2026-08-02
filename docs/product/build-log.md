@@ -1590,3 +1590,35 @@ changelog written from commit subjects would lose.
     and two `rust-frames` cases that make a binary non-executable with
     `chmod`. All three test Unix mechanisms, but the first covers real product
     behaviour that is therefore unexercised on the primary platform.
+- **2026-08-02 (the golden net had never worked): `gradients` is random.**
+  Prabhdeep confirmed Windows 11 Pro is the development platform *and the only
+  shipping target*, which settled open decision 3. Turning CI on for the branch
+  immediately failed the golden job with **25 of 46 frames changed** — means of
+  5 to 35, up to 45% of channels off. Not codec noise: a different picture.
+  - Root cause, found by running the identical ffmpeg command three times and
+    hashing the output — three different files. `gradients=…` leaves `x0`,
+    `y0`, `x1`, `y1` at their default `-1`, **which means RANDOM**. Every run
+    draws new gradient endpoints.
+  - The generated clips were cached in a gitignored `.work/media/`, so the one
+    random draw that happened to exist when the frames were recorded made the
+    suite pass forever on that machine and nowhere else. **It had never passed
+    anywhere but the container it was written in**, and CI ran only on `main`
+    and pull requests, so nothing said so for a month.
+  - The tell was in the failure list from the first run: the four `real@*`
+    cases matched to a mean of **0.00** on a different ffmpeg entirely,
+    because they read a COMMITTED file. `run.mjs` even said so in a comment
+    about that clip — "more so, since nothing re-encodes it" — and the
+    conclusion had simply not been applied to the synthetic sources.
+  - Fixed twice over: the clips are committed to `goldens/media/` (~1.2 MB),
+    and `SOURCE_ARGS` now pins `x0/y0/x1/y1` and `seed` so a rebuild is
+    genuinely reproducible. `--rebuild-sources` is explicit and says it
+    invalidates every frame; a missing clip is an error, never a silent
+    re-encode. All 26 affected frames re-recorded AND LOOKED AT — `nested@1_7`
+    shows the gradient inside the inset its docstring demands, `grade@0_5` is
+    the ungraded reference and `grade@2_5` is visibly warmer, which is the one
+    direction that case exists to pin.
+  - Also fixed, same run: the Installer job died on
+    `setuid_sandbox_host.cc — SUID sandbox helper not configured correctly`.
+    `--no-sandbox` was passed only when running as ROOT; the runner is an
+    ordinary user whose pnpm-extracted `chrome-sandbox` is not setuid. The
+    condition is "no display" now.
