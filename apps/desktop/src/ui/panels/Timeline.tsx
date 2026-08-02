@@ -62,7 +62,7 @@ import { describeError, describeIssues } from '../hooks/errors.ts';
 import { useT, type StringKey, type Translator } from '../i18n.ts';
 import { formatPosition, formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { ClipChip } from '../components/ClipChip.tsx';
-import { TrackHeader } from '../components/TrackHeader.tsx';
+import { TrackHeader, type TrackMixerProps } from '../components/TrackHeader.tsx';
 import { TransitionControls, TRANSITION_KIND_LABELS } from '../components/TransitionControls.tsx';
 import { CropControls } from '../components/CropControls.tsx';
 import { MatteControls, type MatteMode } from '../components/MatteControls.tsx';
@@ -1252,6 +1252,39 @@ export function Timeline() {
     );
   };
 
+  /**
+   * THE MIXER, on the same op Claude uses. Shown as a second header row on an
+   * audio track at LARGE height — the header note is right that four icons in
+   * 132px is the limit, so the fader grows downward instead of sideways.
+   */
+  const buses = (summary?.tracks ?? [])
+    .filter((tr) => tr.bus === true)
+    .map((tr) => ({ id: tr.id, name: tr.name }));
+
+  const mixerFor = (track: SummaryTrack): TrackMixerProps | undefined => {
+    if (track.kind !== 'audio') return undefined;
+    if (trackHeights.heightOf(track.id) !== 'large') return undefined;
+    return {
+      gainDb: track.gainDb ?? 0,
+      pan: track.pan ?? 0,
+      output: track.output ?? '',
+      buses: buses.filter((b) => b.id !== track.id),
+      ...(track.bus === true ? { isBus: true } : {}),
+      onGainDb: (gainDb) =>
+        void applyOps(
+          [{ op: 'set_track_props', track: track.id, gainDb }],
+          `set ${track.name} fader to ${gainDb} dB`,
+        ),
+      onPan: (pan) =>
+        void applyOps([{ op: 'set_track_props', track: track.id, pan }], `pan ${track.name} to ${pan}`),
+      onOutput: (output) =>
+        void applyOps(
+          [{ op: 'set_track_props', track: track.id, output }],
+          output === null ? `route ${track.name} to master` : `route ${track.name} to a submix`,
+        ),
+    };
+  };
+
   /* ---------- keyboard map (Doc 04 §5) ---------- */
 
   useEditorKeys({
@@ -1863,6 +1896,7 @@ export function Timeline() {
                   onToggleTarget={() => toggleTrackProp(track, 'targeted')}
                   onCycleHeight={() => trackHeights.cycle(track.id)}
                   heightLabel={t(HEIGHT_KEYS[trackHeights.heightOf(track.id)] ?? 'track.height.medium')}
+                  {...(mixerFor(track) !== undefined ? { mixer: mixerFor(track)! } : {})}
                 />
                 <div
                   className="tl-lane"

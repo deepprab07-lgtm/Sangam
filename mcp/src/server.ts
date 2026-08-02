@@ -529,6 +529,15 @@ export function createServer(): McpServer {
         'wired to it animates together; from:null unlinks and the param\'s own stored value comes ' +
         'back. Every control in a design becomes a template slot when you save a .sgt), ' +
         'add_transition/set_transition/remove_transition (20 kinds on cuts, dur centered), ' +
+        'set_track_props (the MIXER as well as mute/solo/lock/target: gainDb is the track FADER in ' +
+        'decibels — note the unit, a clip’s own volume is a linear multiplier — pan -100..100, ' +
+        'fx an array of audio.* effect ids applied to the WHOLE track before its fader, and ' +
+        'output the id of a submix to route into (add_track { kind: "audio", bus: true }) or null ' +
+        'for the master. Put one compressor on a dialogue bus instead of on three tracks. Audio ' +
+        'effect types: "audio.gain" (dB, the only KEYFRAMABLE one), "audio.eq" (highPass + low/mid/' +
+        'high shelves with midFreq/midQ), "audio.compressor" (threshold in dB, ratio, attack, ' +
+        'release, makeup, knee), "audio.limiter" (ceiling in dB), "audio.pan" (-100..100, ' +
+        'constant power). Everything but audio.gain is baked at the clip midpoint and says so), ' +
         'duck_audio (dialogue-aware music ducking: pass the speech ranges in SEQUENCE time — the ' +
         'transcript remapped through the cuts, or the complement of a silence pass — and it writes an ' +
         'audio.gain effect plus an ordinary EDITABLE keyframe curve on the music clip; nothing is baked), ' +

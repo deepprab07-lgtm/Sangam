@@ -67,6 +67,14 @@ export const editOpInput = z.discriminatedUnion('op', [
     kind: z.enum(['video', 'audio']),
     name: z.string().optional(),
     sequence: sequenceRef.optional(),
+    bus: z
+      .boolean()
+      .optional()
+      .describe(
+        'Create a SUBMIX: an audio lane that holds no clips and exists for other tracks to route ' +
+          'into with set_track_props { output }. Put the shared compressor/EQ on the bus once ' +
+          'instead of on every dialogue track.',
+      ),
   }),
   z.object({
     op: z.literal('create_sequence'),
@@ -461,6 +469,41 @@ export const editOpInput = z.discriminatedUnion('op', [
       .boolean()
       .optional()
       .describe('Targeted: this track rides ripples (inserts, ripple deletes) happening on other tracks.'),
+    gainDb: z
+      .number()
+      .min(-96)
+      .max(24)
+      .optional()
+      .describe(
+        'The track FADER, in decibels, 0 = unity. Note the unit: this is dB, while a clip’s own ' +
+          '`volume` is a LINEAR multiplier. They sum.',
+      ),
+    pan: z
+      .number()
+      .min(-100)
+      .max(100)
+      .optional()
+      .describe('Stereo balance for the whole track: -100 hard left, 0 centre, +100 hard right.'),
+    fx: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Effect ids applied to the WHOLE track, after its clips are summed and before its fader. ' +
+          'Only audio.* effects run here (the track chain is the audio graph); anything else is ' +
+          'reported in the export warnings rather than silently skipped. Pass [] to clear.',
+      ),
+    output: z
+      .string()
+      .nullable()
+      .optional()
+      .describe(
+        'Route this track into a BUS (a track created with add_track { bus: true }), or null for ' +
+          'the master mix. Cycles are refused when the route is set.',
+      ),
+    bus: z
+      .boolean()
+      .optional()
+      .describe('Turn an empty audio track into a submix, or a submix nothing routes into back.'),
   }),
   z.object({
     op: z.literal('add_marker'),
@@ -607,6 +650,7 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.opId !== undefined) out.opId = input.opId;
       if (input.name !== undefined) out.name = input.name;
       if (input.sequence !== undefined) out.sequence = input.sequence;
+      if (input.bus !== undefined) out.bus = input.bus;
       return out;
     }
     case 'create_sequence': {
@@ -1033,6 +1077,11 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.locked !== undefined) out.locked = input.locked;
       if (input.solo !== undefined) out.solo = input.solo;
       if (input.targeted !== undefined) out.targeted = input.targeted;
+      if (input.gainDb !== undefined) out.gainDb = input.gainDb;
+      if (input.pan !== undefined) out.pan = input.pan;
+      if (input.fx !== undefined) out.fx = input.fx;
+      if (input.output !== undefined) out.output = input.output;
+      if (input.bus !== undefined) out.bus = input.bus;
       if (input.opId !== undefined) out.opId = input.opId;
       return out;
     }

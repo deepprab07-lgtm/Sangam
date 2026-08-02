@@ -859,13 +859,13 @@ enhancement exists only as an AI job that renders out new media.
 
 | Missing | What it does | How it lands |
 |---|---|---|
-| `audio.eq` | Parametric EQ, 5 bands | effect |
-| `audio.compressor` | Threshold/ratio/attack/release — what makes a voice sit forward | effect |
-| `audio.limiter` | Ceiling, for delivery loudness | effect |
+| ~~`audio.eq`~~ **DONE** | High-pass + low shelf + mid bell (frequency and Q) + high shelf. Three bands rather than five, which is what a dialogue EQ actually is | effect |
+| ~~`audio.compressor`~~ **DONE** | Threshold (in dB — `acompressor` wants a linear amplitude and the renderer converts), ratio, attack, release, makeup, knee | effect |
+| ~~`audio.limiter`~~ **DONE** | Ceiling in dB, attack, release. Put it on a bus or the master, not on every clip | effect |
 | `audio.denoise` | Real-time hiss/hum removal on the timeline, not a render-out | effect |
 | `audio.reverb` | Convolution, with a small free IR set | effect |
-| `audio.pan` | Stereo placement, keyframable | effect |
-| **Track-level effects** | Effects on a whole audio track, not per clip | `set_track_props { fx }` |
+| ~~`audio.pan`~~ **DONE**, but NOT keyframable | Constant-power stereo placement. `pan` reads its matrix once at graph build, so an animated value is baked at the clip midpoint and reported — only `audio.gain` rides the export per frame | effect |
+| ~~**Track-level effects**~~ **DONE** | `set_track_props { fx }`, applied after a track's clips are summed and before its fader. A non-audio effect there is named in the export warnings rather than dropped |
 | **Loudness meters** | Live LUFS/true-peak while playing; `libebur128` is already in the stack | UI + `get_loudness` |
 | **Audio waveform in the viewer** | Scrub-accurate, for frame-precise sync | UI |
 
@@ -1386,14 +1386,14 @@ processors worth having.
 
 | Gap | What it does | Lands as |
 |---|---|---|
-| **Submix / bus routing and sends** | Route three dialogue tracks into one chain instead of building it three times | op + format |
-| Track mixer with faders, pan and meters | Part 7 proposes `set_track_props { fx }` with no surface to drive it | UI + op |
-| **Track volume** | Clip gain ships (Appendix A.4); a track has mute/solo/lock/target and **no level** | op + format |
+| ~~**Submix / bus routing and sends**~~ **DONE** | `add_track { bus: true }` plus `set_track_props { output }`. A bus holds no clips, a bus may feed a bus, and cycles are refused where the route is SET so the renderer sorts with no cycle check of its own. Sends (a parallel tap at its own level) are NOT built — routing is exclusive | op + format |
+| ~~Track mixer with faders and pan~~ **DONE**; meters still missing | `set_track_props { gainDb, pan, fx }`, and a mixer strip in the timeline track header at large height. METERS need a playback engine that does not exist — `libebur128` is in the stack and export normalisation uses it, but a live meter needs audio flowing | UI + op |
+| ~~**Track volume**~~ **DONE** | `Track.gainDb`, in decibels — deliberately a different name and unit from `Clip.volume`'s linear multiplier, and they sum. 0 dB deletes the field rather than storing a default |
 | Automation modes (read / write / latch / touch) | Ride a fader and keep the keyframes | op |
 | Audio channel mapping, mono/stereo interpretation | A dual-mono interview arriving as one stereo pair | op |
 | Essential-Sound-style clip tagging | Tag once; ducking, loudness target and EQ defaults all become correct | op |
 | Music remix to a target duration | Retime a bed to exactly 47s with musical edits, not a fade. Pairs with `detect_beats` | tool (job) |
-| De-esser, de-hum, de-reverb, pitch shift | The rest of the standard repair kit | effect |
+| De-esser, de-hum, de-reverb, pitch shift | The rest of the standard repair kit. EQ, compressor, limiter and pan now ship (Part 7) | effect |
 | Record voiceover to the timeline | `tts_voiceover` exists; a human microphone path does not | tool |
 | Audio scrubbing while dragging | Find a word by ear | UI |
 | Normalise a selection to a peak or LUFS target | Export-time loudness ships; per-clip does not | op |
@@ -1480,7 +1480,7 @@ stated user, in order:
 | 9 | **Multicam with waveform sync** | Largest editorial absence, and an agent is unusually good at it |
 | ~~10~~ | ~~**Relink / offline media**~~ **DONE** | A missing file renders a MEDIA OFFLINE card instead of nothing, `list_media` reports `online` and finds candidates in a folder you name, and `relink_media` is an ordinary undoable op |
 | ~~11~~ | ~~**Source timecode**~~ **DONE** | Read at import, offset per clip (`sourceTimecodeIn`), settable on media and sequences, and written into every export. Drop frame included, with an exhaustive round-trip test |
-| 12 | **Audio submix routing + track volume** | The architecture that makes the six proposed processors worth having |
+| ~~12~~ | ~~**Audio submix routing + track volume**~~ **DONE** | Faders, pan, track effects, submix buses, and four of the six processors. What is left of the audio story is meters (needs a playback engine), automation modes, and the repair kit |
 
 ---
 
@@ -1545,7 +1545,17 @@ editable) · audio crossfades · `enhance_voice` · `get_waveform` /
 (`loudnessTargetLufs`, `loudnessTruePeakDb`) · `detect_beats` · `tts_voiceover`
 · `find_filler_words`.
 
-**Missing: track volume, mixer, buses, automation** (§12.10).
+**The mixer**: `Track.gainDb` (a fader, in dB — `Clip.volume` stays a linear
+multiplier and the two sum), `Track.pan` (constant power, so centre is not a
+3 dB dip), `Track.fx` (effects on the whole track, after its clips are summed
+and before its fader), and **submix buses** — `add_track { bus: true }` plus
+`set_track_props { output }`, with cycles refused where the route is set so
+the renderer sorts with no cycle check of its own. Processors: `audio.eq`,
+`audio.compressor`, `audio.limiter`, `audio.pan`, all LGPL ffmpeg built-ins.
+Only `audio.gain` is keyframable; the rest are baked at the clip midpoint and
+say so. A mixer strip lives in the timeline track header at large height.
+
+**Missing: meters, automation modes, channel mapping, the repair kit** (§12.10).
 
 ## A.5 Templates, interchange and media
 

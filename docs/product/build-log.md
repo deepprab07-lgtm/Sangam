@@ -1390,3 +1390,51 @@ changelog written from commit subjects would lose.
     looking like effort.
   - 1300 TS tests (102 formats + 605 engine + 129 mcp + 477 desktop, 1 skipped)
     + 17 golden cases.
+
+- **2026-08-02 (the mixer): faders, pan, track effects and submix buses.**
+  `feature-spec.md` build-order #12, and §12.10's framing is why it landed as
+  one wave rather than six: *"Part 7 lists six missing processors. This is the
+  architecture that makes processors worth having."* An EQ you can only put on
+  a clip is a toy, and a bus with nothing to put on it is plumbing.
+  - **The graph is now a mixer's**: clips of a track → amix → track fx → fader
+    → pan → bus → master. Before this every clip went straight into ONE flat
+    `amix` and a track had mute/solo/lock/target and **no level at all**.
+  - **`gainDb` is decibels; `Clip.volume` stays linear.** Different names for
+    different units, on purpose: a fader is read in dB by every mixer anyone
+    has used and `audio.gain` is already dB, so they sum — while changing
+    `Clip.volume`'s meaning would silently re-level every project ever saved.
+    Setting a fader to 0 dB DELETES the field rather than storing a default.
+  - **Pan is constant power.** A linear law loses 3 dB in the middle, so a bed
+    panned to centre quietly drops under the dialogue. One line to get right
+    and a real complaint about several NLEs.
+  - **Cycles are refused where the route is SET**, by walking the chain the
+    assignment would create — the same reasoning as the rig's. That is what
+    lets `routeOrder()` topologically sort at render time with no cycle check
+    of its own. A bus holds no clips, and the check lives in `assertUnlocked`
+    because every clip-placing op already calls it: one gate, not ten.
+  - **Four processors**: `audio.eq`, `audio.compressor`, `audio.limiter`,
+    `audio.pan`, all LGPL ffmpeg built-ins with no extra library and no licence
+    question. Threshold is in dB even though `acompressor` wants a linear
+    amplitude — a knob whose numbers mean nothing to anyone who has used a
+    compressor is not a knob.
+  - **Only `audio.gain` is keyframable**, and the code now MAKES that true.
+    `exportLane` already reported the processors as baked; the audio pass would
+    have ignored their curves entirely, so an animated threshold is resolved at
+    the clip midpoint and named in the export warnings. A non-audio effect in a
+    track's `fx` is named too, rather than silently skipped.
+  - **A catalogue drift bug fell out on the way**: `audio.gain`'s entry
+    advertised its param as `gainDb` while the renderer, the animatable-param
+    map and `duck_audio` all wrote `gain`. An agent following
+    `describe_capabilities` set a param nothing read and heard no difference.
+  - **The tests measure DECIBELS out of the encoded file**, not filter strings.
+    The graph shape changed for every project (one flat sum became a sum per
+    track and then a sum of tracks), which is arithmetically identical because
+    a `normalize=0` amix is addition — so pinning the text would pin the
+    implementation and prove nothing about the sound.
+  - **In the app**: a second row in the timeline track header — fader, pan,
+    route — on an audio track at LARGE height. Not three more icons; the
+    header is 132px and already carries four, and the height control was
+    already the way to ask for room.
+  - Zero new tools: fields on `set_track_props`, a flag on `add_track`.
+  - 1332 TS tests (102 formats + 620 engine + 129 mcp + 481 desktop, 1 skipped)
+    + 17 golden cases.

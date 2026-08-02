@@ -118,6 +118,13 @@ function dumpFilters(where: string, filters: string[]): void {
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { mediaOnline, sourceTimecodeAt } from '../media-link.js';
 import { applyLinks } from '../rig.js';
+import {
+  audioEffectSteps,
+  isAudioEffect,
+  routeOrder,
+  trackChainSteps,
+  unrenderableTrackFx,
+} from './audio-fx.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
   compressSeries,
@@ -1077,11 +1084,35 @@ function atempoChain(speed: RationalTime): string[] {
  * extend half the transition into their handles. The curve is shifted by it so
  * a duck stays on the dialogue rather than sliding by half a dissolve.
  */
-function audioGainSteps(doc: SangamDocument, clip: Clip, leadInSeconds = 0): string[] {
+function audioGainSteps(
+  doc: SangamDocument,
+  clip: Clip,
+  leadInSeconds = 0,
+  baked?: string[],
+): string[] {
   const steps: string[] = [];
   for (const fxId of clip.fx) {
     const effect = doc.effects[fxId];
-    if (!effect || effect.type !== 'audio.gain') continue;
+    if (!effect || !isAudioEffect(effect.type)) continue;
+    if (effect.type !== 'audio.gain') {
+      /*
+       * A PROCESSOR. `acompressor`, `alimiter`, `equalizer` and `pan` read
+       * their options once at graph build, so an animated param on one cannot
+       * ride the export — it is resolved at the clip midpoint like any other
+       * non-commandable value, and SAID. `exportLane` already reports these as
+       * 'baked'; this is the code that makes that true instead of quietly
+       * ignoring the curve altogether, which is what it did before the
+       * processors existed and would have done again.
+       */
+      const anims = animationsForEffect(doc.animations, effect.id);
+      const resolved =
+        anims.length === 0
+          ? effect
+          : { ...effect, params: evaluateParamsAt(effect.params, anims, toSeconds(clip.dur) / 2) };
+      for (const a of anims) baked?.push(`${effect.type}.${a.param} (audio filters read their options once)`);
+      steps.push(...audioEffectSteps(applyLinks(doc, resolved)));
+      continue;
+    }
     const anim = animationsForEffect(doc.animations, effect.id).find((a) => a.param === 'gain');
     if (anim !== undefined && anim.keyframes.length > 0) {
       steps.push(
@@ -3072,7 +3103,7 @@ export class FfmpegRenderer implements Renderer {
           const steps: string[] = ['asetpts=PTS-STARTPTS'];
           steps.push(...atempoChain(clip.speed));
           if (clip.volume !== 1) steps.push(`volume=${clip.volume.toFixed(6)}`);
-          steps.push(...audioGainSteps(doc, clip));
+          steps.push(...audioGainSteps(doc, clip, 0, bakedAnimations));
           steps.push(`aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`);
           steps.push(`adelay=${Math.round(toSeconds(clip.start) * 1000)}:all=1`);
           filters.push(`[${k}:a]${steps.join(',')}[a${i}]`);
@@ -3106,16 +3137,94 @@ export class FfmpegRenderer implements Renderer {
         if (clip.volume !== 1) steps.push(`volume=${clip.volume.toFixed(6)}`);
         // This chain reads halfBefore EARLIER than the clip's own start, so the
         // clip-relative gain curve is shifted by exactly that much.
-        steps.push(...audioGainSteps(doc, clip, toSeconds(halfBefore)));
+        steps.push(...audioGainSteps(doc, clip, toSeconds(halfBefore), bakedAnimations));
         steps.push(`aformat=sample_fmts=fltp:sample_rates=${sampleRate}:channel_layouts=stereo`);
         steps.push(`adelay=${Math.max(0, Math.round(toSeconds(extStart) * 1000))}:all=1`);
         filters.push(`[${k}:a]${steps.join(',')}[a${i}]`);
       });
       const aTail = ['apad', `atrim=0:${durS}`, 'asetpts=PTS-STARTPTS', ...loudnormSteps(req, sampleRate)];
-      if (audioEntries.length > 0) {
-        const labels = ['[1:a]', ...audioEntries.map((_, i) => `[a${i}]`)].join('');
+      /*
+       * THE MIXER. Until this existed every clip's audio went straight into
+       * one flat `amix` and a track had no level at all — `feature-spec.md`
+       * §12.10's first two rows. The graph is now the shape a mixer actually
+       * is:
+       *
+       *   clips of a track ──amix──▶ track fx ─▶ fader ─▶ pan ──▶ bus ──▶ master
+       *
+       * Every stage that would be a no-op is skipped, but the SHAPE changed
+       * even for a project with no mixer settings — one flat sum became a sum
+       * per track and then a sum of tracks. That is arithmetically the same
+       * signal (`normalize=0` amix is addition, and addition is associative),
+       * which is why the audio tests measure LEVELS rather than compare
+       * filter strings.
+       */
+      const byTrack = new Map<string, string[]>();
+      audioEntries.forEach(({ clip }, i) => {
+        const list = byTrack.get(clip.track) ?? [];
+        list.push(`[a${i}]`);
+        byTrack.set(clip.track, list);
+      });
+
+      /** Label carrying a track's post-fader signal, once it has been built. */
+      const trackOut = new Map<string, string>();
+      let mixNode = 0;
+      const sum = (inputs: readonly string[], steps: readonly string[]): string => {
+        const out = `[m${mixNode++}]`;
+        const head =
+          inputs.length === 1
+            ? `${inputs[0]!}anull`
+            : `${inputs.join('')}amix=inputs=${inputs.length}:normalize=0:duration=longest`;
+        filters.push(`${head}${steps.length > 0 ? `,${steps.join(',')}` : ''}${out}`);
+        return out;
+      };
+
+      for (const track of seq.tracks) {
+        if (track.kind !== 'audio' && !byTrack.has(track.id)) continue;
+        const inputs = byTrack.get(track.id) ?? [];
+        // A bus with no sends and a track with no clips both contribute
+        // nothing; giving them an `anullsrc` would add a silent input for no
+        // reason and lengthen the mix.
+        if (inputs.length === 0 && !track.bus) continue;
+        if (inputs.length === 0) continue;
+        const dropped = unrenderableTrackFx(doc, track);
+        if (dropped.length > 0) {
+          layerWarnings.push(
+            `track ${track.name}: ${dropped.join(', ')} is not an audio effect and was not ` +
+              'applied — track fx run in the audio graph, so only audio.* types reach it',
+          );
+        }
+        trackOut.set(track.id, sum(inputs, trackChainSteps(doc, track)));
+      }
+
+      // Route post-fader signals into their buses, innermost first. A bus may
+      // feed another bus; `routeOrder` returns tracks so that everything
+      // feeding a bus is built before the bus itself, which is possible
+      // precisely because `set_track_props` refuses a cycle.
+      for (const busId of routeOrder(seq)) {
+        const bus = seq.tracks.find((t) => t.id === busId);
+        if (!bus) continue;
+        const sends: string[] = [];
+        for (const t of seq.tracks) {
+          if (t.output !== busId) continue;
+          const label = trackOut.get(t.id);
+          if (label === undefined) continue;
+          sends.push(label);
+          trackOut.delete(t.id);
+        }
+        const own = trackOut.get(busId);
+        if (own !== undefined) {
+          sends.push(own);
+          trackOut.delete(busId);
+        }
+        if (sends.length === 0) continue;
+        trackOut.set(busId, sum(sends, trackChainSteps(doc, bus)));
+      }
+
+      const masters = [...trackOut.values()];
+      if (masters.length > 0) {
+        const labels = ['[1:a]', ...masters].join('');
         filters.push(
-          `${labels}amix=inputs=${audioEntries.length + 1}:normalize=0:duration=longest,` +
+          `${labels}amix=inputs=${masters.length + 1}:normalize=0:duration=longest,` +
             `${aTail.join(',')}[aout]`,
         );
       } else {

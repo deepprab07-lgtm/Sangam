@@ -260,6 +260,46 @@ export interface Track {
    * multi-track sequence in sync through an insert.
    */
   targeted?: boolean;
+
+  /* ---------------------------------------------------------------- */
+  /* The mixer. Audio tracks only; ignored on a video track.           */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Track fader, in **decibels**, 0 = unity. Absent means 0.
+   *
+   * dB rather than the linear multiplier `Clip.volume` uses, and the two are
+   * deliberately named differently so nothing can confuse them: a fader is
+   * read in dB by every mixer anyone has used, `audio.gain` is already dB, and
+   * they sum. `Clip.volume` stays linear because it is clip GAIN, not a fader,
+   * and changing its meaning would silently re-level every existing project.
+   */
+  gainDb?: number;
+  /** Stereo balance, -100 hard left to +100 hard right. Absent means centre. */
+  pan?: number;
+  /**
+   * Effects on the WHOLE TRACK, applied after its clips are summed and before
+   * its fader. This is what stops a three-microphone interview needing the
+   * same compressor built three times.
+   */
+  fx?: EffectId[];
+  /**
+   * Where this track's audio goes: the id of a BUS track in the same sequence,
+   * or absent for the master mix.
+   *
+   * Routing exists so one chain can serve several tracks — the thing
+   * `feature-spec.md` §12.10 puts first. Only a bus may receive, and the graph
+   * is checked for cycles when the route is set, so the renderer never has to
+   * discover one.
+   */
+  output?: TrackId;
+  /**
+   * A SUBMIX: an audio track that carries no clips and exists to be routed
+   * into. Marked rather than inferred, because "an audio track that happens to
+   * be empty" and "a bus" behave differently — a bus refuses clips, and a lane
+   * that silently became a bus when its last clip was deleted would be a trap.
+   */
+  bus?: boolean;
 }
 
 export interface CropParams {

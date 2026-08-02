@@ -44,6 +44,32 @@ export interface TrackHeaderProps {
   /** Cycle small → medium → large (view state, not the document). */
   onCycleHeight?: () => void;
   heightLabel?: string;
+  /**
+   * The MIXER strip, shown only when the caller decides there is room —
+   * in practice an audio track at large height.
+   *
+   * It is a second ROW rather than three more icons because the header note
+   * above is still true: four controls in 132px is where this stops being
+   * readable, and a fader, a pan and a route do not fit beside them. Growing
+   * downward is what the height control was already for.
+   */
+  mixer?: TrackMixerProps;
+}
+
+export interface TrackMixerProps {
+  /** Fader in dB, 0 = unity. */
+  gainDb: number;
+  /** -100 hard left .. +100 hard right. */
+  pan: number;
+  /** The bus this track routes into, or '' for the master mix. */
+  output: string;
+  /** Buses available to route into: id and display name. */
+  buses: ReadonlyArray<{ id: string; name: string }>;
+  /** True when this track IS a bus — it has a fader but nothing to route. */
+  isBus?: boolean;
+  onGainDb: (db: number) => void;
+  onPan: (pan: number) => void;
+  onOutput: (busId: string | null) => void;
 }
 
 export function TrackHeader({
@@ -60,6 +86,7 @@ export function TrackHeader({
   onToggleTarget,
   onCycleHeight,
   heightLabel,
+  mixer,
 }: TrackHeaderProps) {
   const t = useT();
   const isAudio = kind === 'audio';
@@ -149,6 +176,55 @@ export function TrackHeader({
           </button>
         )}
       </span>
+      {mixer !== undefined && (
+        <div className="tl-head-mix">
+          <label className="tl-mix-field">
+            <span className="muted">{t('mixer.gain')}</span>
+            <input
+              type="number"
+              step={0.5}
+              min={-96}
+              max={24}
+              aria-label={t('mixer.gainFor', { name })}
+              value={mixer.gainDb}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (Number.isFinite(next)) mixer.onGainDb(next);
+              }}
+            />
+          </label>
+          <label className="tl-mix-field">
+            <span className="muted">{t('mixer.pan')}</span>
+            <input
+              type="number"
+              step={5}
+              min={-100}
+              max={100}
+              aria-label={t('mixer.panFor', { name })}
+              value={mixer.pan}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (Number.isFinite(next)) mixer.onPan(next);
+              }}
+            />
+          </label>
+          {mixer.isBus !== true && (
+            <select
+              className="tl-mix-route"
+              aria-label={t('mixer.routeFor', { name })}
+              value={mixer.output}
+              onChange={(e) => mixer.onOutput(e.target.value === '' ? null : e.target.value)}
+            >
+              <option value="">{t('mixer.master')}</option>
+              {mixer.buses.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
     </div>
   );
 }

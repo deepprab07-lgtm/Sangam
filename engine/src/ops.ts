@@ -98,6 +98,11 @@ export type EditOp =
       name?: string;
       /** Which timeline gets the track (id or name); default: the active one. */
       sequence?: string;
+      /**
+       * Create it as a SUBMIX: an audio lane that holds no clips and exists
+       * for other tracks to route into (`set_track_props { output }`).
+       */
+      bus?: boolean;
     }
   | {
       op: 'add_clip';
@@ -481,6 +486,17 @@ export type EditOp =
       locked?: boolean;
       solo?: boolean;
       targeted?: boolean;
+      /* --- the mixer (feature-spec §12.10) --------------------------- */
+      /** Track fader in DECIBELS, 0 = unity. Not the linear `Clip.volume`. */
+      gainDb?: number;
+      /** Stereo balance, -100 hard left to +100 hard right. */
+      pan?: number;
+      /** Effects on the WHOLE track, applied before its fader. */
+      fx?: string[];
+      /** Route into a BUS track, or null for the master mix. */
+      output?: string | null;
+      /** Turn this track into a submix. A bus carries no clips. */
+      bus?: boolean;
     }
   | {
       /**
@@ -885,6 +901,17 @@ function clipEnd(clip: Clip): RationalTime {
  */
 function assertUnlocked(track: Track): void {
   if (track.locked) fail('track.locked', `/tracks/${track.id}`, `track ${track.id} is locked`);
+  // A SUBMIX carries no clips. Every op that places one calls through here, so
+  // this is the single gate — the alternative is remembering to check at ten
+  // insertion sites, which is how a bus quietly grows a clip nobody can see in
+  // the mixer.
+  if (track.bus === true) {
+    fail(
+      'track.bus_no_clips',
+      `/tracks/${track.id}`,
+      `${track.name} is a submix: it takes routed audio, not clips`,
+    );
+  }
 }
 
 function assertClipUnlocked(doc: SangamDocument, clip: Clip): void {
@@ -1848,7 +1875,11 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
 
     case 'add_track': {
       const seq = getSequence(doc, op.sequence);
+      if (op.bus === true && op.kind !== 'audio') {
+        fail('track.bus_not_audio', '/tracks', 'only an audio track can be a submix');
+      }
       const track = createTrack(seq, op.kind, op.name);
+      if (op.bus === true) track.bus = true;
       result.created.push(track.id);
       return result;
     }
@@ -2922,6 +2953,105 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (op.targeted !== undefined) {
         if (op.targeted) track.targeted = true;
         else delete track.targeted;
+      }
+
+      /* --- the mixer ------------------------------------------------- */
+
+      if (op.gainDb !== undefined) {
+        if (!Number.isFinite(op.gainDb) || op.gainDb < -96 || op.gainDb > 24) {
+          fail(
+            'track.bad_gain',
+            `/tracks/${track.id}`,
+            `track gain is in dB and must be between -96 and +24, got ${op.gainDb}`,
+          );
+        }
+        if (op.gainDb === 0) delete track.gainDb;
+        else track.gainDb = op.gainDb;
+      }
+      if (op.pan !== undefined) {
+        if (!Number.isFinite(op.pan) || op.pan < -100 || op.pan > 100) {
+          fail('track.bad_pan', `/tracks/${track.id}`, `pan runs -100..100, got ${op.pan}`);
+        }
+        if (op.pan === 0) delete track.pan;
+        else track.pan = op.pan;
+      }
+      if (op.fx !== undefined) {
+        for (const fxId of op.fx) {
+          if (!(fxId in doc.effects)) {
+            fail('ref.missing_effect', `/tracks/${track.id}`, `effect ${fxId} does not exist`);
+          }
+        }
+        if (op.fx.length === 0) delete track.fx;
+        else track.fx = op.fx as NonNullable<Track['fx']>;
+      }
+      if (op.bus !== undefined) {
+        if (op.bus) {
+          // A bus is for routing. Letting one hold clips would make "what does
+          // this lane contain" two questions instead of one.
+          if (track.clips.length > 0) {
+            fail(
+              'track.bus_has_clips',
+              `/tracks/${track.id}`,
+              `${track.name} carries ${track.clips.length} clip(s); a submix holds none — ` +
+                'move them to another lane first',
+            );
+          }
+          if (track.kind !== 'audio') {
+            fail('track.bus_not_audio', `/tracks/${track.id}`, 'only an audio track can be a submix');
+          }
+          track.bus = true;
+        } else {
+          const feeders = sequenceOfTrack(doc, track.id)?.tracks.filter((t) => t.output === track.id) ?? [];
+          if (feeders.length > 0) {
+            fail(
+              'track.bus_in_use',
+              `/tracks/${track.id}`,
+              `${feeders.length} track(s) route into ${track.name}; unroute them first`,
+            );
+          }
+          delete track.bus;
+        }
+      }
+      if (op.output !== undefined) {
+        if (op.output === null) {
+          delete track.output;
+        } else {
+          const seq = sequenceOfTrack(doc, track.id);
+          const target = seq?.tracks.find((t) => t.id === op.output);
+          if (!target) {
+            fail(
+              'ref.missing_track',
+              `/tracks/${track.id}`,
+              `no track ${op.output} in this sequence to route into`,
+            );
+          }
+          if (target!.bus !== true) {
+            fail(
+              'track.output_not_bus',
+              `/tracks/${track.id}`,
+              `${target!.name} is not a submix — set_track_props { bus: true } on it first`,
+            );
+          }
+          if (target!.id === track.id) {
+            fail('track.output_cycle', `/tracks/${track.id}`, 'a track cannot route into itself');
+          }
+          // Walk the route the assignment WOULD create. Refusing here is what
+          // lets the renderer topologically sort with no cycle check of its
+          // own — see routeOrder() in engine/src/render/audio-fx.ts.
+          const by = new Map<string, Track>(seq!.tracks.map((t) => [t.id as string, t]));
+          let hop: string | undefined = target!.id as string;
+          for (let i = 0; hop !== undefined && i <= seq!.tracks.length; i++) {
+            if (hop === track.id) {
+              fail(
+                'track.output_cycle',
+                `/tracks/${track.id}`,
+                `routing ${track.name} into ${target!.name} would make a loop`,
+              );
+            }
+            hop = by.get(hop)?.output;
+          }
+          track.output = target!.id as NonNullable<Track['output']>;
+        }
       }
       return result;
     }

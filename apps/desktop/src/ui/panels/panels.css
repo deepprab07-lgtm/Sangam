@@ -401,6 +401,44 @@
   overflow: hidden;
 }
 
+/* The mixer strip: a SECOND ROW, only on an audio track at large height.
+   The header itself is 132px and already carries four controls; a fader, a
+   pan and a route go under them rather than beside. */
+.tl-head {
+  flex-wrap: wrap;
+  align-content: center;
+}
+
+.tl-head-mix {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.tl-mix-field {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 10px;
+  min-width: 0;
+}
+
+.tl-mix-field input {
+  width: 40px;
+  padding: 1px 3px;
+  font-size: 10px;
+  text-align: right;
+}
+
+.tl-mix-route {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10px;
+  padding: 1px 2px;
+}
+
 .tl-head-kind {
   font-size: 10px;
   font-weight: 700;

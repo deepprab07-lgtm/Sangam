@@ -258,6 +258,19 @@ export interface TimelineSummary {
     solo?: boolean;
     /** Targeted: this track rides ripples happening elsewhere in the sequence. */
     targeted?: boolean;
+    /**
+     * The mixer, present only when the track differs from the default —
+     * a summary is token-cheap by contract (Doc 02 §6.1) and an ordinary
+     * project should not pay for a feature it is not using. A track that
+     * ROUTES somewhere always reports it, because "where does this go" is not
+     * answerable from anywhere else, and a bus always reports `bus` so a lane
+     * that is empty on purpose does not read as a lane somebody forgot.
+     */
+    gainDb?: number;
+    pan?: number;
+    fx?: string[];
+    output?: string;
+    bus?: boolean;
     clipCount: number;
     clips: Array<{
       id: string;
@@ -423,6 +436,11 @@ export function summarizeTimeline(
       locked: track.locked,
       solo: track.solo === true,
       targeted: track.targeted === true,
+      ...(track.gainDb !== undefined ? { gainDb: track.gainDb } : {}),
+      ...(track.pan !== undefined ? { pan: track.pan } : {}),
+      ...(track.fx !== undefined && track.fx.length > 0 ? { fx: [...track.fx] } : {}),
+      ...(track.output !== undefined ? { output: track.output } : {}),
+      ...(track.bus === true ? { bus: true } : {}),
       clipCount: track.clips.length,
       clips: track.clips
         .map((cid) => doc.clips[cid])

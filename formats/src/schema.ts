@@ -74,6 +74,12 @@ const trackSchema = {
     // Additive: absent means false everywhere.
     solo: { type: 'boolean' },
     targeted: { type: 'boolean' },
+    // The mixer (audio tracks). All additive; absent = unity, centre, master.
+    gainDb: { type: 'number', minimum: -96, maximum: 24 },
+    pan: { type: 'number', minimum: -100, maximum: 100 },
+    fx: { type: 'array', items: { type: 'string', pattern: '^fx_[A-Za-z0-9]+$' } },
+    output: { type: 'string', pattern: '^t_[A-Za-z0-9]+$' },
+    bus: { type: 'boolean' },
   },
   required: ['id', 'kind', 'name', 'clips', 'muted', 'locked'],
   additionalProperties: false,

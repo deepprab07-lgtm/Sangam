@@ -184,3 +184,110 @@ Both are covered end to end rather than in the document only: the host test
 exports with `loudnessTargetLufs: -14` and measures the encoded file with
 `ebur128`, and drives `duck_audio` through `apply_edits` to assert the curve's
 floor really is the depth that was asked for.
+
+---
+
+# The mixer — faders, pan, track effects and submixes
+
+`feature-spec.md` §12.10, whose first two rows were the fader and the bus, and
+whose framing is the reason all of it landed in one wave: *"Part 7 lists six
+missing processors. This is the architecture that makes processors worth
+having."* An EQ you can only put on a clip is a toy, and a bus with nothing to
+put on it is plumbing.
+
+Format: `Track.gainDb / pan / fx / output / bus`. Op: `set_track_props` (plus
+`add_track { bus: true }`). Rendering: `engine/src/render/audio-fx.ts` and the
+audio pass of `exportSequence`. Tests: `engine/test/mixer.test.ts`.
+
+## The graph
+
+```
+clips of a track ──amix──▶ track fx ─▶ fader ─▶ pan ──▶ bus ──▶ master
+```
+
+Before this, every clip's audio went straight into ONE flat `amix` and a track
+had mute/solo/lock/target and no level at all. The shape changed for every
+project, including one with no mixer settings — and that is fine, because a
+`normalize=0` amix is addition and addition is associative. It is also why
+`mixer.test.ts` measures **levels out of the encoded file** with `volumedetect`
+rather than comparing filter strings: pinning the graph text would pin the
+implementation and prove nothing about the sound.
+
+Each stage is skipped when it would be a no-op, so an untouched track adds one
+`anull` and nothing else.
+
+## `gainDb` is dB; `Clip.volume` is linear
+
+Deliberately different names for deliberately different units. A fader is read
+in dB by every mixer anyone has used, and `audio.gain` is already dB, so they
+sum naturally. `Clip.volume` stays a linear 0..2 multiplier because it is clip
+GAIN rather than a fader, and changing its meaning would silently re-level
+every project ever saved. The MCP schema says so where a caller reads it.
+
+Setting a fader to exactly 0 dB **deletes** the field rather than storing a
+zero — the mixer fields are additive, so absent has to keep meaning unity.
+
+## Pan is constant power
+
+`pan=stereo|c0=…|c1=…` with the sin/cos law, so L² + R² is constant across the
+sweep. A linear pan loses 3 dB in the middle, which means a bed panned to
+centre quietly drops under the dialogue — a real complaint about several NLEs
+and a one-line thing to get right. `pan` rather than `stereotools` because it
+is a channel matrix present in every LGPL build and the coefficients are
+readable in a `SANGAM_DUMP_FILTERS=1` dump.
+
+## Buses
+
+A submix is an audio track with `bus: true`. It **holds no clips** — the check
+lives in `assertUnlocked`, which every clip-placing op already calls, so it is
+one gate rather than ten. A track routes into one with
+`set_track_props { output }`; `null` means the master mix.
+
+Cycles are refused **where the route is set**, by walking the chain the
+assignment would create (`track.output_cycle`). That is what lets `routeOrder()`
+topologically sort at render time with no cycle detection of its own — the same
+reasoning as the rig's "cycles are impossible by construction". A bus feeding a
+bus is fine and is built innermost first.
+
+Coded refusals: `track.bus_no_clips` · `track.bus_has_clips` (converting a lane
+that already carries clips) · `track.bus_not_audio` · `track.bus_in_use`
+(un-bussing something that still receives) · `track.output_not_bus` ·
+`track.output_cycle` · `track.bad_gain` · `track.bad_pan`.
+
+## The processors
+
+`audio.eq` (high-pass + low shelf + mid bell with frequency and Q + high shelf,
+as `highpass`/`bass`/`equalizer`/`treble`) · `audio.compressor` (`acompressor`)
+· `audio.limiter` (`alimiter`) · `audio.pan`. All LGPL ffmpeg built-ins, no
+extra library, no licence question.
+
+**Threshold is in dB here even though `acompressor` wants a linear amplitude.**
+The conversion happens in the renderer; a knob whose numbers mean nothing to
+anyone who has used a compressor is not a knob.
+
+**Only `audio.gain` is keyframable.** The processors read their options once at
+graph build, so an animated param on one is resolved at the clip midpoint and
+lands in the export warnings by name. `exportLane` reports them as `baked`
+automatically — and the code now makes that TRUE rather than ignoring the curve
+altogether, which is what it would have done by default.
+
+A non-audio effect in a track's `fx` is **named in the export warnings**, not
+silently skipped: the op accepts any effect id, and dropping a colour grade
+into an audio chain is a mistake somebody will make.
+
+## In the app
+
+The timeline track header grows a **second row** — a fader field, a pan field
+and a route picker — on an audio track at LARGE height. Not three more icons:
+the header is 132px and already carries four controls, and the height control
+was already the way to ask for more room. It goes out as the same
+`set_track_props` ops Claude sends.
+
+## Still missing (§12.10)
+
+Automation modes, channel mapping, Essential-Sound-style clip tagging, music
+remix to a duration, de-esser/de-hum/de-reverb, microphone recording, audio
+scrubbing, per-clip loudness normalisation, VST3 hosting. Live loudness METERS
+need a playback engine that does not exist yet — `libebur128` is in the stack
+and export-time normalisation already uses it, but a meter needs the audio to
+be flowing.

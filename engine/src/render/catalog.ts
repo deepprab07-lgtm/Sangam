@@ -26,6 +26,7 @@
 
 import type { Effect } from '@sangam/formats';
 import { allSgfx, sgfxSource } from './sgfx-registry.js';
+import { AUDIO_EFFECT_TYPES } from './audio-fx.js';
 
 /** One knob on an effect. */
 export interface ParamSpec {
@@ -377,9 +378,75 @@ export const EFFECT_CATALOG: readonly EffectSpec[] = [
     type: 'audio.gain',
     name: 'Audio gain',
     category: 'audio',
-    purpose: 'A dB gain on the clip’s sound. Several on one clip SUM. What duck_audio writes.',
+    purpose:
+      'A dB gain on the clip’s sound, KEYFRAMABLE (the only audio effect that is). Several on ' +
+      'one clip SUM. What duck_audio writes.',
     params: [
-      { id: 'gainDb', type: 'number', min: -60, max: 24, default: 0, unit: 'dB', purpose: 'Gain in decibels' },
+      // `gain`, not `gainDb`. This entry said `gainDb` for months while the
+      // renderer, the animatable-param map and duck_audio all wrote `gain` —
+      // so an agent following describe_capabilities set a param nothing read
+      // and heard no difference. The catalogue is the copy that was wrong.
+      { id: 'gain', type: 'number', min: -60, max: 24, default: 0, unit: 'dB', purpose: 'Gain in decibels' },
+    ],
+  },
+  {
+    type: 'audio.eq',
+    name: 'Parametric EQ',
+    category: 'audio',
+    purpose:
+      'Three-band EQ with a high-pass: low shelf, mid bell (frequency + Q), high shelf. The ' +
+      'dialogue tool — roll off rumble, dip the boxy mids, lift air. Works on a clip or, via ' +
+      'set_track_props { fx }, on a whole track.',
+    params: [
+      { id: 'highPass', type: 'number', min: 0, max: 500, default: 0, unit: 'Hz', purpose: 'Roll off everything below this; 0 is off' },
+      { id: 'lowGain', type: 'number', min: -24, max: 24, default: 0, unit: 'dB', purpose: 'Low shelf gain' },
+      { id: 'lowFreq', type: 'number', min: 20, max: 1000, default: 120, unit: 'Hz', purpose: 'Low shelf corner' },
+      { id: 'midGain', type: 'number', min: -24, max: 24, default: 0, unit: 'dB', purpose: 'Mid bell gain' },
+      { id: 'midFreq', type: 'number', min: 100, max: 12000, default: 1000, unit: 'Hz', purpose: 'Mid bell centre' },
+      { id: 'midQ', type: 'number', min: 0.1, max: 10, default: 1, purpose: 'Mid bell width; higher is narrower' },
+      { id: 'highGain', type: 'number', min: -24, max: 24, default: 0, unit: 'dB', purpose: 'High shelf gain' },
+      { id: 'highFreq', type: 'number', min: 1000, max: 20000, default: 8000, unit: 'Hz', purpose: 'High shelf corner' },
+    ],
+  },
+  {
+    type: 'audio.compressor',
+    name: 'Compressor',
+    category: 'audio',
+    purpose:
+      'What makes a voice sit forward: everything above the threshold is turned down by the ' +
+      'ratio, so the quiet parts come up relative to the loud ones. Threshold is in dB here ' +
+      'even though ffmpeg wants a linear amplitude — the conversion happens in the renderer.',
+    params: [
+      { id: 'threshold', type: 'number', min: -60, max: 0, default: -18, unit: 'dB', purpose: 'Level above which it starts compressing' },
+      { id: 'ratio', type: 'number', min: 1, max: 20, default: 4, purpose: 'How hard: 4 means 4 dB in gives 1 dB out above the threshold' },
+      { id: 'attack', type: 'number', min: 0.01, max: 2000, default: 20, unit: 'ms', purpose: 'How fast it clamps down' },
+      { id: 'release', type: 'number', min: 0.01, max: 9000, default: 250, unit: 'ms', purpose: 'How fast it lets go' },
+      { id: 'makeup', type: 'number', min: 0, max: 24, default: 0, unit: 'dB', purpose: 'Gain added after, to restore the level compression took' },
+      { id: 'knee', type: 'number', min: 1, max: 8, default: 2.8, unit: 'dB', purpose: 'How gradually it engages around the threshold' },
+    ],
+  },
+  {
+    type: 'audio.limiter',
+    name: 'Limiter',
+    category: 'audio',
+    purpose:
+      'A ceiling nothing gets past — the last thing before delivery. Use it on a submix or the ' +
+      'master, not on every clip. Export loudness normalisation is a separate, later stage.',
+    params: [
+      { id: 'ceiling', type: 'number', min: -24, max: 0, default: -1, unit: 'dBTP', purpose: 'The level nothing exceeds' },
+      { id: 'attack', type: 'number', min: 0.1, max: 80, default: 5, unit: 'ms', purpose: 'Lookahead/attack' },
+      { id: 'release', type: 'number', min: 1, max: 8000, default: 50, unit: 'ms', purpose: 'How fast it recovers after a peak' },
+    ],
+  },
+  {
+    type: 'audio.pan',
+    name: 'Stereo pan',
+    category: 'audio',
+    purpose:
+      'Places the sound in the stereo field, constant power (a linear pan would lose 3 dB in ' +
+      'the middle). Track pan is set_track_props { pan }; this is the per-CLIP one.',
+    params: [
+      { id: 'pan', type: 'number', min: -100, max: 100, default: 0, purpose: '-100 hard left, 0 centre, +100 hard right' },
     ],
   },
 ];
@@ -432,11 +499,12 @@ export function effectSpec(type: string): EffectSpec | undefined {
  * Types the renderer knows about but the catalogue does not describe.
  *
  * `text.animator` draws nothing on its own — it modifies the `text.basic`
- * beside it — and `audio.gain` is applied on the audio pass. Both are real and
- * neither has a picture-side entry, so they are named here rather than being
- * reported as unknown to somebody whose project uses them.
+ * beside it — and every `audio.*` effect is applied on the AUDIO pass, which
+ * `buildEffect` never sees. All of them are real and none has a picture-side
+ * entry, so they are named here rather than being reported as unknown to
+ * somebody whose project uses them.
  */
-const UNDESCRIBED_BUT_REAL = new Set(['text.animator', 'audio.gain']);
+const UNDESCRIBED_BUT_REAL = new Set(['text.animator', ...AUDIO_EFFECT_TYPES]);
 
 /**
  * False when nothing in this build will render this effect at all.

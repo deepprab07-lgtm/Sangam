@@ -428,6 +428,88 @@ describe('track height presets', () => {
   });
 });
 
+describe('the mixer strip', () => {
+  /**
+   * The one-command-API rule for the mixer: `set_track_props { gainDb, pan,
+   * output }` is reachable from Claude, so it has to be reachable here. The
+   * strip is a second header ROW rather than three more icons, and it appears
+   * only on an audio track at LARGE height — the header is 132px and already
+   * carries four controls.
+   */
+  async function growA1(): Promise<void> {
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Track height for A1 (medium)'));
+    await screen.findByLabelText('A1 fader, in decibels');
+  }
+
+  it('is absent until there is room for it', async () => {
+    await renderTimeline();
+    // Medium height: no strip. A fader crushed into a 132px row beside four
+    // icons is how a header stops being readable.
+    expect(screen.queryByLabelText('A1 fader, in decibels')).toBeNull();
+    // …and never on a VIDEO track, which has no fader to show.
+    expect(screen.queryByLabelText('V1 fader, in decibels')).toBeNull();
+  });
+
+  it('sends set_track_props for the fader and the pan', async () => {
+    await growA1();
+    harness.sent.length = 0;
+
+    fireEvent.change(screen.getByLabelText('A1 fader, in decibels'), { target: { value: '-6' } });
+    await waitFor(() => expect(appliedOps().length).toBeGreaterThan(0));
+    expect(appliedOps()[0]).toMatchObject({ op: 'set_track_props', track: 'trk_a1', gainDb: -6 });
+
+    harness.sent.length = 0;
+    fireEvent.change(screen.getByLabelText('A1 pan, -100 left to +100 right'), { target: { value: '50' } });
+    await waitFor(() => expect(appliedOps().length).toBeGreaterThan(0));
+    expect(appliedOps()[0]).toMatchObject({ op: 'set_track_props', track: 'trk_a1', pan: 50 });
+  });
+
+  it('lists the buses to route into, and null means the master mix', async () => {
+    harness.state.summary = makeSummary({
+      tracks: [
+        ...makeSummary().tracks,
+        {
+          id: 'trk_bus', kind: 'audio', name: 'Dialogue', muted: false, locked: false,
+          solo: false, targeted: false, bus: true, clipCount: 0, clips: [],
+        },
+      ],
+    });
+    await growA1();
+    const route = screen.getByLabelText('Where A1 goes: the master mix or a submix') as HTMLSelectElement;
+    expect([...route.options].map((o) => o.text)).toEqual(['Master', 'Dialogue']);
+
+    harness.sent.length = 0;
+    fireEvent.change(route, { target: { value: 'trk_bus' } });
+    await waitFor(() => expect(appliedOps().length).toBeGreaterThan(0));
+    expect(appliedOps()[0]).toMatchObject({ op: 'set_track_props', track: 'trk_a1', output: 'trk_bus' });
+
+    harness.sent.length = 0;
+    fireEvent.change(route, { target: { value: '' } });
+    await waitFor(() => expect(appliedOps().length).toBeGreaterThan(0));
+    // null, not '' — the op distinguishes "to the master" from "unchanged".
+    expect(appliedOps()[0]).toMatchObject({ op: 'set_track_props', track: 'trk_a1', output: null });
+  });
+
+  it('a bus has a fader but nothing to route itself into', async () => {
+    harness.state.summary = makeSummary({
+      tracks: [
+        ...makeSummary().tracks,
+        {
+          id: 'trk_bus', kind: 'audio', name: 'Dialogue', muted: false, locked: false,
+          solo: false, targeted: false, bus: true, clipCount: 0, clips: [],
+        },
+      ],
+    });
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Track height for Dialogue (medium)'));
+    await screen.findByLabelText('Dialogue fader, in decibels');
+    // A bus routing into itself is refused by the engine; not offering the
+    // control is the version of that the user never has to discover.
+    expect(screen.queryByLabelText('Where Dialogue goes: the master mix or a submix')).toBeNull();
+  });
+});
+
 describe('modifier clicks survive a REAL pointer sequence', () => {
   /**
    * A browser click is pointerdown + pointerup + click; jsdom's fireEvent.click

@@ -520,6 +520,12 @@ const en = {
   'motion.notVideo': "The selected clip isn't on a video track — Motion animates picture, not audio.",
   'motion.playheadOutside':
     'The playhead is outside this clip; keyframes land at {time}s, the nearest point inside it.',
+  'mixer.gain': 'dB',
+  'mixer.pan': 'Pan',
+  'mixer.master': 'Master',
+  'mixer.gainFor': '{name} fader, in decibels',
+  'mixer.panFor': '{name} pan, -100 left to +100 right',
+  'mixer.routeFor': 'Where {name} goes: the master mix or a submix',
   'motion.section.rig': 'Controls',
   'motion.rig.note':
     'A control draws nothing. It is a named value other properties are DRIVEN from — one knob many layers read, and the knob a template exposes. Wire a property to one with the link picker on its row.',
@@ -1611,6 +1617,12 @@ const hi: Catalogue = {
   'motion.notVideo': 'चुनी हुई क्लिप वीडियो ट्रैक पर नहीं है — Motion तस्वीर एनिमेट करता है, ऑडियो नहीं।',
   'motion.playheadOutside':
     'प्लेहेड इस क्लिप के बाहर है; कीफ़्रेम {time}s पर बनेंगे, जो इसके अंदर का सबसे नज़दीकी बिंदु है।',
+  'mixer.gain': 'dB',
+  'mixer.pan': 'पैन',
+  'mixer.master': 'मास्टर',
+  'mixer.gainFor': '{name} का फ़ेडर, डेसिबल में',
+  'mixer.panFor': '{name} का पैन, -100 बाएँ से +100 दाएँ',
+  'mixer.routeFor': '{name} कहाँ जाएगा: मास्टर मिक्स या कोई सबमिक्स',
   'motion.section.rig': 'कंट्रोल',
   'motion.rig.note':
     'कंट्रोल खुद कुछ नहीं दिखाता। यह एक नाम वाली वैल्यू है जिससे दूसरी प्रॉपर्टीज़ चलती हैं — एक नॉब, कई लेयर, और टेम्पलेट में यही नॉब बाहर दिखता है। किसी प्रॉपर्टी को उसकी लाइन के लिंक पिकर से जोड़िए।',
@@ -2679,6 +2691,12 @@ const hiLatn: Catalogue = {
   'motion.notVideo': 'Chuni hui clip video track par nahi hai — Motion picture animate karta hai, audio nahi.',
   'motion.playheadOutside':
     'Playhead is clip ke bahar hai; keyframes {time}s par banenge, jo iske andar ka sabse nazdeeki point hai.',
+  'mixer.gain': 'dB',
+  'mixer.pan': 'Pan',
+  'mixer.master': 'Master',
+  'mixer.gainFor': '{name} ka fader, decibels mein',
+  'mixer.panFor': '{name} ka pan, -100 left se +100 right',
+  'mixer.routeFor': '{name} kahan jayega: master mix ya koi submix',
   'motion.section.rig': 'Controls',
   'motion.rig.note':
     'Control khud kuch draw nahi karta. Yeh ek naam wali value hai jisse doosri properties chalti hain — ek knob, kai layers, aur template mein yehi knob bahar dikhta hai. Kisi property ko uski row ke link picker se joriye.',

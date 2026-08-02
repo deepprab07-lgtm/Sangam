@@ -15,6 +15,7 @@ import { EFFECT_CATALOG, allEffectSpecs, effectSpec, undescribedParams } from '.
 import { allSgfx } from '../src/render/sgfx-registry.js';
 import { compileSgfx, validateManifest } from '../src/render/sgfx.js';
 import { buildEffect, exportLane } from '../src/render/effects.js';
+import { AUDIO_EFFECT_TYPES } from '../src/render/audio-fx.js';
 
 /**
  * Every type `buildEffect` handles. Read off the SOURCE rather than a second
@@ -33,14 +34,16 @@ describe('effect catalogue', () => {
    *
    *  - `text.animator` draws nothing on its own. The renderer collects a
    *    clip's animators and hands them to the text layer they modify.
-   *  - `audio.gain` produces no picture at all. It is applied in the export's
-   *    audio pass (see ffmpeg.ts), which is why it is invisible to a function
-   *    that returns video filter steps.
+   *  - every `audio.*` effect produces no picture at all. They are applied in
+   *    the export's audio pass (`audio-fx.ts` plus `audioGainSteps`), which is
+   *    why they are invisible to a function that returns video filter steps.
    *
    * The first version of this test simply filtered `text.animator` out and it
-   * failed on `audio.gain` immediately, which is the gate doing its job.
+   * failed on `audio.gain` immediately, which is the gate doing its job. The
+   * list is now taken FROM the audio module rather than retyped, so adding a
+   * processor cannot desynchronise it.
    */
-  const NO_VIDEO_CASE = ['text.animator', 'audio.gain'];
+  const NO_VIDEO_CASE = ['text.animator', ...AUDIO_EFFECT_TYPES];
 
   it('describes every effect the renderer builds', () => {
     const described = new Set(allEffectSpecs().map((e) => e.type));
@@ -64,7 +67,7 @@ describe('effect catalogue', () => {
       expect(spec.params.length).toBeGreaterThan(0);
       for (const p of spec.params) {
         expect(p.id).toMatch(/^[a-zA-Z][a-zA-Z0-9]*$/);
-        expect(p.purpose.length).toBeGreaterThan(8);
+        expect(p.purpose.length, `${spec.type}.${p.id}`).toBeGreaterThan(8);
         if (p.type === 'choice') expect(p.choices?.length).toBeGreaterThan(1);
         if (p.min !== undefined && p.max !== undefined) expect(p.min).toBeLessThan(p.max);
       }
