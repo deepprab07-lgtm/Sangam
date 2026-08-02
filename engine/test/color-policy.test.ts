@@ -1,24 +1,28 @@
 /**
- * Reserved colour fields, and the honesty that has to come with them.
+ * Colour honesty, AFTER the pipeline landed.
  *
- * The `.sangam` format now carries bit depth, working space, output space,
- * linear blending, per-source input space and alpha mode. **The ffmpeg lane
- * honours none of them.** They exist because the document format is final from
- * day one and colour is where that rule really bites: a project graded in an
- * undeclared space cannot be reinterpreted later without changing how it looks,
- * so the fields have to be in before anyone grades anything.
+ * This file used to pin the opposite of what it pins now, and the change is
+ * the point. For a long stretch the format carried bit depth, working space,
+ * output space, linear blending, input space and alpha mode, and the renderer
+ * honoured none of them — so these tests asserted that asking for any of them
+ * produced a named deviation. `color-pipeline.ts` made most of them real.
  *
- * Reserving a field is only honest if setting it says so. That is what these
- * pin — not that the settings work (they do not), but that asking for them
- * produces a named, actionable deviation rather than a silent success. An agent
- * that set `workingSpace: 'acescct'` and got a quiet OK would go on to tell a
- * user they have an ACES pipeline.
+ * What survives is the CONTRACT rather than the list: a deviation is reported
+ * when, and only when, the renderer could not do what the document asked. The
+ * source of that answer is now the render PLAN, so there is one list instead
+ * of two — an enumeration written here from first principles would drift away
+ * from the graph within a month. `color-pipeline.test.ts` covers what the plan
+ * actually does; this covers what is said about it.
  */
 
 import { describe, expect, it } from 'vitest';
 import { activeSequence, emptyDocument, rt, type SangamDocument } from '@sangam/formats';
 import { applyEdits, type EditOp } from '../src/ops.js';
 import { RENDERER_COLOR, colorDeviations, colorWarnings } from '../src/render/color-policy.js';
+import { planColor, type ColorCaps } from '../src/render/color-pipeline.js';
+
+/** An ffmpeg with everything — what a shipped bundle is required to be. */
+const CAPABLE: ColorCaps = { zscale: true, lut1d: true };
 
 function baseDoc(): SangamDocument {
   const doc = emptyDocument('p', 'colour', {
@@ -69,36 +73,53 @@ describe('colour declarations', () => {
     expect(s.linearBlending).toBe(true);
   });
 
-  it('names every declaration the renderer is ignoring', () => {
+  it('says NOTHING about a declaration the pipeline honoured', () => {
+    // 32-bit working depth is real now. A deviation list that still named it
+    // would be telling a user their export is wrong when it is right.
+    const doc = edit(baseDoc(), [
+      { op: 'set_sequence_props', sequence: activeSequence(baseDoc()).id, bitDepth: 32 },
+    ]);
+    const plan = planColor(doc, activeSequence(doc), CAPABLE);
+    expect(plan.active).toBe(true);
+    expect(colorDeviations(doc, activeSequence(doc), plan)).toEqual([]);
+  });
+
+  it('still names what the pipeline could NOT do', () => {
+    // Two real gaps, both reported by FIELD rather than by position: ACEScct's
+    // own curve and AP1 primaries are not in zscale, and linear blending is
+    // not wired into the ffmpeg compositor at all. A silent success on either
+    // is how somebody ends up telling a user they have an ACES pipeline.
     const doc = edit(baseDoc(), [
       {
         op: 'set_sequence_props', sequence: activeSequence(baseDoc()).id,
-        bitDepth: 32, workingSpace: 'acescct', linearBlending: true,
+        workingSpace: 'acescct', linearBlending: true,
       },
     ]);
-    const fields = colorDeviations(doc, activeSequence(doc)).map((d) => d.field);
-    expect(fields).toContain('sequence.bitDepth');
-    expect(fields).toContain('sequence.workingSpace');
-    expect(fields).toContain('sequence.linearBlending');
-
-    // Each one has to say what happened INSTEAD, not just that something did.
-    const linear = colorDeviations(doc, activeSequence(doc)).find(
-      (d) => d.field === 'sequence.linearBlending',
-    );
-    expect(linear?.actual).toBe('YUV');
-    expect(linear?.note).toMatch(/YUV/);
+    const d = colorDeviations(doc, activeSequence(doc), planColor(doc, activeSequence(doc), CAPABLE));
+    expect(d.find((x) => x.field === 'sequence.workingSpace')?.note).toMatch(/not.*ACES pipeline/i);
+    expect(d.find((x) => x.field === 'sequence.linearBlending')?.note).toMatch(/yuva444p/);
   });
 
-  it('reports a log source as untransformed rather than pretending', () => {
+  it('names the whole pipeline as missing when ffmpeg cannot do it at all', () => {
+    const doc = edit(baseDoc(), [
+      { op: 'set_sequence_props', sequence: activeSequence(baseDoc()).id, linearBlending: true },
+    ]);
+    const plan = planColor(doc, activeSequence(doc), { zscale: false, lut1d: false });
+    const d = colorDeviations(doc, activeSequence(doc), plan);
+    expect(d).toHaveLength(1);
+    expect(d[0]!.note).toMatch(/--enable-libzimg/);
+  });
+
+  it('transforms a log source instead of reporting it', () => {
     const doc = edit(baseDoc(), [
       { op: 'set_media_props', media: 'm_v', inputSpace: 'slog3' },
     ]);
-    const d = colorDeviations(doc, activeSequence(doc));
-    expect(d).toHaveLength(1);
-    expect(d[0]!.field).toBe('media.m_v.inputSpace');
-    // The user-facing consequence, named: this is what a log clip looks like
-    // when nothing transforms it.
-    expect(d[0]!.note).toMatch(/flat and washed/);
+    const plan = planColor(doc, activeSequence(doc), CAPABLE);
+    // It is DECODED now — the deviation this used to assert is gone, and the
+    // proof is that the plan asks for the LUT.
+    plan.sourceSteps(doc.media['m_v']);
+    expect(plan.logCurves).toEqual(['slog3']);
+    expect(colorDeviations(doc, activeSequence(doc), plan)).toEqual([]);
   });
 
   it('reports premultiplied alpha, which is why logos get a black fringe', () => {

@@ -119,6 +119,7 @@ import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { mediaOnline, sourceTimecodeAt } from '../media-link.js';
 import { applyLinks } from '../rig.js';
 import { multicamView } from './multicam.js';
+import { planColor, probeColorCaps, logLutCube } from './color-pipeline.js';
 import {
   audioEffectSteps,
   isAudioEffect,
@@ -1294,6 +1295,31 @@ const ALPHA_ENCODERS = 'prores (profile 4444 or 4444xq), qtrle, vp9';
  * an encoder asked for `yuva444p10le` converts twice and throws the alpha away
  * in between — the file then has an alpha plane and nothing in it.
  */
+/**
+ * Write the generated log-decode LUTs a colour plan asked for and substitute
+ * their paths into the filter strings.
+ *
+ * The plan emits a PLACEHOLDER rather than a path because it is pure — it does
+ * not know where the render's scratch directory is, and a plan that wrote
+ * files as a side effect of being consulted could not be unit-tested. This is
+ * the one place that turns placeholders into files, and both render paths call
+ * it.
+ */
+async function materializeLogLuts(
+  filters: string[],
+  curves: readonly string[],
+  dir: string,
+): Promise<void> {
+  for (const curve of curves) {
+    const path = join(dir, `log-${curve}.cube`);
+    await writeFile(path, logLutCube(curve), 'utf8');
+    const token = `__SANGAM_LOG_${curve}__`;
+    for (let i = 0; i < filters.length; i++) {
+      filters[i] = filters[i]!.split(token).join(filterPath(path));
+    }
+  }
+}
+
 export function outputPixFmt(
   encoder: ExportEncoder,
   opts: { alpha?: boolean; proresProfile?: ProResProfile; dnxhrProfile?: DnxhrProfile },
@@ -1826,6 +1852,9 @@ export class FfmpegRenderer implements Renderer {
 
     const tmp = await mkdtemp(join(tmpdir(), 'sangam-frame-'));
     const luts = new LutSink(tmp, fps.num / fps.den);
+    // Same plan the export builds, from the same declarations — see the
+    // output-transform note near the end of this method.
+    const colorPlan = planColor(doc, seq, await probeColorCaps());
     try {
       const args: string[] = [
         '-f',
@@ -1841,6 +1870,9 @@ export class FfmpegRenderer implements Renderer {
       /** Per-clip chain up to (not including) placement: rebase, crop, fx. */
       const clipSteps = (clip: (typeof doc.clips)[string]): string[] => {
         const steps: string[] = ['setpts=PTS-STARTPTS'];
+        // COLOUR: this source into the working space, before any effect. Empty
+        // for a project that declares nothing (the identity rule).
+        steps.push(...colorPlan.sourceSteps(doc.media[clip.media]));
         steps.push(...cropBeforeFit(clip.crop));
         // Keyframes are clip-relative, so animation survives moves and trims.
         const tInClip = toSeconds(req.at) - toSeconds(clip.start);
@@ -2217,8 +2249,14 @@ export class FfmpegRenderer implements Renderer {
         // time so the ass filter picks the events active at that time.
         tail.push(`setpts=PTS+${sec(req.at)}/TB`, `ass=filename='${filterPath(assPath)}'`);
       }
+      // COLOUR out to the delivery space, before the downscale to the
+      // requested width. Preview and export run the SAME plan — a colour
+      // pipeline that applied only on export would make the viewer lie, which
+      // is the one-command-API rule stated in pixels.
+      tail.push(...colorPlan.outputSteps);
       tail.push(`scale=${outW}:${outH}:flags=${flags}`);
       filters.push(`[${cur}]${tail.join(',')}[out]`);
+      await materializeLogLuts(filters, colorPlan.logCurves, tmp);
       assertFiniteFilters(filters, 'renderFrame');
       dumpFilters('renderFrame', filters);
 
@@ -2497,7 +2535,20 @@ export class FfmpegRenderer implements Renderer {
     const luts = new LutSink(tmp, fps.num / fps.den);
     /** Animated params ffmpeg could not drive over time (reported, never silent). */
     const bakedAnimations: string[] = [];
-    const colorNotes = colorWarnings(doc, seq);
+    /*
+     * COLOUR MANAGEMENT (feature-spec §12.1).
+     *
+     * The plan is built ONCE per export from the sequence's declarations and
+     * what this ffmpeg can actually do. A document that declares nothing gets
+     * the identity plan and not one extra filter — which is why seventeen
+     * golden cases did not move when this landed.
+     *
+     * Anything the plan could NOT honour joins the same deviation list
+     * `color-policy.ts` has been publishing since the fields were reserved, so
+     * the honesty surface is one list rather than two.
+     */
+    const colorPlan = planColor(doc, seq, await probeColorCaps());
+    const colorNotes = colorWarnings(doc, seq, colorPlan);
     /** Layer-level limits (per-character layout fallbacks, unrenderable props). */
     const layerWarnings: string[] = [];
     /** Media whose file was missing; a red card stands in and this says so. */
@@ -2697,6 +2748,10 @@ export class FfmpegRenderer implements Renderer {
                 steps.push('setpts=PTS-STARTPTS');
               }
               steps.push(`fps=${fps.num}/${fps.den}`);
+              // COLOUR: this source into the working space, before any effect
+              // sees it. Empty for a project that declares nothing, which is
+              // the identity rule (see color-pipeline.ts).
+              steps.push(...colorPlan.sourceSteps(doc.media[clip.media]));
               steps.push(...cropBeforeFit(clip.crop));
               // Animated params: force-emit their filters with instance names
               // and drive them from a clip-relative sendcmd script inserted
@@ -3108,6 +3163,9 @@ export class FfmpegRenderer implements Renderer {
             : `fps=${req.fps}`,
         );
       }
+      // COLOUR: the working space out to the delivery space, before the
+      // encoder's own pixel format. Empty unless the document asked.
+      vTail.push(...colorPlan.outputSteps);
       // The graph's LAST filter sets the output pixel format, and nothing
       // passes `-pix_fmt` — see outputPixFmt() for why one place rather than
       // two. Unchanged for every delivery export: x264 still ends yuv420p.
@@ -3274,6 +3332,7 @@ export class FfmpegRenderer implements Renderer {
         filters.push(`[1:a]${aTail.join(',')}[aout]`);
       }
 
+      await materializeLogLuts(filters, colorPlan.logCurves, tmp);
       assertFiniteFilters(filters, 'exportSequence');
       await mkdir(dirname(req.outputPath), { recursive: true });
       // libx264 is fine for the dev container; shipped builds route H.264

@@ -1,9 +1,23 @@
 /**
- * What the renderer does about colour, and — mostly — what it does not.
+ * What the renderer does about colour, and what it still does not.
  *
- * The `.sangam` format now carries `bitDepth`, `workingSpace`, `outputSpace`
- * and `linearBlending` on a sequence, and `inputSpace` and `alphaMode` on a
- * media item. **The ffmpeg lane honours none of them.** They are reserved,
+ * ── THIS FILE USED TO SAY "NONE OF THEM" ───────────────────────────────────
+ *
+ * For a long stretch the `.sangam` format carried `bitDepth`, `workingSpace`,
+ * `outputSpace`, `linearBlending`, `inputSpace` and `alphaMode`, and the
+ * renderer honoured NOT ONE of them. That was the honest state and this module
+ * was the saying of it. `color-pipeline.ts` changed the state: a declared
+ * working space, bit depth, linear blending, input transform and output
+ * transform are now real filters in the graph.
+ *
+ * So this module's job flipped. It no longer enumerates what is ignored from
+ * first principles — it asks the PLAN what it could not do, and adds the
+ * handful of deviations that survive whatever the plan achieved (alpha is
+ * still treated as straight; the Rust compositor's own path is unchanged).
+ * Two lists of what colour does would be exactly the drift the catalogue's
+ * anti-drift rule exists to stop.
+ *
+ * The original reasoning, which still holds, on why the fields were reserved
  * because the format rules make the document final from day one and colour is
  * the one area where that really bites: a project graded in an undeclared
  * space cannot be reinterpreted later without changing how it looks. Getting
@@ -17,21 +31,25 @@
  * `workingSpace: 'acescct'` and gets a silent success would go on to promise a
  * user an ACES pipeline, which does not exist.
  *
- * WHAT THIS BUILD ACTUALLY DOES, stated once:
+ * WHAT THIS BUILD ACTUALLY DOES when a document declares NOTHING — which is
+ * every document written before these fields existed, and every Short somebody
+ * cuts without thinking about colour:
  *
  *  - 8 bits per channel, throughout.
- *  - No colour management. Values mean whatever the source encoded them as.
+ *  - No transform. Values mean whatever the source encoded them as.
  *  - **Composites in YUV**, which is not merely un-linear — it is further from
  *    correct than gamma-space compositing, and it is why the Rust compositor's
  *    straight-RGBA path needs a mean-error tolerance to be compared against it
  *    at all (docs/engineering/rendering.md).
  *  - Alpha is treated as straight everywhere.
  *
- * Each of those is a line in `colorDeviations()` the moment a document asks
- * for something else.
+ * That is the identity path, it is free, and it is deliberate. Declaring a
+ * working space, a depth or linear blending opts INTO the pipeline; what the
+ * pipeline could not deliver comes back through `plan.unmet` and lands here.
  */
 
 import type { SangamDocument, Sequence } from '@sangam/formats';
+import type { ColorPlan } from './color-pipeline.js';
 
 /** One thing the document asked for that the renderer is not doing. */
 export interface ColorDeviation {
@@ -58,47 +76,32 @@ export const RENDERER_COLOR = {
  * media its clips read. Empty when the document asks for nothing unusual —
  * which is every document written before these fields existed.
  */
-export function colorDeviations(doc: SangamDocument, seq: Sequence): ColorDeviation[] {
+export function colorDeviations(
+  doc: SangamDocument,
+  seq: Sequence,
+  plan?: ColorPlan,
+): ColorDeviation[] {
   const out: ColorDeviation[] = [];
-  const s = seq.settings;
 
-  if (s.bitDepth !== undefined && s.bitDepth !== RENDERER_COLOR.bitDepth) {
-    out.push({
-      field: 'sequence.bitDepth',
-      requested: `${s.bitDepth}-bit`,
-      actual: '8-bit',
-      note:
-        'The ffmpeg lane is 8-bit throughout. Gradients will band where a deeper pipeline would ' +
-        'not; higher depths land with the wgpu compositor.',
-    });
-  }
-  if (s.workingSpace !== undefined && s.workingSpace !== RENDERER_COLOR.workingSpace) {
-    out.push({
-      field: 'sequence.workingSpace',
-      requested: s.workingSpace,
-      actual: 'none (values are used as encoded)',
-      note:
-        'There is no colour management yet, so no transform is applied and effects operate on the ' +
-        'source’s own encoding.',
-    });
-  }
-  if (s.outputSpace !== undefined && s.outputSpace !== (s.workingSpace ?? 'rec709')) {
-    out.push({
-      field: 'sequence.outputSpace',
-      requested: s.outputSpace,
-      actual: 'same as the working space',
-      note: 'A separate delivery space needs the output transform, which is not built.',
-    });
-  }
-  if (s.linearBlending === true) {
-    out.push({
-      field: 'sequence.linearBlending',
-      requested: 'linear',
-      actual: 'YUV',
-      note:
-        'Blend modes, and anything that mixes pixels, run in YUV — further from linear light than ' +
-        'gamma-space compositing is. This is the single largest colour deviation in the renderer.',
-    });
+  /*
+   * Whatever the PLAN could not honour, verbatim. When no plan is supplied —
+   * a caller that only wants to know what a document asks for, without an
+   * ffmpeg to ask — nothing is claimed either way rather than guessed.
+   */
+  for (const u of plan?.unmet ?? []) out.push({ ...u });
+
+  // A plan that never ran means the renderer is the old one: everything
+  // declared is being ignored, which is what this list said from the start.
+  if (plan === undefined) {
+    const s = seq.settings;
+    if (s.bitDepth !== undefined && s.bitDepth !== RENDERER_COLOR.bitDepth) {
+      out.push({
+        field: 'sequence.bitDepth',
+        requested: `${s.bitDepth}-bit`,
+        actual: 'unknown without a renderer to ask',
+        note: 'Call with the export’s ColorPlan to learn what actually happened.',
+      });
+    }
   }
 
   // Media the sequence actually reads, so an unused import cannot raise a
@@ -111,16 +114,8 @@ export function colorDeviations(doc: SangamDocument, seq: Sequence): ColorDeviat
       seen.add(clip.media);
       const media = doc.media[clip.media];
       if (!media) continue;
-      if (media.inputSpace !== undefined && media.inputSpace !== 'unknown' && media.inputSpace !== 'rec709') {
-        out.push({
-          field: `media.${media.id}.inputSpace`,
-          requested: media.inputSpace,
-          actual: 'used as-is',
-          note:
-            `${media.path} is tagged ${media.inputSpace}, but no input transform is applied — a log ` +
-            'or HDR source will look flat and washed until colour management lands.',
-        });
-      }
+      // ALPHA is the one media declaration the pipeline still cannot act on:
+      // un-multiplying needs the compositor, not a colour transform.
       if (media.alphaMode === 'premultiplied') {
         out.push({
           field: `media.${media.id}.alphaMode`,
@@ -135,9 +130,21 @@ export function colorDeviations(doc: SangamDocument, seq: Sequence): ColorDeviat
   return out;
 }
 
+/**
+ * True when the ffmpeg lane is compositing in YUV for this sequence — which
+ * it does unless the document opted into a colour pipeline.
+ *
+ * Exposed because it is the single largest thing about this renderer that a
+ * colourist would want to know, and it used to be reported only as a
+ * consequence of asking for linear blending.
+ */
+export function compositesInYuv(plan?: ColorPlan): boolean {
+  return plan?.active !== true;
+}
+
 /** One line per deviation, for a warnings list an export or a tool returns. */
-export function colorWarnings(doc: SangamDocument, seq: Sequence): string[] {
-  return colorDeviations(doc, seq).map(
+export function colorWarnings(doc: SangamDocument, seq: Sequence, plan?: ColorPlan): string[] {
+  return colorDeviations(doc, seq, plan).map(
     (d) => `${d.field}: asked for ${d.requested}, rendered as ${d.actual} — ${d.note}`,
   );
 }

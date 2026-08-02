@@ -1211,12 +1211,12 @@ would operate on numbers with no declared meaning.
 
 | Gap | What it does | Lands as |
 |---|---|---|
-| Project bit depth (8 / 16 / 32-bpc) | Whether a glow, blur or gradient bands. Motion graphics is the worst case for 8-bit stair-stepping | format + pipeline |
-| Working colour space | Rec.709 / Rec.2020 / sRGB / ACEScct. Without one, no two effects agree on what 0.5 is | format + pipeline |
-| **Linear blending** | Blurs, glows and blend modes are wrong in gamma space. This is literally why cheap tools look cheap — and blending here currently happens in **YUV**, which is further still from correct | pipeline |
-| Input space per clip, with log auto-detect | S-Log3, V-Log, C-Log, HLG tagged at import. The alternative is grading blind | op — `set_media_props` |
-| Output space, separate from working space | One grade, two deliverables (SDR + HDR) without regrading | op — `set_sequence_props` |
-| HDR delivery (PQ / HLG, peak luminance, tone map) | Every phone shoots HDR. The common failure is HDR-in, SDR-out, washed | pipeline |
+| ~~Project bit depth (8 / 16 / 32-bpc)~~ **DONE** | The working chain runs at `gbrp` / `gbrp16le` / `gbrpf32le` as declared | format + pipeline |
+| ~~Working colour space~~ **DONE for 709 / sRGB / 2020** | Transfer and primaries via zscale. ACEScct's own curve and AP1 primaries are not in zscale; the closest honest thing (wide-gamut linear) runs and the deviation says it is not an ACES pipeline | format + pipeline |
+| **Linear blending** — filters BUILT, compositor NOT | The transforms are right and measured (black+white averages to 192 instead of 126). What blocks it is the ffmpeg compositor forcing every layer to `yuva444p` before overlaying, which undoes them; making it real is an RGB-planar chain end to end and lands with the wgpu path. Declaring it is stored and reported as unmet — found by rendering a 50%-opacity layer and reading the graph, not by reasoning | pipeline |
+| ~~Input space per clip~~ **DONE**; auto-detect still missing | HLG and PQ are zscale-native; **S-Log3, V-Log and C-Log3 are decoded from the manufacturers' published transfer functions** into generated 1-D LUTs. What is missing is DETECTING the curve at import rather than being told | op — `set_media_props` |
+| ~~Output space, separate from working space~~ **DONE for transfer + primaries** | One grade, two deliverables. The YUV MATRIX is still the encoder default: `zscale=…:m=…` on the RGB the graph composites in dies with "no path between colorspaces", so matrix control needs the delivery format decided in the same filter — the wgpu path | op — `set_sequence_props` |
+| HDR delivery (PQ / HLG, peak luminance, tone map) | Every phone shoots HDR. The common failure is HDR-in, SDR-out, washed — and HDR-IN is now handled (PQ and HLG are decoded on import). What is missing is delivery: a PQ/HLG OUTPUT space, peak luminance, and a tone map | pipeline |
 | RGB parade scope | `get_scope` has waveform, vectorscope, histogram. **Parade is the one colourists actually use for white balance**, and Doc 01 §4.5 promises it | tool param |
 | Comparison view (before/after, reference wipe, shot match) | `diff_frames` is agent-facing; this is its human counterpart | UI |
 | Eyedropper with numeric IRE/RGB read-out | Reading a value instead of estimating it | UI |
@@ -1471,7 +1471,7 @@ stated user, in order:
 
 | # | Item | Why it makes the cut |
 |---|---|---|
-| 1 | **Colour: working space + bit depth + linear blending** | A format decision that cannot be retrofitted. Reserve the fields now even if nothing reads them |
+| 1 | **Colour** — working space, bit depth and input/output transforms **DONE**; linear blending waits on the compositor | The unretrofittable half is closed twice over: the fields are reserved AND a declared working space, delivery space, bit depth and per-source input transform (including the camera log curves) are now real filters. Linear blending needs an RGB-planar compositing chain, which is the wgpu path |
 | 2 | **Warp stabilisation** | The target user shoots handheld. Nothing here stabilises anything |
 | 3 | **The effect library + `.sgfx`** | The format ships, 18 manifests with it (including the graph-shaped glow, drop shadow and soft focus), and it **loads from a user folder** — so it is a plugin story now, not a build-time list. Still the largest single gap by COUNT: 33 of ~60 |
 | ~~4~~ | ~~**Track mattes** (§1.5)~~ **DONE** | Unlocked more real compositing than any other single item, as expected. What is left is CHAINS and the AE gesture for reusing one matte across layers |

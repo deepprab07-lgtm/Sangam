@@ -1487,3 +1487,47 @@ changelog written from commit subjects would lose.
     compound.
   - 1352 TS tests (102 formats + 640 engine + 129 mcp + 481 desktop, 1 skipped)
     + 17 golden cases.
+
+- **2026-08-02 (colour): the pipeline, and an honest line through the middle
+  of it.** `feature-spec.md` build-order #1 — the top of the list, ranked there
+  for a reason about TIME rather than difficulty: *"a project graded in an
+  undefined space cannot be reinterpreted later without changing how it looks."*
+  The fields were reserved a while ago and honoured by nothing.
+  - **REAL now**: a declared working space and delivery space (transfer and
+    primaries, via `zscale`), the working BIT DEPTH as `gbrp`/`gbrp16le`/
+    `gbrpf32le`, and per-source INPUT transforms — HLG and PQ natively, and
+    **S-Log3, V-Log and C-Log3 decoded from the manufacturers' published
+    transfer functions** into generated 1-D `.cube` LUTs. A curve is
+    per-channel, so a 1-D LUT is exact where a 3D cube would be a worse answer
+    to a separable problem. Both render paths run the SAME plan: a pipeline
+    that applied only on export would make the viewer lie.
+  - **NOT REAL, and said so rather than shipped as if**: linear blending. The
+    filters are right and measured — black+white averages to **192** instead of
+    **126**, which is the whole argument for linear light — but the ffmpeg
+    compositor forces every layer to `yuva444p` before overlaying, which undoes
+    the conversion before anything composites. Making it real is an RGB-planar
+    chain end to end, which is the wgpu path. **Found by rendering a
+    50%-opacity layer and reading the graph (`SANGAM_DUMP_FILTERS=1`), not by
+    reasoning: the filters were correct and the picture did not change.** The
+    declaration is stored (the unretrofittable half) and every export names it.
+  - **A second thing rendering found**: `zscale=…:m=bt709` on a frame that is
+    still RGB dies with `code 3074: no path between colorspaces`. A matrix is a
+    YUV concept. The output step now converts transfer and primaries only, the
+    matrix stays the trailing `format=`'s default as it always was, and that is
+    listed as a remaining limit rather than papered over.
+  - **THE IDENTITY RULE**, which is why this could land at all: a document that
+    declares nothing gets NO filters. Not a round-trip, not a format
+    conversion. All seventeen golden cases were unmoved, which is the check
+    that the rule is real.
+  - **`--enable-libzimg` is now a packaging requirement.** zimg is permissively
+    licensed so it does not touch the no-GPL guardrail; a build without it
+    degrades to identity and names the flag.
+  - **`color-policy.ts` flipped jobs.** It used to enumerate what was ignored
+    from first principles; it now asks the PLAN what it could not do. One list,
+    not two — an independent enumeration would drift from the graph inside a
+    month, which is the effect catalogue's anti-drift reasoning applied again.
+  - A transcription bug caught by a monotonicity check: C-Log3's constants were
+    wrong and the curve dipped between the toe and the linear segment. A wrong
+    log curve does not fail or throw — it just grades every shot wrong forever.
+  - 1369 TS tests (102 formats + 659 engine + 129 mcp + 481 desktop, 1 skipped)
+    + 17 golden cases.

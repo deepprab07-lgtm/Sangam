@@ -258,3 +258,89 @@ in `ExportResult.warnings`.
 - `apps/desktop/test/match-color.test.ts` — the host command.
 - `apps/desktop/test/color-workspace.test.tsx` — the panel's write paths.
 - `mcp/test/server.test.ts`, `mcp/test/live-proxy.test.ts` — both agent paths.
+
+---
+
+# Colour management — the pipeline
+
+`feature-spec.md` §12.1, the top of the build order, and the one item ranked
+there for a reason about TIME rather than difficulty: *"a project graded in an
+undefined space cannot be reinterpreted later without changing how it looks."*
+
+The FIELDS were reserved long before this (`bitDepth`, `workingSpace`,
+`outputSpace`, `linearBlending` on a sequence; `inputSpace`, `alphaMode` on a
+media item) and `color-policy.ts` honestly reported that the renderer ignored
+every one. `engine/src/render/color-pipeline.ts` is the machinery that stops
+most of that being true. Tests: `engine/test/color-pipeline.test.ts`.
+
+## The three transforms
+
+```
+source ──[input]──▶ WORKING SPACE ──(effects, composite)──▶ [output] ──▶ file
+```
+
+Both render paths run the SAME plan — the frame server and the export — because
+a colour pipeline that applied only on export would make the viewer lie. That
+is the one-command-API rule stated in pixels.
+
+## The identity rule
+
+A document that declares nothing gets **no filters at all**. Not a round-trip
+through linear, not a format conversion, nothing. Colour management is not free
+(zscale costs time, a float working format is four times the memory) and a
+creator cutting a Short did not ask for it. It is also what kept all seventeen
+golden cases from moving when this landed — which is the check that the rule is
+really being honoured.
+
+## What is REAL
+
+- **Working and delivery space** — transfer and primaries, via `zscale`, for
+  rec709 / sRGB / rec2020. One grade, two deliverables.
+- **Working bit depth** — 8 / 16 / 32 as `gbrp` / `gbrp16le` / `gbrpf32le`.
+- **Input transforms per source.** HLG and PQ are zscale-native. The camera log
+  curves are not, so **S-Log3, V-Log and C-Log3 are decoded from the
+  manufacturers' published transfer functions** into generated 1-D `.cube`
+  LUTs. A curve is per-channel, so a 1-D LUT is exact at its sample points; a
+  3D cube would be a worse answer to a separable problem.
+
+## What is NOT, and why each is stated rather than hidden
+
+- **Linear blending.** The filters are right — the test measures black+white
+  averaging to **192** instead of **126**, which is the whole argument for
+  linear light. What is wrong is the compositor they would run inside: the
+  ffmpeg lane forces every layer to `yuva444p` before overlaying, so a frame
+  converted to linear is shoved back into YUV 8-bit before anything composites.
+  Making it real is an RGB-planar chain end to end — every format, overlay,
+  blend and pad in the most load-bearing code in the renderer — and it belongs
+  with the wgpu path. **Found by rendering a 50%-opacity layer and reading the
+  graph, not by reasoning: the filters were correct and the picture did not
+  change.** The declaration is accepted and stored (that is the unretrofittable
+  half) and every export names it as unmet.
+- **The YUV matrix on delivery.** `zscale=…:m=bt709` on a frame that is still
+  RGB dies with `code 3074: no path between colorspaces` — a matrix is a YUV
+  concept. So the output step converts transfer and primaries only, and the
+  matrix stays whatever the trailing `format=` picks (swscale: BT.709 at HD,
+  BT.601 at SD), exactly as before. Reported for any delivery space where that
+  is not obviously right.
+- **Premultiplied alpha.** Un-multiplying needs the compositor.
+- **ACEScct.** Its own transfer curve and AP1 primaries are not in zscale. The
+  closest honest thing — wide-gamut linear — runs, and the deviation says in
+  words that this is not an ACES pipeline.
+
+## zscale and the licence
+
+The work is done by `zscale` (zimg), an OPTIONAL ffmpeg dependency
+(`--enable-libzimg`) that is **permissively licensed** — zimg is not GPL, so it
+does not touch the guardrail keeping `--enable-gpl` out of the shipped binary.
+`probeColorCaps()` asks ffmpeg once and caches; a build without it degrades to
+the identity plan and reports the whole pipeline as unavailable, naming the
+build flag. Silently rendering a project in the wrong space is the single
+outcome this module exists to prevent.
+
+## Where honesty lives now
+
+`color-policy.ts` used to enumerate what was ignored from first principles. It
+now asks the **plan** what it could not do and adds the handful of deviations
+that survive whatever the plan achieved. One list, not two — an enumeration
+written independently would drift from the graph inside a month, which is the
+same reasoning as the effect catalogue's anti-drift gate.

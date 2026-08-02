@@ -95,6 +95,19 @@ A directory counts as a bundle only when **both** binaries are there: a
 half-bundle silently falling back to PATH for `ffprobe` would mean imports and
 renders came from two different ffmpeg builds.
 
+### What the bundled build must be configured with
+
+- **NEVER `--enable-gpl` or `--enable-nonfree`** (the licence guardrail — x264
+  and x265 are the reason). Checked at boot against the binary's own banner.
+- **`--enable-libzimg`**, which is new and load-bearing. It provides the
+  `zscale` filter, and `zscale` is the whole of colour management: working and
+  delivery space, and the transforms that decode a log or HDR source. zimg is
+  **permissively licensed**, so this does not touch the GPL guardrail.
+  Without it the app still runs — `probeColorCaps()` notices, colour degrades
+  to the identity path, and every export names the missing build flag — but a
+  shipped bundle that omits it ships a product with no colour management and a
+  warning nobody reads. `docs/engineering/color.md` has the detail.
+
 `applyFfmpegRuntime()` runs once at boot in both shells and does two things.
 It sets `SANGAM_FFMPEG`/`SANGAM_FFPROBE` to absolute paths, and it **prepends
 the bundle directory to `PATH`**.

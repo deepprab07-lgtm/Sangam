@@ -171,12 +171,17 @@ export function catalogueSections(args: DescribeArgs): CatalogueSections {
       bitDepths: [...BIT_DEPTHS],
       renderer: { ...RENDERER_COLOR },
       honesty:
-        'These fields are STORED but NOT HONOURED by the ffmpeg lane: it is 8-bit, applies no ' +
-        'colour transform, treats alpha as straight, and composites in YUV — further from linear ' +
-        'light than gamma-space compositing. Setting them is worth doing anyway (the document ' +
-        'format is final from day one and a project graded in an undeclared space cannot be ' +
-        'reinterpreted later), and every export names exactly which declarations it ignored. Do ' +
-        'not tell a user they have an ACES or HDR pipeline.',
+        'PARTLY HONOURED now, and the split matters. REAL: the working space and the delivery ' +
+        'space (transfer and primaries, via zscale), the working BIT DEPTH (8/16/32), and ' +
+        'per-source INPUT transforms — HLG and PQ natively, and S-Log3, V-Log and C-Log3 decoded ' +
+        'from the manufacturers’ published curves. NOT REAL: linear blending (the transforms are ' +
+        'right and tested, but the ffmpeg compositor forces every layer to yuva444p before ' +
+        'overlaying, which undoes them — it waits for the wgpu path); the YUV MATRIX on delivery ' +
+        '(still the encoder default, BT.709 at HD); premultiplied alpha; and ACEScct’s own curve ' +
+        'and AP1 primaries, which zscale does not have. A document that declares NOTHING gets no ' +
+        'transform at all, deliberately. Every export names exactly which declarations it could ' +
+        'not meet — read those rather than assuming, and do not tell a user they have an ACES or ' +
+        'HDR pipeline.',
     };
   }
   return out;

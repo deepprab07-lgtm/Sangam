@@ -311,9 +311,14 @@ declarative rather than an expression language, cycles impossible by
 construction), which makes `.sgt` templates parametric — every control becomes
 a slot. **Devanagari kinetic captions animate per AKSHARA**, and a mixed
 Hinglish line renders whole because a split layout picks a font per unit — the
-gap `feature-spec.md` §4.5 called the wedge. The colour fields are
-reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
-none of them. Export now
+gap `feature-spec.md` §4.5 called the wedge. **Colour management is real now, in part**: a declared working
+space, delivery space and bit depth are actual zscale filters, and a source
+tagged HLG/PQ — or S-Log3/V-Log/C-Log3, decoded from the published curves into
+generated 1-D LUTs — is transformed on the way in. **Linear blending is NOT
+wired**: the filters are right and measured (192 vs 126) but the ffmpeg
+compositor forces every layer to `yuva444p` before overlaying, so it waits for
+the wgpu path and every export says so. A document that declares nothing gets
+no transform at all, which is why the 17 golden cases did not move. Export now
 reaches a professional pipeline: **ProRes, DNxHR, lossless Animation and ALPHA**
 (ProRes 4444, qtrle, VP9-in-WebM) beside the delivery encoders. **Source timecode** is read at import, offset per clip, written into every
 export and drawable as a burn-in, drop frame included. A moved drive is recoverable rather than fatal: media reports `online`, a missing file renders a
@@ -474,7 +479,7 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 | `docs/engineering/media.md` | Offline media, the MEDIA OFFLINE card, candidate search and `relink_media` |
 | `docs/engineering/timeline.md` | Timeline grammar, markers, three-point, nesting, **multicam** (waveform sync, angle groups, switching) |
 | `docs/engineering/animation.md` · `motion.md` | Keyframes, shape layers, text animators, and **the rig** (control effects + parameter links) |
-| `docs/engineering/color.md` | Lumetri sections and Ultra Key, deviation by deviation |
+| `docs/engineering/color.md` | Lumetri sections, Ultra Key, and **colour management** — what the pipeline does and what it still cannot |
 | `docs/engineering/interchange.md` · `templates.md` · `audio.md` | OTIO, subtitles, `.sgt`, ducking, and **the mixer** (faders, pan, track fx, buses) |
 | `docs/engineering/ai-jobs.md` | The AI CLI contract and the backends |
 | `docs/engineering/rust-path.md` · `engine-rs/README.md` | The fast path: routing rules and the compositor |
