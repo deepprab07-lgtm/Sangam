@@ -214,3 +214,48 @@ cd ai-worker; $env:PYTHONPATH="src"; python -m pytest -q
 
 `pnpm -r test`, `node goldens/run.mjs` and `cargo test` are the same on every
 platform.
+
+`pytest` is not a dependency of the worker itself — `python -m pip install pytest`
+if `python -m pytest` reports no such module.
+
+## 8. The Rust engine on Windows (optional)
+
+Nothing in the app needs this: `engine-rs` is the Phase-2 performance path, and
+the TypeScript engine is what runs. Skip it unless you are working on the Rust
+side. It is written down because getting there took four wrong turns, each of
+which fails in a way that does not name its own cause.
+
+```powershell
+winget install Rustlang.Rustup
+winget install pkgconf.pkgconf
+winget install BtbN.FFmpeg.LGPL.Shared.6.1
+winget install LLVM.LLVM --version 17.0.6
+```
+
+Then, once (they persist for new terminals):
+
+```powershell
+$ff = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BtbN.FFmpeg.LGPL.Shared.6.1_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-n6.1.3-win64-lgpl-shared-6.1"
+[Environment]::SetEnvironmentVariable('PKG_CONFIG_PATH', "$ff\lib\pkgconfig", 'User')
+[Environment]::SetEnvironmentVariable('LIBCLANG_PATH', 'C:\Program Files\LLVM\bin', 'User')
+```
+
+Four things about that list are load-bearing:
+
+- **FFmpeg 6.x, not the 8.x you already have.** `ffmpeg-next 6.1` tracks the
+  libav\* ABI of FFmpeg 6. The build needs headers and import libs, which the
+  ordinary `Gyan.FFmpeg` package does not ship — hence a *shared* build.
+- **The LGPL variant, not GPL.** Doc 02 §7 bans GPL from anything shippable, and
+  linking is exactly the case it is about. BtbN publishes both; take `LGPL`.
+- **LLVM 17, not the latest.** `ffmpeg-sys-next` uses bindgen 0.64 (2023). With
+  libclang 22 it silently emits every FFmpeg struct as opaque — `AVFormatContext`
+  becomes `{ _address: u8 }` — and the build dies in ffmpeg-next with dozens of
+  `E0609 no field on type` errors that read like a broken crate rather than a
+  broken toolchain. Nothing warns you; clang parses the headers fine on its own.
+- **Keep the FFmpeg 8 bin ahead of the 6.1 bin on PATH.** The two are both needed
+  and they are needed for different things: the test harness *spawns* `ffmpeg` to
+  make its fixtures with `-c:v libx264`, which the LGPL build deliberately does
+  not have, while the compiled engine *links* against 6.1's DLLs. Their sonames
+  differ (`avcodec-62` vs `avcodec-60`), so both can sit on PATH — but if 6.1
+  comes first, every fixture fails with `test media generation failed: a.mp4`.
+  winget appends, so the default order is already right.

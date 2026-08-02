@@ -5,6 +5,9 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+# setuptools metadata from `pip install -e ai-worker`, the documented way to
+# get the AI worker onto a dev machine (docs/getting-started.md section 5).
+*.egg-info/
 cache/
 goldens/out/
 *.log
