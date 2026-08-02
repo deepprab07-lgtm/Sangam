@@ -1736,7 +1736,11 @@ export class FfmpegRenderer implements Renderer {
     // decision about a document, and counting it would drown the trace.
     if (process.env['SANGAM_RUST_FRAMES'] !== '1') return null;
     const service = sharedRustFrames();
-    if (!service.available()) return null;
+    // Traced, unlike the switch above: the switch being off is a choice, but
+    // the switch being ON with no binary is a surprise, and it used to be a
+    // silent one. On Windows it was silent AND permanent, because the path
+    // being looked for had no `.exe` on it.
+    if (!service.available()) return declineRust(`no service binary at ${service.binary}`);
 
     const caps = await service.capabilities();
     if (caps === null) return declineRust('service did not answer capabilities');

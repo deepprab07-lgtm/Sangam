@@ -21,10 +21,20 @@ import { promisify } from 'node:util';
 import { activeSequence, emptyDocument, rt, type Effect, type SangamDocument } from '@sangam/formats';
 import { FfmpegRenderer, resetRustPathTrace, rustPathTrace } from '../src/render/ffmpeg.js';
 import { encodePngRgb24 } from '../src/render/png.js';
-import { MILESTONE_2_CAPABILITIES, RustFrameService } from '../src/render/rust-frames.js';
+import {
+  closeSharedRustFrames,
+  MILESTONE_2_CAPABILITIES,
+  RUST_FRAMES_BIN,
+  RustFrameService,
+} from '../src/render/rust-frames.js';
 
 const execFileAsync = promisify(execFile);
-const BINARY = join(__dirname, '..', '..', 'engine-rs', 'target', 'release', 'sangam-frames');
+// Through the product's own constant, not a second spelling of it. Hard-coding
+// `sangam-frames` here meant that on Windows, where cargo writes
+// `sangam-frames.exe`, every gate below was false with a built binary sitting
+// right there — eleven routing tests skipped themselves and the suite still
+// reported green.
+const BINARY = join(__dirname, '..', '..', 'engine-rs', 'target', 'release', RUST_FRAMES_BIN);
 
 let mediaDir: string;
 let redMp4: string;
@@ -73,6 +83,11 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  // Close the service FIRST. It holds a decoder open on whatever it was asked
+  // to render, and Windows will not unlink an open file — so on the platform
+  // that ships, removing the media directory threw EBUSY and failed the whole
+  // suite after every test in it had passed.
+  await closeSharedRustFrames();
   await rm(mediaDir, { recursive: true, force: true });
 });
 

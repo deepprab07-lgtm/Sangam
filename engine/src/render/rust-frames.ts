@@ -164,10 +164,18 @@ function unref(stream: unknown): void {
   (stream as Refable).unref?.();
 }
 
+/** Cargo appends `.exe` on Windows; nothing else does. */
+export const RUST_FRAMES_BIN = `sangam-frames${process.platform === 'win32' ? '.exe' : ''}`;
+
 function defaultBinaryPath(): string {
   // engine/src/render/ → repo root → engine-rs/target/release.
+  //
+  // The suffix is not cosmetic. Without it `available()` is an existsSync on a
+  // filename cargo never writes, so on Windows — the ONLY shipping platform —
+  // a binary that had just built and passed its own 45 tests was invisible,
+  // `SANGAM_RUST_FRAMES=1` did nothing, and it said nothing while doing it.
   const here = dirname(fileURLToPath(import.meta.url));
-  return join(here, '..', '..', '..', 'engine-rs', 'target', 'release', 'sangam-frames');
+  return join(here, '..', '..', '..', 'engine-rs', 'target', 'release', RUST_FRAMES_BIN);
 }
 
 export class RustFrameService {
@@ -189,6 +197,11 @@ export class RustFrameService {
 
   constructor(binaryPath?: string) {
     this.binaryPath = binaryPath ?? process.env['SANGAM_RUST_FRAMES_BIN'] ?? defaultBinaryPath();
+  }
+
+  /** Where this instance will look — named in the decline so it is diagnosable. */
+  get binary(): string {
+    return this.binaryPath;
   }
 
   available(): boolean {
@@ -380,6 +393,28 @@ export class RustFrameService {
     this.child = null;
     this.caps = null;
   }
+
+  /**
+   * Close and wait for the process to really be gone.
+   *
+   * `close()` kills and returns; the child is still exiting. That is harmless
+   * on POSIX, where unlinking a file someone still has open is allowed, and it
+   * is not harmless on Windows, where the media stays LOCKED until the last
+   * handle closes — so a caller that deletes the file it just rendered gets
+   * `EBUSY` on the platform that ships and nothing anywhere else.
+   */
+  async closeAndWait(): Promise<void> {
+    const child = this.child;
+    this.close();
+    if (child === null || child.exitCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const done = (): void => resolve();
+      child.once('exit', done);
+      child.once('error', done);
+      // Never hang a teardown on a process that will not die.
+      setTimeout(done, 5000).unref?.();
+    });
+  }
 }
 
 /** Shared lazy singleton — one service process per renderer process. */
@@ -388,4 +423,19 @@ let shared: RustFrameService | null = null;
 export function sharedRustFrames(): RustFrameService {
   if (shared === null) shared = new RustFrameService();
   return shared;
+}
+
+/**
+ * Stop the shared service and forget it.
+ *
+ * Tests need this on Windows and not on Linux, which is why it did not exist:
+ * the service keeps decoders open on the media it was asked about, and Windows
+ * refuses to unlink an open file, so tearing down a temp media directory threw
+ * `EBUSY` while POSIX quietly allowed it. Production has no use for it — the
+ * process exiting is the close.
+ */
+export async function closeSharedRustFrames(): Promise<void> {
+  const svc = shared;
+  shared = null;
+  await svc?.closeAndWait();
 }
