@@ -80,13 +80,12 @@ def collect() -> dict[str, Any]:
         advice.append(
             f"onnxruntime-gpu lists CUDAExecutionProvider but could NOT load its CUDA libraries ({missing}) — "
             "inference will fall back to the CPU. The provider list reflects how the wheel was built, not what "
-            "this machine has. Install the matching NVIDIA CUDA runtime and cuDNN "
-            "(https://onnxruntime.ai/docs/install/#cuda-and-cudnn), or get them as wheels — this exact line "
-            "took an RTX 5070 from cpu to cuda: "
-            "python -m pip install nvidia-cuda-runtime nvidia-cublas nvidia-cufft nvidia-cudnn-cu13 "
-            "(the cuda-runtime/cublas/cufft packages are UNSUFFIXED now; the older -cu13 spellings are "
-            "deprecated and fail to build, while plain 'nvidia-cudnn' is a placeholder needing NVIDIA's "
-            "private index — only cuDNN still carries the -cuXX suffix)"
+            "this machine has. Install the CUDA libraries THIS onnxruntime build asks for, which it declares "
+            'itself: python -m pip install "onnxruntime-gpu[cuda,cudnn]" — let it choose the versions rather '
+            "than naming NVIDIA packages by hand, because the majors have to agree (a cuDNN wheel built for "
+            "CUDA 12 will pull in cublasLt64_12 and hard-crash a CUDA 13 runtime) and both cuDNN wheels unpack "
+            "to the same nvidia/cudnn/bin, so uninstalling one deletes the other's DLLs. Full reference: "
+            "https://onnxruntime.ai/docs/install/#cuda-and-cudnn"
         )
     if not available:
         advice.append('rembg missing in THIS interpreter: python -m pip install "rembg[gpu]"')

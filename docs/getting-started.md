@@ -180,6 +180,28 @@ python -m pip uninstall -y onnxruntime onnxruntime-gpu
 python -m pip install onnxruntime-gpu
 ```
 
+**The second**: `onnxruntime-gpu` alone does not bring the CUDA libraries, and
+without them it still *lists* `CUDAExecutionProvider` — that list says how the
+wheel was built, not what your machine can load — while every inference quietly
+runs on the CPU. Install the extras it declares:
+
+```powershell
+python -m pip install "onnxruntime-gpu[cuda,cudnn]"
+```
+
+Let pip pick those versions instead of naming NVIDIA packages yourself. The
+CUDA majors have to agree: a cuDNN wheel built for CUDA 12 drags in
+`cublasLt64_12` and hard-crashes a CUDA 13 runtime, and because both cuDNN
+wheels unpack to the same `nvidia/cudnn/bin`, uninstalling one deletes the
+other's DLLs. `sangam_ai.doctor` names any library that failed to load on a
+`dll:` line and will not report `cuda` while one has.
+
+One caveat worth knowing on a machine that also runs background removal:
+`rembg` pulls in `numba` via `pymatting`, which refuses NumPy 2.5 or newer. If
+`import rembg` starts failing after an unrelated upgrade, `pip install
+"numpy<2.5"` is the fix — and `doctor` will have already told you rembg is not
+importable in that interpreter.
+
 ## 6. Troubleshooting
 
 | Symptom | Cause and fix |
