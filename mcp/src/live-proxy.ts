@@ -592,6 +592,24 @@ export function createLiveProxyServer(connectUrl: string): McpServer {
   );
 
   server.registerTool(
+    'analyze_sync',
+    {
+      description:
+        'MULTICAM SYNC BY EAR: line up several recordings of the same moment and return where each ' +
+        'one goes. No timecode needed — it correlates energy envelopes, so different microphones ' +
+        'and levels still agree. The FIRST media id is the reference and sits at 0; a NEGATIVE ' +
+        'offset means that camera was already rolling. Low-confidence angles are named in ' +
+        '`warnings`. Changes nothing: feed the offsets to apply_edits { op: "create_multicam" }.',
+      inputSchema: {
+        mediaIds: z.array(z.string()).min(2).describe('Two or more media ids; the first is the reference.'),
+        maxSeconds: z.number().min(1).optional().describe('Seconds of each file to listen to (default 600).'),
+        maxOffsetSeconds: z.number().min(0).optional().describe('Rule out offsets bigger than this.'),
+      },
+    },
+    (args) => call('analyze_sync', args),
+  );
+
+  server.registerTool(
     'describe_capabilities',
     {
       description:

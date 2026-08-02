@@ -31,6 +31,7 @@ import {
   mul,
   nestDepthBelow,
   nestHeightAbove,
+  nestedSequenceOfClip,
   nestedSequenceOfMedia,
   nestingPath,
   newSequenceId,
@@ -91,6 +92,57 @@ import { duckCurve, DUCK_DEFAULTS, MAX_GAIN_DB, MIN_GAIN_DB, type DuckOptions } 
 import { applyTemplate, TemplateError } from './template.js';
 
 export type EditOp =
+  | {
+      /**
+       * MULTICAM: group synced angles into one editable clip
+       * (feature-spec §12.4, "the largest editorial absence").
+       *
+       * Builds a GROUP SEQUENCE — one video track per angle, each carrying
+       * that camera's picture, plus one audio track per angle with only the
+       * chosen one unmuted — and drops a nested clip of it onto `track`.
+       * Switching angles is then `set_multicam_angle`, and cutting to a new
+       * angle is the razor that already exists plus a number.
+       *
+       * OFFSETS ARE GIVEN, not discovered. Waveform sync reads files, and an
+       * op is pure and synchronous; `analyze_sync` does the listening and
+       * hands the answer here. That split is also what lets a user sync by
+       * hand, by timecode, or by a slate they clapped themselves.
+       */
+      op: 'create_multicam';
+      opId?: string;
+      /** Media ids, one per angle. The FIRST is the reference. */
+      angles: string[];
+      /**
+       * Seconds each angle sits at relative to the reference, same order and
+       * length as `angles`. Negative is allowed (that camera was already
+       * rolling); the whole set is rebased so the earliest starts at 0.
+       * Omit for "they all started together".
+       */
+      offsets?: RationalTime[];
+      /** Where the grouped clip lands. Must be a VIDEO track. */
+      track: string;
+      /** Timeline position of the grouped clip. Default 0. */
+      start?: RationalTime;
+      /** Name for the group sequence. Default "Multicam". */
+      name?: string;
+      /** Which angle's sound plays, 0-based. Default 0 (the reference). */
+      audioAngle?: number;
+    }
+  | {
+      /**
+       * Switch which camera a multicam clip shows.
+       *
+       * With `at`, it RAZORS at that time first and switches only the second
+       * half — which is what "cut to camera 2 here" means, and why live
+       * switching needs no new machinery: it is this op once per cut.
+       */
+      op: 'set_multicam_angle';
+      opId?: string;
+      clip: string;
+      angle: number;
+      /** Sequence time to cut at; omit to change the whole clip. */
+      at?: RationalTime;
+    }
   | {
       op: 'add_track';
       opId?: string;
@@ -1870,6 +1922,144 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       const id = addVirtualClip(doc, track, media.id, op.start, dur, []);
       doc.clips[id]!.in = inPoint;
       result.created.push(id);
+      return result;
+    }
+
+    case 'create_multicam': {
+      const outerTrack = getTrack(doc, op.track);
+      assertUnlocked(outerTrack);
+      if (outerTrack.kind !== 'video') {
+        fail(
+          'edit.kind_mismatch',
+          `/tracks/${outerTrack.id}`,
+          'a multicam group carries picture and sound and goes on a video track',
+        );
+      }
+      const angleIds = [...op.angles];
+      if (angleIds.length < 2) {
+        fail('multicam.too_few', '/clips', 'a multicam group needs at least two angles');
+      }
+      if (new Set(angleIds).size !== angleIds.length) {
+        // The same file twice is not two cameras; it is a mistake that would
+        // render as an angle that never changes anything.
+        fail('multicam.duplicate_angle', '/clips', 'the same media appears twice in the angle list');
+      }
+      const offsets = op.offsets ?? angleIds.map(() => ZERO);
+      if (offsets.length !== angleIds.length) {
+        fail(
+          'multicam.offset_mismatch',
+          '/clips',
+          `${angleIds.length} angles but ${offsets.length} offsets — they are positional`,
+        );
+      }
+      const audioAngle = op.audioAngle ?? 0;
+      if (!Number.isInteger(audioAngle) || audioAngle < 0 || audioAngle >= angleIds.length) {
+        fail(
+          'multicam.bad_angle',
+          '/clips',
+          `audioAngle ${audioAngle} is outside 0..${angleIds.length - 1}`,
+        );
+      }
+      for (const id of angleIds) {
+        const media = doc.media[id];
+        if (!media) fail('ref.missing_media', `/media/${id}`, `media ${id} does not exist`);
+        if (media!.kind === 'sequence') {
+          fail('multicam.nested_angle', `/media/${id}`, 'an angle is footage, not another sequence');
+        }
+      }
+
+      // Rebase so the earliest angle starts at 0. Clamping a negative offset
+      // to zero instead would silently destroy the sync that was just found.
+      let earliest = offsets[0]!;
+      for (const o of offsets) if (cmp(o, earliest) < 0) earliest = o;
+
+      const outer = getSequence(doc);
+      const groupId = newSequenceId();
+      const baseName = (op.name ?? 'Multicam').trim() || 'Multicam';
+      let name = baseName;
+      for (let n = 2; allSequences(doc).some((sq) => sq.name.toLowerCase() === name.toLowerCase()); n++) {
+        name = `${baseName} ${n}`;
+      }
+      const group: Sequence = {
+        id: groupId,
+        name,
+        settings: { ...outer.settings },
+        tracks: [],
+        captionTracks: [],
+      };
+      doc.sequences[groupId] = group;
+      result.created.push(groupId);
+
+      // One VIDEO track per angle (the picture), then one AUDIO track per
+      // angle (its sound), all muted but the chosen one. Which angle is heard
+      // is therefore an ordinary track mute — visible in the timeline and
+      // editable by hand — rather than a second field that could disagree.
+      angleIds.forEach((mediaId, i) => {
+        const media = doc.media[mediaId]!;
+        const at = sub(offsets[i]!, earliest);
+        const vTrack = createTrack(group, 'video', `Cam ${i + 1}`);
+        const dur = naturalDuration(doc, media);
+        const vClip = addVirtualClip(doc, vTrack, mediaId, at, dur, []);
+        doc.clips[vClip]!.streams = 'video';
+        if (media.hasAudio) {
+          const aTrack = createTrack(group, 'audio', `Cam ${i + 1} audio`);
+          aTrack.muted = i !== audioAngle;
+          const aClip = addVirtualClip(doc, aTrack, mediaId, at, dur, []);
+          doc.clips[aClip]!.streams = 'audio';
+        }
+      });
+      if (!angleIds.some((id) => doc.media[id]!.hasAudio)) {
+        result.warnings.push(
+          'no angle carries audio, so this group is silent and nothing could have been synced by sound',
+        );
+      }
+
+      const media = ensureNestMedia(doc, groupId, result);
+      assertNestPlaceable(doc, outerTrack, media);
+      const start = op.start ?? ZERO;
+      const groupDur = sequenceDuration(doc, group);
+      assertNoOverlap(doc, outerTrack, start, groupDur);
+      const clipId = addVirtualClip(doc, outerTrack, media.id, start, groupDur, []);
+      doc.clips[clipId]!.multicam = { angle: 0 };
+      result.created.push(clipId);
+      return result;
+    }
+
+    case 'set_multicam_angle': {
+      const clip = getClip(doc, op.clip);
+      assertClipUnlocked(doc, clip);
+      if (clip.multicam === undefined) {
+        fail(
+          'multicam.not_a_group',
+          `/clips/${clip.id}`,
+          `${clip.id} is not a multicam clip — create one with create_multicam`,
+        );
+      }
+      const group = nestedSequenceOfClip(doc, clip);
+      const angleCount = group === undefined ? 0 : doc.sequences[group]!.tracks.filter((t) => t.kind === 'video').length;
+      if (!Number.isInteger(op.angle) || op.angle < 0 || op.angle >= angleCount) {
+        fail(
+          'multicam.bad_angle',
+          `/clips/${clip.id}`,
+          `angle ${op.angle} is outside 0..${Math.max(0, angleCount - 1)}`,
+        );
+      }
+      if (op.at === undefined) {
+        clip.multicam = { angle: op.angle };
+        return result;
+      }
+      // "Cut to camera 2 HERE" is a razor plus a number. Reusing split_clip
+      // rather than reimplementing it keeps linked partners, fx and the
+      // in-point arithmetic in one place.
+      const before = new Set(Object.keys(doc.clips));
+      const split = applyOne(doc, { op: 'split_clip', clip: clip.id, at: op.at });
+      result.warnings.push(...split.warnings);
+      const tailId = Object.keys(doc.clips).find((id) => !before.has(id));
+      const tail = tailId === undefined ? undefined : doc.clips[tailId];
+      if (tail === undefined) {
+        fail('multicam.split_failed', `/clips/${clip.id}`, 'the cut produced no second half');
+      }
+      tail!.multicam = { angle: op.angle };
       return result;
     }
 

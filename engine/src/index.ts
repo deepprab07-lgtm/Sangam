@@ -171,3 +171,7 @@ export type {
 } from './render/color-match.js';
 
 export { RigError, applyLinks, controlEffects, controlLabel, controlValue } from './rig.js';
+
+export { ENVELOPE_HZ, SyncError, analyzeSync, audioEnvelope, bestOffset, crossCorrelate } from './sync.js';
+export type { SyncOptions, SyncResult } from './sync.js';
+export { angleCount, multicamView } from './render/multicam.js';

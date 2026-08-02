@@ -1072,6 +1072,47 @@ export function createServer(): McpServer {
   );
 
   server.registerTool(
+    'analyze_sync',
+    {
+      description:
+        'MULTICAM SYNC BY EAR: line up several recordings of the same moment and return where each ' +
+        'one goes. No timecode, no clapperboard — it correlates the energy envelopes, so two ' +
+        'cameras with different microphones and different levels still agree. Returns per angle ' +
+        '{mediaId, offsetSeconds, confidence, analyzedSeconds}: the FIRST media id is the reference ' +
+        'and sits at 0, and a NEGATIVE offset means that camera was already rolling when the ' +
+        'reference started. Confidence above ~4 is a clear match; near 0 means the peak is noise ' +
+        'and the number is a guess — those are named in `warnings` rather than left for you to ' +
+        'notice. It changes NOTHING: feed the offsets to apply_edits { op: "create_multicam" }, ' +
+        'which builds the angle group, and switch cameras with set_multicam_angle.',
+      inputSchema: {
+        mediaIds: z
+          .array(z.string())
+          .min(2)
+          .describe('Two or more media ids. The first is the reference every offset is measured from.'),
+        maxSeconds: z
+          .number()
+          .min(1)
+          .optional()
+          .describe('Seconds of each file to listen to (default 600). Longer is slower and surer.'),
+        maxOffsetSeconds: z
+          .number()
+          .min(0)
+          .optional()
+          .describe(
+            'Rule out offsets bigger than this. Worth setting when you know the cameras started ' +
+              'within a minute of each other — it stops a coincidence a quarter-hour away winning.',
+          ),
+      },
+    },
+    guarded(
+      async (args: { mediaIds: string[]; maxSeconds?: number | undefined; maxOffsetSeconds?: number | undefined }) => {
+        const s = requireSession();
+        return jsonResult(await s.analyzeSync(args));
+      },
+    ),
+  );
+
+  server.registerTool(
     'match_color',
     {
       description:

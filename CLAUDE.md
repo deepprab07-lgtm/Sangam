@@ -320,7 +320,9 @@ export and drawable as a burn-in, drop frame included. A moved drive is recovera
 MEDIA OFFLINE card naming it, and `relink_media` is an undoable op. **Audio has
 a mixer**: track faders in dB, constant-power pan, effects on a whole track,
 and submix buses with cycles refused where a route is set — plus EQ,
-compressor, limiter and pan as LGPL ffmpeg built-ins. Still open
+compressor, limiter and pan as LGPL ffmpeg built-ins. **Multicam is in**: waveform sync by envelope
+correlation, an angle group that is just a nested sequence, and a razor-plus-a-
+number for live switching. Still open
 and structural: **colour management is a FORMAT decision and the only
 unretrofittable one**; nothing stabilises anything; no MXF. **Appendix A of that file
 is the verified inventory of what ships** — read it before calling anything a
@@ -470,7 +472,7 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 | `docs/engineering/rendering.md` | The frame-server contract and the bugs that shipped |
 | `docs/engineering/effects.md` | `.sgfx`: the format, its safety rules, the graph step, the three stages |
 | `docs/engineering/media.md` | Offline media, the MEDIA OFFLINE card, candidate search and `relink_media` |
-| `docs/engineering/timeline.md` | Timeline grammar, markers, three-point, nesting |
+| `docs/engineering/timeline.md` | Timeline grammar, markers, three-point, nesting, **multicam** (waveform sync, angle groups, switching) |
 | `docs/engineering/animation.md` · `motion.md` | Keyframes, shape layers, text animators, and **the rig** (control effects + parameter links) |
 | `docs/engineering/color.md` | Lumetri sections and Ultra Key, deviation by deviation |
 | `docs/engineering/interchange.md` · `templates.md` · `audio.md` | OTIO, subtitles, `.sgt`, ducking, and **the mixer** (faders, pan, track fx, buses) |

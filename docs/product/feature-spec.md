@@ -1266,20 +1266,22 @@ sidecar and burn-in. Everything a professional hand-off needs is missing.
 | Chapter markers in the exported file | Markers exist (Appendix A); carrying them into the container does not | pipeline |
 | Lottie-class vector export | Vector animation to an app or site with no video file. The shape and Skia paths make this reachable, and **neither Adobe app does it natively** | pipeline |
 
-## 12.4 Multicam — the largest editorial absence
+## 12.4 Multicam — ~~the largest editorial absence~~ mostly built
 
 | Gap | What it does | Lands as |
 |---|---|---|
-| Multicam source sequence | Group N angles into one editable clip | op |
-| **Sync by audio waveform** | The workhorse; no timecode needed | tool (job) |
-| Sync by timecode / markers / in-points | The professional path when TC exists | op |
-| Live switching with angle hotkeys | Cut a three-camera interview in one pass | UI |
+| ~~Multicam source sequence~~ **DONE** | `create_multicam` builds a group SEQUENCE — one camera's picture per video track — and drops a nested clip carrying `multicam: { angle }`. Not a new entity: trim, speed, crop, fx, transitions and three-point editing all work on it already | op |
+| ~~**Sync by audio waveform**~~ **DONE** | `analyze_sync` correlates energy ENVELOPES (not samples — two mics in one room share no phase), 10 ms resolution, with a confidence figure and low-confidence angles named rather than hidden | tool |
+| Sync by timecode / markers / in-points | The professional path when TC exists. Offsets can be computed by hand and passed to `create_multicam`; nothing derives them from `startTimecode` yet | op |
+| ~~Live switching~~ **DONE as an op**; hotkeys and a multi-view are UI | `set_multicam_angle { at }` razors and switches the second half, so switching is that op once per cut. What is missing is the multi-view monitor and the 1-9 keys | UI |
 | Merged clips (dual-system audio) | Camera video + recorder audio as one clip | op |
 | Angle replacement after the fact | Change the camera at a cut without re-editing | op |
 
-**Worth doing because an agent is unusually good at it.** Waveform sync is a
-solvable correlation problem, and "cut this interview to whoever is speaking"
-is transcript-plus-diarisation — which §9.1 is already most of the way to.
+**Worth doing because an agent is unusually good at it.** That held: waveform
+sync is a solvable correlation problem and it is solved. *"Cut this interview
+to whoever is speaking"* is transcript-plus-diarisation — which §9.1 is already
+most of the way to — and is now one `set_multicam_angle { at }` per cut, which
+is exactly the shape an agent can drive.
 
 ## 12.5 The editorial verbs still missing
 
@@ -1477,7 +1479,7 @@ stated user, in order:
 | 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |
 | ~~7~~ | ~~**Expression controls**~~ **DONE** | Exactly as cheap as predicted, and it did unblock parametric templates. Zero new tools: one op inside `apply_edits` |
 | 8 | **Variable fonts** + ~~OpenType Devanagari shaping~~ **(shaping half DONE)** | Devanagari animates per akshara and mixed Hinglish renders whole — the wedge half is shipped. Variable-font AXIS animation is still open and is blocked on the render lane, not on effort: `drawtext` exposes no way to set an axis coordinate, and no bundled face is variable, so it belongs with the Skia/Rust text path rather than being faked through named instances |
-| 9 | **Multicam with waveform sync** | Largest editorial absence, and an agent is unusually good at it |
+| ~~9~~ | ~~**Multicam with waveform sync**~~ **DONE** | It was as tractable as predicted. What is left is the switching UI (multi-view + hotkeys), timecode sync, and merged clips |
 | ~~10~~ | ~~**Relink / offline media**~~ **DONE** | A missing file renders a MEDIA OFFLINE card instead of nothing, `list_media` reports `online` and finds candidates in a folder you name, and `relink_media` is an ordinary undoable op |
 | ~~11~~ | ~~**Source timecode**~~ **DONE** | Read at import, offset per clip (`sourceTimecodeIn`), settable on media and sequences, and written into every export. Drop frame included, with an exhaustive round-trip test |
 | ~~12~~ | ~~**Audio submix routing + track volume**~~ **DONE** | Faders, pan, track effects, submix buses, and four of the six processors. What is left of the audio story is meters (needs a playback engine), automation modes, and the repair kit |
@@ -1592,6 +1594,14 @@ with estimate warnings) · `export_captions` (SRT/ASS) · `import_media` ·
 `import_media_from_url` (generated and CC0 stock into the bin) ·
 **`make_proxy`** plus background 720p all-intra proxies · `get_media_thumbnail`
 at a time · Media workspace with thumbnails.
+
+**Multicam**: `analyze_sync` (waveform sync by envelope correlation, with a
+confidence figure and low-confidence angles named), `create_multicam` (an angle
+group as a nested sequence, negative offsets rebased rather than clamped, one
+camera's audio unmuted), and `set_multicam_angle` — with `at`, a razor plus a
+number, which is what live switching is. The export renders one file per
+(group, angle) so two clips of the same group showing different cameras do not
+dedupe into one picture.
 
 ## A.6 Motion and compositing
 

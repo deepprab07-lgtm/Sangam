@@ -246,6 +246,13 @@ export const SANGAM_SCHEMA_V2 = {
             required: ['source', 'mode'],
             additionalProperties: false,
           },
+          /** Multicam: which video track of the nested group renders. */
+          multicam: {
+            type: 'object',
+            properties: { angle: { type: 'integer', minimum: 0 } },
+            required: ['angle'],
+            additionalProperties: false,
+          },
           speed: positiveRationalTime,
           volume: { type: 'number', minimum: 0, maximum: 2 },
           /** Which streams this clip reads; absent = both (see types.ts). */

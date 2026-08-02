@@ -444,6 +444,23 @@ export interface Clip {
    * masks/mattes). The source clip stops compositing on its own.
    */
   trackMatte?: TrackMatte;
+  /**
+   * MULTICAM. Set on a NESTED clip whose inner sequence is an angle group:
+   * one camera's picture per video track, synced. `angle` is the index of the
+   * video track that renders; everything else in the group is hidden.
+   *
+   * Angles are a group SEQUENCE rather than a new entity type, so every tool
+   * that already understands a nest understands a multicam clip — you can open
+   * it, trim inside it, grade one angle, add a caption. Switching an angle is
+   * then one number, and cutting to a new angle is the razor that already
+   * exists plus that number on the second half.
+   *
+   * WHICH ANGLE'S SOUND plays is NOT here: it is the ordinary muted/unmuted
+   * state of the group's audio tracks. One source of truth, visible in the
+   * timeline, editable by hand — a second field naming an audio angle would
+   * have been a copy of it that could disagree.
+   */
+  multicam?: { angle: number };
   /** Playback speed multiplier as a rational (1/1 = normal). */
   speed: RationalTime;
   /** Linear gain 0..2 applied to this clip's audio. */

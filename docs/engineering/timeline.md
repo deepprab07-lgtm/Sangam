@@ -1030,3 +1030,105 @@ knows the picture half has no volume to turn down.
   two ghosts and `Trim -1.50s · 2 clips`, a clamped drag reading `+8.50s ·
   2 clips · limited` with the ghost stopping exactly at the next clip, and
   `add_clip { linkAudio: true }` over HTTP producing the pair (frame inspected).
+
+---
+
+# Multicam
+
+`feature-spec.md` §12.4 — "the largest editorial absence", and worth doing here
+because *"an agent is unusually good at it. Waveform sync is a solvable
+correlation problem."*
+
+Sync: `engine/src/sync.ts`. Rendering: `engine/src/render/multicam.ts`. Ops:
+`create_multicam`, `set_multicam_angle`. Tests: `engine/test/sync.test.ts`,
+`engine/test/multicam.test.ts`.
+
+## A multicam clip is a NEST
+
+No new entity type. The group is a SEQUENCE with one camera's picture per video
+track, synced; the clip is an ordinary nested clip carrying `multicam: { angle }`,
+which names the video track that renders. Everything that already understands a
+nest — trim, speed, crop, fx, blend, transitions, three-point editing, opening
+it to work inside — understands a multicam clip for nothing.
+
+Switching cameras is one number. **Cutting** to a camera is `set_multicam_angle
+{ at }`, which razors with the existing `split_clip` and sets the angle on the
+second half. Live switching is therefore that op once per cut, with no
+switching mode, no separate model and no new undo semantics.
+
+`multicamView(doc, clip)` builds a copy of the document with every video track
+of the group but one muted. Built, never mutated: looking at a frame must not
+edit the project.
+
+## Which camera is HEARD
+
+Not a field. It is the ordinary muted state of the group's audio tracks —
+`create_multicam` unmutes exactly one (`audioAngle`, default the reference) and
+leaves the rest muted. One source of truth, visible in the timeline, editable by
+hand, and impossible to disagree with itself.
+
+It also means **switching video does not switch audio**, which is the right
+default: cutting to the wide shot should not put you on its worse microphone.
+Each angle is placed twice inside the group — its picture with `streams:'video'`
+on a video track, its sound with `streams:'audio'` on an audio track — so three
+cameras in one room do not mix three copies of that room.
+
+## The export dedupe bug this design invites
+
+The export pre-renders each nested sequence once and substitutes the file for
+the nest media. Two clips of the SAME group showing DIFFERENT cameras are the
+same sequence — so a dedupe keyed on sequence id renders one of them and shows
+it in both places, which looks exactly like "switching angles does nothing".
+
+The key is therefore `(sequence, angle)`, each angle gets its own rendered file
+and its own media entry, and the clips showing it are repointed. `multicam.test.ts`
+exports a file with a cut in the middle and reads a pixel on both sides of it.
+
+## Sync by ear
+
+`analyzeSync(paths)` correlates ENERGY ENVELOPES, not samples. Two mics metres
+apart hear different reflections, noise floors and phase; their sample-level
+correlation is a mess of near-equal peaks. What survives is where the loud bits
+are. Decode mono at 8 kHz, rectify, average into 100 Hz envelope frames (10 ms —
+a quarter frame at 24 fps), **mean-subtract** (without it two quiet rooms
+correlate strongly at every offset), then FFT cross-correlate.
+
+The FFT is written out — forty lines, no licence question, no dependency to
+audit forever.
+
+**Confidence** is the peak against the correlation's RMS. Peak-against-second-
+peak was the other candidate and is worse: periodic material (a metronome, a
+music bed) has a legitimate second peak one period away and would score as
+unconfident when it is not. Above ~4 is a clear match. A low-confidence angle is
+REPORTED, never refused — a camera that only caught the tail of the room noise
+can still be right — and `analyze_sync` names it in `warnings`.
+
+**Sign**, derived rather than guessed, because the first implementation had it
+backwards and a symmetry test cannot catch that (−x is symmetric with x):
+`bestOffset` returns `lag = (position in the reference) − (position in this
+angle)`, and the offset IS the lag. A NEGATIVE offset means that camera was
+already rolling when the reference started. `create_multicam` rebases the whole
+set so the earliest lands at 0 — clamping instead would silently destroy the
+sync it was just handed.
+
+Refusals: `sync.too_few` · `sync.no_audio` · `sync.silent_reference` ·
+`sync.decode_failed`.
+
+## Why sync is a TOOL and grouping is an OP
+
+An op is pure and synchronous; listening to ten minutes of audio is neither. So
+`analyze_sync` reads files and returns numbers, `create_multicam` takes those
+numbers. The split is also what lets a user sync by hand, by a slate they
+clapped, or by timecode — the op does not care where the offsets came from.
+
+That is the 42nd tool, and `mcp.md` says anything past 42 should compound
+first. The slot was taken deliberately: there is no existing tool this is a
+variant of, and folding it into `list_media` (the only near neighbour) would
+make one tool mean two unrelated things.
+
+## What is still missing (§12.4)
+
+Sync by timecode or by markers as an automatic path (the offsets can be
+computed by hand and passed in, but nothing derives them from `startTimecode`
+yet) · merged clips for dual-system audio · replacing an angle's source after
+the fact · a switching UI with angle hotkeys and a multi-view monitor.

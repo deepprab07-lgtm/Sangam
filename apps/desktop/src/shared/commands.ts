@@ -250,6 +250,36 @@ export interface CommandMap {
     result: { pngBase64: string; widthPx: number; heightPx: number };
   };
   /**
+   * MULTICAM SYNC: line up several recordings of the same moment by ear.
+   *
+   * Analysis only — it reads files and returns numbers, and changes nothing.
+   * The grouping is `apply_edits { op: 'create_multicam' }`, which takes these
+   * offsets. That split is deliberate: an op is pure and synchronous, and
+   * listening to ten minutes of audio is neither.
+   */
+  analyze_sync: {
+    args: {
+      /** Media ids, two or more. The first is the reference. */
+      mediaIds: string[];
+      /** Seconds of each file to examine. Default 600. */
+      maxSeconds?: number;
+      /** Ignore offsets larger than this, in seconds. */
+      maxOffsetSeconds?: number;
+    };
+    result: {
+      angles: Array<{
+        mediaId: string;
+        /** Where this angle goes relative to the reference at 0. May be negative. */
+        offsetSeconds: number;
+        /** Peak against the correlation background. >4 is a clear match; ~0 is a guess. */
+        confidence: number;
+        analyzedSeconds: number;
+      }>;
+      /** Named rather than implied — a low-confidence angle is not a failure, it is news. */
+      warnings: string[];
+    };
+  };
+  /**
    * Poster frame for a media item, straight from the source file (cached per
    * media+time+size). This is deliberately NOT a sequence render: the Media
    * workspace browses footage that may not be on the timeline at all.

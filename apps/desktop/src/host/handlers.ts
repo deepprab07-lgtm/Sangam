@@ -39,6 +39,9 @@ import {
   parseSubtitles,
   remapWordsToTimeline,
   SubtitleError,
+  SyncError,
+  analyzeSync,
+  mediaAbsolutePath,
   summarizeTimeline,
   type ColorStats,
   type ContactSheetRequest,
@@ -509,6 +512,54 @@ export function createHandlers(state: HostState): CommandHandlers {
         ...(args.height !== undefined ? { height: args.height } : { height: 64 }),
       });
       return { pngBase64: wave.png.toString('base64'), widthPx: wave.widthPx, heightPx: wave.heightPx };
+    }),
+
+    /**
+     * Waveform sync for multicam. Reads the files, returns offsets, changes
+     * nothing — the grouping is `apply_edits { op: 'create_multicam' }`.
+     */
+    analyze_sync: guarded(async (args: Args<'analyze_sync'>) => {
+      const s = requireSession(state);
+      const ids = Array.isArray(args.mediaIds) ? args.mediaIds : [];
+      if (ids.length < 2) throw new HostError('bad_args', 'analyze_sync needs at least two media ids');
+      const paths: string[] = [];
+      for (const id of ids) {
+        const media = s.store.doc.media[id];
+        if (!media) throw new HostError('not_found', `no media ${id}`);
+        if (!media.hasAudio) {
+          throw new HostError('no_audio', `media ${id} has no audio, so there is nothing to sync on`);
+        }
+        paths.push(mediaAbsolutePath(media, s.directory));
+      }
+      try {
+        const results = await analyzeSync(paths, {
+          ...(args.maxSeconds !== undefined ? { maxSeconds: args.maxSeconds } : {}),
+          ...(args.maxOffsetSeconds !== undefined ? { maxOffsetSeconds: args.maxOffsetSeconds } : {}),
+        });
+        const warnings: string[] = [];
+        const angles = results.map((r, i) => {
+          // A weak match is NOT a failure — a second camera that only caught
+          // the tail of the room noise can still be right — but shipping the
+          // number without saying it is weak is how a silently wrong sync
+          // reaches a timeline.
+          if (i > 0 && r.confidence < 4) {
+            warnings.push(
+              `${ids[i]}: low confidence (${r.confidence.toFixed(1)}) — check this angle by eye, ` +
+                'or give it a longer window with maxSeconds',
+            );
+          }
+          return {
+            mediaId: ids[i]!,
+            offsetSeconds: r.offsetSeconds,
+            confidence: r.confidence === Infinity ? 999 : Number(r.confidence.toFixed(2)),
+            analyzedSeconds: r.analyzedSeconds,
+          };
+        });
+        return { angles, warnings };
+      } catch (err) {
+        if (err instanceof SyncError) throw new HostError(err.code, err.message);
+        throw err;
+      }
     }),
 
     get_media_thumbnail: guarded(async (args: Args<'get_media_thumbnail'>) => {

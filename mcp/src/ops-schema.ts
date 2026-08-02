@@ -62,6 +62,51 @@ const opId = z.string().optional();
 
 export const editOpInput = z.discriminatedUnion('op', [
   z.object({
+    op: z.literal('create_multicam'),
+    opId,
+    angles: z
+      .array(z.string())
+      .min(2)
+      .describe(
+        'Media ids, one per camera. The FIRST is the reference every offset is measured against.',
+      ),
+    offsets: z
+      .array(timeInput)
+      .optional()
+      .describe(
+        'Where each angle sits relative to the reference, same order and length as `angles`. ' +
+          'NEGATIVE means that camera was already rolling when the reference started; the set is ' +
+          'rebased so the earliest lands at 0. Get these from analyze_sync, or supply your own ' +
+          '(a slate, a timecode, a hand-eyed match). Omit for "they all started together".',
+      ),
+    track: z.string().describe('A VIDEO track — a multicam group carries picture and sound.'),
+    start: timeInput.optional(),
+    name: z.string().optional().describe('Name for the group sequence. Default "Multicam".'),
+    audioAngle: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Which camera is HEARD, 0-based; default the reference. Switching video angles does NOT ' +
+          'switch audio — it is the group’s ordinary track mutes, so a cutaway does not put you ' +
+          'on a worse microphone.',
+      ),
+  }),
+  z.object({
+    op: z.literal('set_multicam_angle'),
+    opId,
+    clip: z.string(),
+    angle: z.number().int().min(0).describe('0-based camera index.'),
+    at: timeInput
+      .optional()
+      .describe(
+        'Sequence time to CUT at: the clip is razored there and only the second half changes ' +
+          'camera. That is what live switching is — this op once per cut. Omit to change the ' +
+          'whole clip.',
+      ),
+  }),
+  z.object({
     op: z.literal('add_track'),
     opId,
     kind: z.enum(['video', 'audio']),
@@ -645,6 +690,29 @@ export type EditOpInput = z.infer<typeof editOpInput>;
 
 export function toEditOp(input: EditOpInput): EditOp {
   switch (input.op) {
+    case 'create_multicam': {
+      const out: Extract<EditOp, { op: 'create_multicam' }> = {
+        op: 'create_multicam',
+        angles: input.angles,
+        track: input.track,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.offsets !== undefined) out.offsets = input.offsets.map(toRational);
+      if (input.start !== undefined) out.start = toRational(input.start);
+      if (input.name !== undefined) out.name = input.name;
+      if (input.audioAngle !== undefined) out.audioAngle = input.audioAngle;
+      return out;
+    }
+    case 'set_multicam_angle': {
+      const out: Extract<EditOp, { op: 'set_multicam_angle' }> = {
+        op: 'set_multicam_angle',
+        clip: input.clip,
+        angle: input.angle,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.at !== undefined) out.at = toRational(input.at);
+      return out;
+    }
     case 'add_track': {
       const out: Extract<EditOp, { op: 'add_track' }> = { op: 'add_track', kind: input.kind };
       if (input.opId !== undefined) out.opId = input.opId;

@@ -1438,3 +1438,52 @@ changelog written from commit subjects would lose.
   - Zero new tools: fields on `set_track_props`, a flag on `add_track`.
   - 1332 TS tests (102 formats + 620 engine + 129 mcp + 481 desktop, 1 skipped)
     + 17 golden cases.
+
+- **2026-08-02 (multicam): waveform sync, angle groups, and the cut.**
+  `feature-spec.md` build-order #9 and §12.4's "the largest editorial absence",
+  taken on for the reason the spec gives: *"Worth doing because an agent is
+  unusually good at it. Waveform sync is a solvable correlation problem."*
+  - **A multicam clip is a NEST**, not a new entity. The group is a sequence
+    with one camera's picture per video track; `multicam: { angle }` on the
+    nested clip names the track that renders. Trim, speed, crop, fx, blend,
+    transitions, three-point editing and opening it to work inside all came
+    for free, and that is most of the argument for the design.
+  - **Live switching needed no switching mode.** `set_multicam_angle { at }`
+    razors with the existing `split_clip` and sets the angle on the second
+    half, so cutting a three-camera interview is that op once per cut — the
+    exact shape an agent can drive.
+  - **Which camera is HEARD is not a field**, it is the group's ordinary audio
+    track mutes. One source of truth, visible in the timeline, and it means
+    switching video does NOT switch audio — cutting to the wide shot must not
+    put you on its worse microphone. Each angle is placed twice inside the
+    group (picture `streams:'video'`, sound `streams:'audio'`), so three
+    cameras in one room do not mix three copies of that room.
+  - **The export dedupe bug the design invites, and the fix.** Nests are
+    pre-rendered once per sequence and substituted; two clips of the SAME group
+    showing different cameras are the same sequence, so the dedupe would render
+    one and show it twice — indistinguishable from "the angle switch does
+    nothing". The key is now `(sequence, angle)`. The test exports a file with
+    a cut in it and reads a pixel on both sides.
+  - **Sync correlates ENERGY ENVELOPES, not samples.** Two mics metres apart
+    share no phase, no noise floor and no reflections; their sample-level
+    correlation is a mess of near-equal peaks. Where the loud bits are survives
+    all of it. Mono at 8 kHz → rectify → 100 Hz envelope (10 ms, a quarter
+    frame at 24 fps) → mean-subtract (without it two quiet rooms correlate at
+    every offset) → FFT cross-correlation. The FFT is written out: forty lines,
+    no licence question, no dependency to audit forever.
+  - **Confidence is the peak against the correlation's RMS**, deliberately not
+    against the second peak — periodic material has a legitimate second peak
+    one period away and would score as unconfident when it is not. A weak angle
+    is REPORTED, never refused.
+  - **The sign was wrong first**, and a symmetry test cannot catch that (−x is
+    symmetric with x). Fixed by deriving it by hand and pinning it with an
+    absolute case: `lag = (position in the reference) − (position in this
+    angle)`, and a NEGATIVE offset means that camera was already rolling.
+    `create_multicam` rebases rather than clamping, because clamping would
+    silently destroy the sync it was handed.
+  - **`analyze_sync` is the 42nd tool**, taken deliberately and written down in
+    `mcp.md`: analysis reads files and returns numbers, grouping is a pure op,
+    and there is no existing tool this is a variant of. The next addition must
+    compound.
+  - 1352 TS tests (102 formats + 640 engine + 129 mcp + 481 desktop, 1 skipped)
+    + 17 golden cases.

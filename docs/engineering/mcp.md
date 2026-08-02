@@ -296,6 +296,18 @@ cheaper and still unclaimed: fold `get_clip` into `get_timeline` behind a
 At 45 this stops being a judgement call. Anything past 42 should compound
 first.
 
+**`analyze_sync` took the 42nd slot**, and the reasoning is on record for the
+same reason `import_captions`' was. Multicam sync reads files and returns
+numbers; the GROUPING is an op (`create_multicam`), because an op is pure and
+synchronous and listening to ten minutes of audio is neither. There is no
+existing tool this is a variant of, and the only near neighbour — `list_media`,
+which already gained `searchDir` for relink — would end up meaning two
+unrelated things. The rest of multicam added nothing: angle groups and live
+switching are two ops inside `apply_edits`, and the angle shows up as a field on
+the clip in `get_timeline`. **The next addition must compound**; the cheap
+candidate named above (fold `get_clip` into `get_timeline` behind a `clipId`
+filter) is still unclaimed.
+
 **Nesting (multi-sequence) landed with ZERO new tools** — the clearest case yet
 for the pattern above. A project now holds many timelines, and:
 

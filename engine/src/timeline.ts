@@ -25,6 +25,7 @@ import {
   type Track,
   type TransitionKind,
 } from '@sangam/formats';
+import { angleCount } from './render/multicam.js';
 
 /**
  * How long one sequence runs: the last clip end on ITS tracks (not every clip
@@ -279,6 +280,8 @@ export interface TimelineSummary {
       durationSeconds: number;
       inSeconds: number;
       speed: string;
+      /** Present only on a multicam clip: the showing angle and the total. */
+      multicam?: { angle: number; angles: number };
       hasCrop: boolean;
       /** Present when hasCrop — the full params, so UIs can edit in place. */
       crop?: CropParams;
@@ -454,6 +457,12 @@ export function summarizeTimeline(
           inSeconds: toSeconds(clip.in),
           speed: `${clip.speed.num}/${clip.speed.den}`,
           hasCrop: clip.crop !== undefined,
+          // MULTICAM: which camera this clip is showing, and how many there
+          // are. Both, because "angle 2" means nothing without the count —
+          // and a clip that is a group at all is invisible otherwise.
+          ...(clip.multicam !== undefined
+            ? { multicam: { angle: clip.multicam.angle, angles: angleCount(doc, clip) } }
+            : {}),
           ...(clip.crop !== undefined ? { crop: clip.crop } : {}),
           // Both halves of a matte pairing, because each one on its own is a
           // clip whose picture does not match its parameters. `trackMatte`

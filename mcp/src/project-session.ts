@@ -32,6 +32,7 @@ import {
   type ExportRequest,
   type ExportResult,
   type OtioDrop,
+  analyzeSync,
 } from '@sangam/engine';
 import {
   activeSequence,
@@ -574,6 +575,58 @@ export class ProjectSession {
    * take clips. Rendered from the source file over the clip's source range and
    * cached per media+range+size.
    */
+  /**
+   * MULTICAM SYNC. Analysis only — it reads files and returns numbers; the
+   * grouping is `apply_edits { op: 'create_multicam' }`, which takes them.
+   *
+   * A LOW-CONFIDENCE angle is reported, not refused: a second camera that only
+   * caught the tail of the room noise can still be right, and an editor who is
+   * told "check this one by eye" is better served than one handed a silent
+   * failure or a confident lie.
+   */
+  async analyzeSync(req: {
+    mediaIds: string[];
+    maxSeconds?: number | undefined;
+    maxOffsetSeconds?: number | undefined;
+  }): Promise<{
+    angles: Array<{ mediaId: string; offsetSeconds: number; confidence: number; analyzedSeconds: number }>;
+    warnings: string[];
+  }> {
+    const ids = req.mediaIds ?? [];
+    if (ids.length < 2) {
+      throw new MediaVisionError('bad_args', 'analyze_sync needs at least two media ids');
+    }
+    const paths: string[] = [];
+    for (const id of ids) {
+      const item = this.store.doc.media[id];
+      if (!item) throw new MediaVisionError('not_found', `no media ${id}`);
+      if (!item.hasAudio) {
+        throw new MediaVisionError('no_audio', `media ${id} has no audio, so there is nothing to sync on`);
+      }
+      paths.push(this.resolveMediaPath(item));
+    }
+    const results = await analyzeSync(paths, {
+      ...(req.maxSeconds !== undefined ? { maxSeconds: req.maxSeconds } : {}),
+      ...(req.maxOffsetSeconds !== undefined ? { maxOffsetSeconds: req.maxOffsetSeconds } : {}),
+    });
+    const warnings: string[] = [];
+    const angles = results.map((r, i) => {
+      if (i > 0 && r.confidence < 4) {
+        warnings.push(
+          `${ids[i]}: low confidence (${r.confidence.toFixed(1)}) — check this angle by eye, or ` +
+            'give it a longer window with maxSeconds',
+        );
+      }
+      return {
+        mediaId: ids[i]!,
+        offsetSeconds: r.offsetSeconds,
+        confidence: r.confidence === Infinity ? 999 : Number(r.confidence.toFixed(2)),
+        analyzedSeconds: r.analyzedSeconds,
+      };
+    });
+    return { angles, warnings };
+  }
+
   async waveformImage(req: WaveformRequest): Promise<WaveformResult> {
     const { item, mediaId, clip, from, to } = this.resolveSourceRange(req);
     if (!item.hasAudio) {

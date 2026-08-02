@@ -118,6 +118,7 @@ function dumpFilters(where: string, filters: string[]): void {
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { mediaOnline, sourceTimecodeAt } from '../media-link.js';
 import { applyLinks } from '../rig.js';
+import { multicamView } from './multicam.js';
 import {
   audioEffectSteps,
   isAudioEffect,
@@ -1951,7 +1952,10 @@ export class FfmpegRenderer implements Renderer {
         }
         const sourceAt = sourceTimeAt(clip, nestAt);
         const path = join(tmp, `nest-${clip.id}-${sourceAt.num}_${sourceAt.den}.png`);
-        const frame = await this.renderFrame(doc, {
+        // A MULTICAM clip is a nest with all but one angle hidden. The view is
+        // built per clip, so two clips of the same group showing different
+        // cameras each render their own.
+        const frame = await this.renderFrame(multicamView(doc, clip), {
           at: sourceAt.num < 0 ? rt(0, 1) : sourceAt,
           sequence: inner.id,
           width: inner.settings.width,
@@ -2388,16 +2392,29 @@ export class FfmpegRenderer implements Renderer {
     // and no encode. See docs/engineering/timeline.md § Nesting.
     const nestWarnings: string[] = [];
     let exportDoc = doc;
-    const nestedIds = new Set<string>();
+    /*
+     * Nests to pre-render, keyed by (sequence, angle).
+     *
+     * The angle is part of the key because two multicam clips of the SAME
+     * group showing different cameras are two different pictures. Without it
+     * the dedupe would render one of them and both clips would show it —
+     * a bug that looks exactly like "the angle switch does nothing".
+     */
+    const nestJobs = new Map<string, { sequence: string; angle: number | undefined; clips: string[] }>();
     for (const track of seq.tracks) {
       for (const cid of track.clips) {
         const clip = doc.clips[cid];
         if (!clip) continue;
         const nested = nestedSequenceOfMedia(doc.media[clip.media]);
-        if (nested !== undefined) nestedIds.add(nested);
+        if (nested === undefined) continue;
+        const angle = clip.multicam?.angle;
+        const key = `${nested}#${angle ?? ''}`;
+        const job = nestJobs.get(key) ?? { sequence: nested, angle, clips: [] };
+        job.clips.push(cid);
+        nestJobs.set(key, job);
       }
     }
-    if (nestedIds.size > 0) {
+    if (nestJobs.size > 0) {
       if (nestDepth + 1 > MAX_NEST_DEPTH) {
         throw new RenderError(
           'render.bad_params',
@@ -2405,7 +2422,10 @@ export class FfmpegRenderer implements Renderer {
         );
       }
       const media = { ...doc.media };
-      for (const nested of [...nestedIds].sort()) {
+      const clips = { ...doc.clips };
+      for (const key of [...nestJobs.keys()].sort()) {
+        const job = nestJobs.get(key)!;
+        const nested = job.sequence;
         const inner = doc.sequences[nested];
         if (!inner) {
           throw new RenderError('render.bad_params', `nested sequence ${nested} does not exist`);
@@ -2417,21 +2437,43 @@ export class FfmpegRenderer implements Renderer {
             `nested sequence ${nested} ("${inner.name}") is empty, so it renders nothing`,
           );
         }
-        const path = join(nestScratch, `nest-${nested}.mp4`);
+        const suffix = job.angle === undefined ? '' : `-cam${job.angle}`;
+        const path = join(nestScratch, `nest-${nested}${suffix}.mp4`);
+        // The angle's own view, so the inner export sees one camera.
+        const source =
+          job.angle === undefined ? doc : multicamView(doc, doc.clips[job.clips[0]!]!);
         const innerResult = await this.exportSequence(
-          doc,
+          source,
           { outputPath: path, sequence: nested, crf: 14 },
           nestDepth + 1,
         );
         for (const w of innerResult.warnings ?? []) nestWarnings.push(`nest ${inner.name}: ${w}`);
-        for (const item of Object.values(media)) {
-          if (item.kind === 'sequence' && item.sequence === nested) {
-            const { sequence: _dropped, ...rest } = item;
-            media[item.id] = { ...rest, kind: 'video', path, dur: innerDur, hasAudio: true };
+        if (job.angle === undefined) {
+          for (const item of Object.values(media)) {
+            if (item.kind === 'sequence' && item.sequence === nested) {
+              const { sequence: _dropped, ...rest } = item;
+              media[item.id] = { ...rest, kind: 'video', path, dur: innerDur, hasAudio: true };
+            }
           }
+        } else {
+          // One media item PER ANGLE, and the clips showing that angle are
+          // repointed at it — the nest media is shared, the rendered file is
+          // not.
+          const template = doc.media[doc.clips[job.clips[0]!]!.media]!;
+          const { sequence: _dropped, ...rest } = template;
+          const angleMediaId = `${template.id}_cam${job.angle}` as typeof template.id;
+          media[angleMediaId] = {
+            ...rest,
+            id: angleMediaId,
+            kind: 'video',
+            path,
+            dur: innerDur,
+            hasAudio: true,
+          };
+          for (const cid of job.clips) clips[cid] = { ...clips[cid]!, media: angleMediaId };
         }
       }
-      exportDoc = { ...doc, media };
+      exportDoc = { ...doc, media, clips };
     }
     // Everything below reads the (possibly nest-rewritten) document.
     doc = exportDoc;
