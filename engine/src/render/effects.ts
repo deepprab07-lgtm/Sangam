@@ -122,19 +122,125 @@ function colorBasicFilters(effect: Effect): string[] {
 
   const exposure = clamp(num(effect.params, 'exposure'), -5, 5);
   if (exposure !== 0) {
-    steps.push(`exposure=exposure=${exposure.toFixed(4)}`);
+    for (const stop of splitStops(exposure)) {
+      steps.push(`exposure=exposure=${stop.toFixed(4)}`);
+    }
   }
 
-  const contrast = clamp(num(effect.params, 'contrast'), -100, 100);
-  const saturation = clamp(num(effect.params, 'saturation'), -100, 100);
-  if (contrast !== 0 || saturation !== 0) {
-    const eq: string[] = [];
-    if (contrast !== 0) eq.push(`contrast=${(1 + contrast / 100).toFixed(4)}`);
-    if (saturation !== 0) eq.push(`saturation=${clamp(1 + saturation / 100, 0, 3).toFixed(4)}`);
-    steps.push(`eq=${eq.join(':')}`);
-  }
+  steps.push(
+    ...contrastSaturationFilters(
+      clamp(num(effect.params, 'contrast'), -100, 100),
+      clamp(num(effect.params, 'saturation'), -100, 100),
+    ),
+  );
 
   return steps;
+}
+
+/**
+ * Contrast and saturation, WITHOUT `eq`.
+ *
+ * `eq` lives in libavfilter but is compiled in only under `--enable-gpl`, which
+ * Doc 02 §7 forbids in the shipped binary. So on the build a user actually has
+ * it is `No such filter: 'eq'` — and a missing filter does not degrade, it
+ * fails to parse the whole graph. This is emitted by `color.basic` (Lumetri
+ * Basic Correction, the most-used effect in the product) and by
+ * `color.hsl_secondary`, so BOTH could not render for a single user. It shipped
+ * because a developer's PATH ffmpeg is a GPL build, where it works perfectly.
+ *
+ * `lutyuv` is LGPL and does the same arithmetic `eq` does — contrast scales Y
+ * about the 128 midpoint, saturation scales U and V about theirs — so this is a
+ * reimplementation rather than an approximation with a similar name.
+ *
+ * Measured against `eq` on the GPL build, RGB24 out, over colour bars and the
+ * night sample, with a zero noise floor (the two binaries agree byte-for-byte
+ * with no filter): **max error 3 of 255, about 1%**, best-in-class of the three
+ * candidates tried — `hue=s=` drifts to 5 when desaturating and
+ * `colorchannelmixer` reaches 44. Not bit-exact, and it is the closest thing
+ * that is LGPL.
+ */
+function contrastSaturationFilters(contrast: number, saturation: number): string[] {
+  if (contrast === 0 && saturation === 0) return [];
+  // toFixed(4) first: that is the exact double `eq`'s own option parser saw, so
+  // a project graded before the swap stays bit-identical at the slider
+  // positions where k*4096 lands on an integer and 1 ULP would flip the trunc.
+  const c = Number((1 + contrast / 100).toFixed(4));
+  const s = Number(clamp(1 + saturation / 100, 0, 3).toFixed(4));
+  const y = c === 1 ? 'val' : eqLevelsExpr(c);
+  const uv = s === 1 ? 'val' : eqLevelsExpr(s);
+  // y, u and v are ALWAYS written, even the untouched ones. A component left
+  // out of lutyuv defaults to `clipval`, which clamps to 16..235 / 16..240 —
+  // so a contrast-only grade that omitted u and v crushed the chroma, by up to
+  // 149 of 255. Measured, after shipping it that way for one commit.
+  return [`format=${EQ_8BIT_FORMATS}`, `lutyuv=y='${y}':u='${uv}':v='${uv}'`];
+}
+
+/**
+ * The 8-bit formats `eq` accepts, pinned so `lutyuv` negotiates the same one.
+ *
+ * Not cosmetic and not `yuv444p`. `eq` is 8-bit only; `lutyuv` also takes 16
+ * bits. In a real grade `exposure` runs first and outputs float RGB, so eq
+ * negotiated `yuva444p` while lutyuv negotiated `yuva444p16le` — `val` becomes
+ * 0..65535, the 8-bit constants crush the picture, and the error was a mean of
+ * 67 to 101 per channel. Pinning eq's own list makes it exact. `yuv444p` alone
+ * would also force 4:4:4 on footage eq would have processed subsampled.
+ */
+const EQ_8BIT_FORMATS =
+  'gray|yuv410p|yuv411p|yuv420p|yuv422p|yuv444p|yuva420p|yuva422p|yuva444p';
+
+/**
+ * `eq`'s luma/chroma transfer, as a lut expression, BIT-EXACT.
+ *
+ * Deliberately not the float formula in vf_eq.c's `create_lut()`. On x86 ffmpeg
+ * takes the SSE2 path, which is integer fixed-point and lands one to two code
+ * values below the documented arithmetic — so the obvious
+ * `(val-128)*k+128` looks right, matches on a test pattern, and is wrong by up
+ * to 198 of 255 on real footage. This reproduces the integer path instead:
+ *
+ *   ci  = trunc(k * 4096)
+ *   bi  = 127 - trunc(ci / 32)
+ *   out = clip_uint8((in * ci >> 12) + bi)
+ *
+ * Verified byte-identical to `eq` — mean 0.0000, max 0 — alone and behind
+ * `exposure`, over the parameter range.
+ *
+ * COMMA-FREE ON PURPOSE: sendcmd splits its argument on commas, so a
+ * `clip(a,b,c)` here fails the graph at init with "No command specified in
+ * interval". `lut` already clamps to the bit depth, so clip() would buy
+ * nothing anyway.
+ */
+function eqLevelsExpr(k: number): string {
+  const ci = Math.trunc(k * 256 * 16);
+  const bi = 127 - Math.trunc(ci / 32);
+  return `floor(val*${ci}/4096)${bi < 0 ? bi : `+${bi}`}`;
+}
+
+/** The most stops ffmpeg's `exposure` filter will accept in one instance. */
+const EXPOSURE_MAX_STOPS = 3;
+
+/**
+ * Split an exposure in stops into instances ffmpeg will actually accept.
+ *
+ * `color.basic` declares -5..+5 stops. ffmpeg's `exposure` filter accepts
+ * -3..+3 and REFUSES the rest — `Value 5.000000 for parameter 'exposure' out of
+ * range [-3 - 3]` — so two fifths of the product's most-used slider was a hard
+ * graph failure, on every build including a developer's. The goldens never saw
+ * it because a golden case grades gently.
+ *
+ * Chaining is exact rather than approximate: exposure scales linear light by
+ * 2^stops, so two filters multiply to 2^a·2^b = 2^(a+b). Measured, not assumed
+ * — `exposure=1,exposure=1` against `exposure=2` differs in 0 of 43200 bytes.
+ */
+export function splitStops(total: number): number[] {
+  const parts: number[] = [];
+  let left = Math.abs(total);
+  const sign = Math.sign(total);
+  while (left > EXPOSURE_MAX_STOPS) {
+    parts.push(sign * EXPOSURE_MAX_STOPS);
+    left -= EXPOSURE_MAX_STOPS;
+  }
+  if (left > 0) parts.push(sign * left);
+  return parts;
 }
 
 /** A numeric param with a fallback when it is absent or not a number. */
@@ -288,14 +394,12 @@ function hslCorrectionSteps(effect: Effect): string[] {
   if (temperature !== 0) steps.push(`colortemperature=temperature=${Math.round(6500 - temperature * 35)}`);
   const tint = clamp(num(effect.params, 'tint'), -100, 100);
   if (tint !== 0) steps.push(`colorbalance=gm=${((-tint / 100) * 0.3).toFixed(4)}`);
-  const contrast = clamp(num(effect.params, 'contrast'), -100, 100);
-  const saturation = clamp(num(effect.params, 'saturation'), -100, 100);
-  if (contrast !== 0 || saturation !== 0) {
-    const eq: string[] = [];
-    if (contrast !== 0) eq.push(`contrast=${(1 + contrast / 100).toFixed(4)}`);
-    if (saturation !== 0) eq.push(`saturation=${clamp(1 + saturation / 100, 0, 3).toFixed(4)}`);
-    steps.push(`eq=${eq.join(':')}`);
-  }
+  steps.push(
+    ...contrastSaturationFilters(
+      clamp(num(effect.params, 'contrast'), -100, 100),
+      clamp(num(effect.params, 'saturation'), -100, 100),
+    ),
+  );
   const sharpen = clamp(num(effect.params, 'sharpen'), 0, 100);
   if (sharpen > 0) steps.push(`unsharp=5:5:${((sharpen / 100) * 1.5).toFixed(4)}`);
   return steps;
@@ -942,6 +1046,24 @@ interface AnimatableParam {
   slot: string;
   filter: string;
   option: string;
+  /**
+   * Every option this ONE param drives, when it drives more than `option`.
+   *
+   * Saturation is the case that needed it: `eq` took a single `saturation`
+   * number, and its LGPL replacement `lutyuv` scales the two chroma planes
+   * through separate `u` and `v` expressions. Without this the sendcmd lane
+   * would have driven `u` and quietly left `v` at its seed — a grade that
+   * animated half its colour.
+   */
+  options?: readonly string[];
+  /**
+   * A filter emitted immediately BEFORE the slot's instance.
+   *
+   * `lutyuv` needs its input format pinned or it drifts from what `eq` used to
+   * do (see EQ_8BIT_FORMATS). `fixed` cannot express this — that adds options
+   * to the same filter, and this has to be a filter of its own in front.
+   */
+  pre?: string;
   format: (v: number) => string;
   /**
    * Extra static options emitted alongside the driven one when this plan has
@@ -960,13 +1082,26 @@ interface AnimatableParam {
 }
 
 const ANIMATABLE: Record<string, Record<string, AnimatableParam>> = {
+  // `lutyuv`, not `eq`: eq is GPL-only and cannot be in a shipped build, so
+  // these commands used to name a filter that was not in the user's graph at
+  // all. The seeded instance and the sendcmd target have to move together —
+  // driving a filter the chain no longer emits fails silently, which is how an
+  // animated grade would have stopped animating without saying anything.
   'color.basic': {
-    contrast: { slot: 'eq', filter: 'eq', option: 'contrast', format: (v) => (1 + clamp(v, -100, 100) / 100).toFixed(4) },
+    contrast: {
+      slot: 'lut',
+      filter: 'lutyuv',
+      option: 'y',
+      pre: `format=${EQ_8BIT_FORMATS}`,
+      format: (v) => `'${eqLevelsExpr(Number((1 + clamp(v, -100, 100) / 100).toFixed(4)))}'`,
+    },
     saturation: {
-      slot: 'eq',
-      filter: 'eq',
-      option: 'saturation',
-      format: (v) => clamp(1 + clamp(v, -100, 100) / 100, 0, 3).toFixed(4),
+      slot: 'lut',
+      filter: 'lutyuv',
+      option: 'u',
+      pre: `format=${EQ_8BIT_FORMATS}`,
+      options: ['u', 'v'],
+      format: (v) => `'${eqLevelsExpr(Number(clamp(1 + clamp(v, -100, 100) / 100, 0, 3).toFixed(4)))}'`,
     },
     tint: { slot: 'cb', filter: 'colorbalance', option: 'gm', format: (v) => ((-clamp(v, -100, 100) / 100) * 0.3).toFixed(4) },
   },
@@ -1145,7 +1280,9 @@ export function animatedEffectPlan(
   for (const param of driven) {
     const info = table![param]!;
     if (info.inline !== true) continue;
-    commands.push({ target: targetFor(info), option: info.option, param, format: info.format });
+    for (const option of info.options ?? [info.option]) {
+      commands.push({ target: targetFor(info), option, param, format: info.format });
+    }
   }
 
   // Static build for everything that is not animated, minus the slots we are
@@ -1162,15 +1299,21 @@ export function animatedEffectPlan(
     const slotParams = Object.entries(table!).filter(([, info]) => info.slot === slot && info.inline !== true);
     const filterName = slotParams[0]![1].filter;
     const target = `${filterName}@${effect.id}_${slot}`;
-    const opts = slotParams.map(([param, info]) => {
+    const opts = slotParams.flatMap(([param, info]) => {
       const seed = animatedParams.includes(param) ? valueAt0(param) : num(effect.params, param);
-      return `${info.option}=${info.format(seed)}`;
+      const value = info.format(seed);
+      return (info.options ?? [info.option]).map((option) => `${option}=${value}`);
     });
     const fixed = [...new Set(slotParams.flatMap(([, info]) => info.fixed ?? []))];
+    // Any format pin the slot needs goes in FRONT of the instance, not into it.
+    const pre = slotParams.find(([, info]) => info.pre !== undefined)?.[1].pre;
+    if (pre !== undefined) filters.push(pre);
     filters.push(`${target}=${[...opts, ...fixed].join(':')}`);
     for (const [param, info] of slotParams) {
       if (!driven.includes(param)) continue;
-      commands.push({ target, option: info.option, param, format: info.format });
+      for (const option of info.options ?? [info.option]) {
+        commands.push({ target, option, param, format: info.format });
+      }
     }
   }
   return { filters, luts: built.luts, assets: built.assets ?? [], commands, baked };

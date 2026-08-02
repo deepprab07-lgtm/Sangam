@@ -9,10 +9,10 @@
   ],
   "ffmpeg": [
     { "when": { "param": "strength", "gt": 0 },
-      "filter": "eq=brightness=-0.12" },
+      "filter": "format=gray|yuv410p|yuv411p|yuv420p|yuv422p|yuv444p|yuva420p|yuva422p|yuva444p,lutyuv=y='floor(val*4096/4096)-32':u='val':v='val'" },
     { "when": { "param": "strength", "gt": 0 },
       "branch": "vignette=angle=PI/5,gblur=sigma=${falloff}:steps=2",
       "merge": { "kind": "blend", "mode": "screen", "opacity": "${strength}/100" } }
   ],
-  "ffmpegNote": "The pool of light is centred; ffmpeg's vignette takes an angle, not a position, on this lane."
+  "ffmpegNote": "The pool of light is centred; ffmpeg's vignette takes an angle, not a position, on this lane. The darkening step was `eq=brightness=-0.12` until 2 Aug 2026 — eq is GPL-only, so this example could not run on a shipped build at all while working perfectly on a developer's. The lutyuv form is byte-identical (mean 0, max 0), and the format pin is part of it: without it lutyuv negotiates 16-bit, `val` becomes 0..65535, and the 8-bit constant crushes the picture."
 }

@@ -18,6 +18,7 @@ import { FfmpegRenderer } from '../src/render/ffmpeg.js';
 import { bundledFontDir } from '../src/render/fonts.js';
 import { effectFilters } from '../src/render/effects.js';
 import { BUILTIN_SGFX } from '../src/render/sgfx-builtin.js';
+import { allEffectSpecs } from '../src/render/catalog.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1398,6 +1399,75 @@ describe('every .sgfx manifest emits a filter ffmpeg accepts', () => {
       }
     }
     expect(failures, `filters ffmpeg refused:\n${failures.join('\n')}`).toEqual([]);
+  }, 300_000);
+
+  /**
+   * The same sweep over the HAND-WRITTEN effects, which the manifest loop above
+   * cannot see — and which is where the worst instance of this actually lived.
+   * `color.basic` emitted `eq`, a GPL-only filter, so the product's most-used
+   * effect could not render for any user; a manifest-only sweep was blind to it.
+   *
+   * Effects that build a COMPLEX graph (labelled pads, `;`) are skipped here
+   * with their names reported, because `-vf` cannot run one — they need a
+   * renderer-level test, and silently passing over them would be the kind of
+   * hole this file exists to prevent.
+   */
+  it('accepts every hand-written effect too, and names the ones it cannot try', async () => {
+    const bin = process.env['SANGAM_FFMPEG'] ?? 'ffmpeg';
+    const failures: string[] = [];
+    const skippedComplex: string[] = [];
+    const skippedGenerated: string[] = [];
+    for (const spec of allEffectSpecs()) {
+      if (BUILTIN_SGFX.some((m) => m.id === spec.type)) continue;
+      // ONE param at a time off the defaults, like the manifest sweep. Maxing
+      // every param at once is not a harder test, it is a different and wrong
+      // one: `transform`'s scale and scaleX COMPOSE, so both at 1000% asks for
+      // a 100x enlargement no user requested.
+      for (const param of spec.params) {
+        for (const value of probeValues(param)) {
+          const params: Record<string, unknown> = {};
+          for (const p of spec.params) if (p.default !== undefined) params[p.id] = p.default;
+          params[param.id] = value;
+          let steps: string[];
+          try {
+            steps = effectFilters({ id: 'fx', type: spec.type, params } as never);
+          } catch {
+            continue; // Needs a layer or context this loop has no business inventing.
+          }
+          if (steps.length === 0) continue;
+          const chain = steps.join(',');
+          if (/[;[\]]/.test(chain)) {
+            if (!skippedComplex.includes(spec.type)) skippedComplex.push(spec.type);
+            continue;
+          }
+          // Effects that generate a LUT on disk at render time (hue curves)
+          // cannot be exercised from here — the file is written by the renderer,
+          // not by effectFilters.
+          if (/file='[^']*'/.test(chain)) {
+            if (!skippedGenerated.includes(spec.type)) skippedGenerated.push(spec.type);
+            continue;
+          }
+          try {
+            await execFileAsync(bin, [
+              '-hide_banner', '-loglevel', 'error', '-y',
+              '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=0.2',
+              '-vf', chain, '-frames:v', '2', '-f', 'null', '-',
+            ]);
+          } catch (err) {
+            const msg = err instanceof Error ? (err as Error & { stderr?: string }).stderr ?? err.message : String(err);
+            failures.push(`${spec.type} ${param.id}=${String(value)} → ${msg.trim().split('\n').slice(-1)[0]}`);
+          }
+        }
+      }
+    }
+    if (skippedGenerated.length > 0) {
+      console.info(`  (effects writing a LUT at render time, not coverable here: ${skippedGenerated.join(', ')})`);
+    }
+    expect(failures, `filters ffmpeg refused:\n${failures.join('\n')}`).toEqual([]);
+    // Not an assertion — a printed inventory, so the gap stays visible.
+    if (skippedComplex.length > 0) {
+      console.info(`  (complex-graph effects not coverable by -vf: ${skippedComplex.join(', ')})`);
+    }
   }, 300_000);
 });
 

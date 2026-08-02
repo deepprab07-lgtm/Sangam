@@ -16,6 +16,7 @@ import {
   isUltraKeyV2,
   shapeFiltersAnimated,
   shapeRasterParams,
+  splitStops,
 } from '../src/render/effects.js';
 import { buildEncodeArgs } from '../src/render/ffmpeg.js';
 import { effectSpec } from '../src/render/catalog.js';
@@ -205,7 +206,11 @@ describe('buildEffect — color.hsl_secondary', () => {
     // One step string carrying the whole branch: split, three chains, overlay.
     expect(step.startsWith('split=3[hs_fx_t_c_9b][hs_fx_t_c_9c][hs_fx_t_c_9m];')).toBe(true);
     expect(step).toContain("lut3d=file='/scratch/fx_t_hslkey.cube':interp=tetrahedral,format=gray");
-    expect(step).toContain('eq=saturation=0.0000');
+    // `lutyuv`, not `eq` — eq is GPL-only and absent from every shipped build.
+    // The expression reproduces eq's INTEGER SSE2 path bit-exactly, and y is
+    // written as a pass-through rather than omitted: a component left out of
+    // lutyuv defaults to `clipval` and crushes the plane.
+    expect(step).toContain("lutyuv=y='val':u='floor(val*0/4096)+127':v='floor(val*0/4096)+127'");
     expect(step).toContain('alphamerge');
     expect(step.endsWith('overlay=x=0:y=0')).toBe(true);
     expect(built.luts[0]!.fileName).toBe('fx_t_hslkey.cube');
@@ -257,7 +262,9 @@ describe('buildEffect — color.hsl_secondary', () => {
     ).steps[0]!;
     expect(step).toContain('colortemperature=temperature=4750');
     expect(step).toContain('colorbalance=gm=0.0600');
-    expect(step).toContain('eq=contrast=1.3000:saturation=1.2000');
+    expect(step).toContain(
+      "lutyuv=y='floor(val*5324/4096)-39':u='floor(val*4915/4096)-26':v='floor(val*4915/4096)-26'",
+    );
     expect(step).toContain('unsharp=5:5:1.5000');
   });
 });
@@ -265,6 +272,47 @@ describe('buildEffect — color.hsl_secondary', () => {
 /* ------------------------------------------------------------------------ */
 /* §4.6 completion: the full Ultra Key parameter model                      */
 /* ------------------------------------------------------------------------ */
+
+describe('effectFilters — color.basic exposure beyond three stops', () => {
+  it('splits into instances ffmpeg will accept, instead of one it refuses', () => {
+    // `exposure` accepts -3..3 and this param is declared -5..5 stops, so the
+    // outer two fifths of the product's most-used slider was a hard graph
+    // failure on EVERY build. Chaining is exact, not an approximation: the
+    // filter scales linear light by 2^stops, so 2^3·2^2 = 2^5.
+    expect(effectFilters(fx('color.basic', { exposure: 5 }))).toEqual([
+      'exposure=exposure=3.0000',
+      'exposure=exposure=2.0000',
+    ]);
+    expect(effectFilters(fx('color.basic', { exposure: -5 }))).toEqual([
+      'exposure=exposure=-3.0000',
+      'exposure=exposure=-2.0000',
+    ]);
+  });
+
+  it('still emits ONE instance inside the range, and none at zero', () => {
+    expect(effectFilters(fx('color.basic', { exposure: 3 }))).toEqual(['exposure=exposure=3.0000']);
+    expect(effectFilters(fx('color.basic', { exposure: 0 }))).toEqual([]);
+  });
+
+  it('never emits a value outside what the filter accepts, anywhere in range', () => {
+    // The assertion that would have caught the original bug: sweep the whole
+    // declared range and check every emitted number, rather than spot-checking
+    // the gentle values a golden case happens to use.
+    for (let v = -5; v <= 5; v += 0.25) {
+      for (const step of effectFilters(fx('color.basic', { exposure: v }))) {
+        const stops = Number(/exposure=exposure=(-?[\d.]+)/.exec(step)?.[1]);
+        expect(Math.abs(stops)).toBeLessThanOrEqual(3);
+      }
+    }
+  });
+
+  it('the parts sum back to what was asked for', () => {
+    for (const want of [-5, -4.5, -3, -1, 1, 2.75, 4, 5]) {
+      const total = splitStops(want).reduce((a, b) => a + b, 0);
+      expect(total).toBeCloseTo(want, 6);
+    }
+  });
+});
 
 describe('effectFilters — distort.stabilize (shake reduction)', () => {
   it('emits nothing until a search range is asked for', () => {

@@ -95,16 +95,23 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
     category: 'blur',
     purpose: 'A cheap square-kernel blur. Harsher than Gaussian, and far faster.',
     params: [
-      // Max 50, not 100: boxblur caps its radius against the plane it blurs and
-      // 4:2:0 chroma is half size, so 100 produced no frames at 640x360.
       spec('radius', 'number', 'Kernel radius. 0 is off', { min: 0, max: 50, default: 0, unit: 'px' }),
       spec('passes', 'number', 'Repeats; 3 passes approximate a Gaussian', { min: 1, max: 6, default: 1 }),
     ],
-    ffmpeg: [{ when: { param: 'radius', gt: 0 }, filter: 'boxblur=luma_radius=${radius}:luma_power=${passes}' }],
+    // `avgblur`, not `boxblur`: boxblur is compiled in only under --enable-gpl,
+    // so this effect could not render at all on a shipped build.
+    ffmpeg: [{ when: { param: 'radius', gt: 0 }, filter: 'avgblur=sizeX=${radius}:sizeY=${radius}' }],
     ffmpegNote:
-      GPL_ONLY('boxblur', 'avgblur, which is the same box average but has no `passes`') +
-      'Separately, the radius ceiling is a property of the SOURCE: boxblur refuses a radius wider ' +
-      'than the plane it blurs, and 4:2:0 chroma is half size. 50 is safe at 640x360 and above.',
+      'Was `boxblur` until 2 Aug 2026, which is GPL-only and therefore absent from every SHIPPED ' +
+      'build — the effect could not render for a single user while working perfectly on a ' +
+      "developer's GPL ffmpeg. `avgblur` is the LGPL box average and does the same job, but it is " +
+      'NOT bit-compatible: measured against boxblur, the interior agrees to within about 1% and the ' +
+      'BORDER differs much more (max 84 of 255 at radius 5, falling to 13 once the border is ' +
+      'cropped), because the two extend the edge differently. A project built against the old ' +
+      'behaviour will look very slightly different at the frame edge. ' +
+      '`passes` is stored and animatable but NOT applied — avgblur has no power option, and the ' +
+      'multi-pass Gaussian approximation it offered is what `blur.gaussian` is for. Same shape as ' +
+      "this file's `unsharp` radius.",
   },
   {
     id: 'blur.motion_smear',
@@ -245,7 +252,19 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
       },
     ],
     ffmpegNote:
-      GPL_ONLY('perspective', '`remap`, which is LGPL but takes displacement MAPS rather than corners, so the eight numbers have to be turned into two map images first — the largest of the four replacements') +
+      GPL_ONLY(
+        'perspective',
+        '`remap` fed by two `geq`-generated displacement maps — a route that has been PROVEN, not ' +
+          'guessed: push each destination pixel through the dest-to-source homography, write the ' +
+          'coordinates into two gray16le maps, let remap fetch. It stays one-in/one-out, so it fits ' +
+          'a clip chain, and geq builds the maps inside the same graph so the engine renders no ' +
+          'image files. Verified against the GPL original: identity is byte-exact, and a gradient — ' +
+          'which isolates geometry from interpolation — comes back mean 0.07, max 1. The one real ' +
+          'deficit is that remap is NEAREST-NEIGHBOUR where perspective is bilinear, so edges ' +
+          'alias; on a tracking receiver that matters and is the reason this is a deliberate piece ' +
+          'of work rather than a swap. It also needs the homography solved in TypeScript, which no ' +
+          'manifest can express',
+      ) +
       'Separately, eval=init — the corners are read once when the graph is built, so an ANIMATED ' +
       'corner pin is baked at the clip midpoint on export. Tracking will need the GPU path or a ' +
       'per-frame graph.',
@@ -359,8 +378,23 @@ export const BUILTIN_SGFX: readonly SgfxManifest[] = [
       spec('luma', 'number', 'Spatial luma strength', { min: 0, max: 20, default: 0 }),
       spec('chroma', 'number', 'Spatial chroma strength', { min: 0, max: 20, default: 0 }),
     ],
-    ffmpeg: [{ when: { param: 'luma', gt: 0 }, filter: 'hqdn3d=luma_spatial=${luma}:chroma_spatial=${chroma}' }],
-    ffmpegNote: GPL_ONLY('hqdn3d', '`nlmeans` (spatial, higher quality, much slower, one strength rather than luma/chroma) or `atadenoise` (temporal)'),
+    // `bm3d`, not `hqdn3d`: hqdn3d is GPL-only, so this effect could not render
+    // on a shipped build at all. Two instances rather than one because bm3d
+    // takes a single sigma and a PLANE MASK — 1 is luma, 6 is both chroma
+    // planes — which keeps the luma/chroma pair this effect always had.
+    ffmpeg: [
+      { when: { param: 'luma', gt: 0 }, filter: 'bm3d=sigma=${luma}:planes=1' },
+      { when: { param: 'chroma', gt: 0 }, filter: 'bm3d=sigma=${chroma}:planes=6' },
+    ],
+    ffmpegNote:
+      'Was `hqdn3d` until 2 Aug 2026, which is GPL-only and therefore absent from every SHIPPED ' +
+      'build. `bm3d` was chosen over the other LGPL denoisers on measurement: `nlmeans` costs ~88 ms ' +
+      'a frame at 640x360, which is unusable while scrubbing, against ~10 ms for this; `smartblur` ' +
+      'and `owdenoise` are GPL-only too; `removegrain` has no strength to map the params onto; and ' +
+      '`atadenoise` is purely TEMPORAL, so it would have shown nothing on a still frame. bm3d is ' +
+      'spatial, like the hqdn3d strengths this effect always exposed. ' +
+      'It is a different algorithm, so a project built against the old behaviour will look slightly ' +
+      'different — and hqdn3d also did a temporal pass that nothing here replaces.',
   },
   {
     id: 'channel.invert',

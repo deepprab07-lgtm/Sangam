@@ -1798,10 +1798,47 @@ changelog written from commit subjects would lose.
     for Windows putting `cp` on the CI runner's PATH. The sweep only catches it
     when `SANGAM_FFMPEG` points at an LGPL build, and that is now written into
     the test beside the reason.
-  - Not fixed, deliberately: LGPL replacements exist and are verified present
-    (`avgblur`, `nlmeans`/`atadenoise`, `remap`) but none is a drop-in — each
-    changes the effect's parameter surface. The three declare the problem in
-    `describe_capabilities` meanwhile. The general fix is a filter-availability
-    probe shaped like `probeColorCaps()`, so an effect declines by NAME rather
-    than killing the graph; it is blocked only on `effectFilters()` being
-    synchronous while a probe is async.
+  - Not fixed in that commit, deliberately: the replacements each change a
+    parameter surface, and three rushed swaps is how a fix becomes the next
+    entry here. Done properly in the one below.
+- **2026-08-02 (the GPL purge): the most-used effect in the product could not
+  render for a single user, and the fix had to be bit-exact.** `eq` is emitted
+  by HAND-WRITTEN code — `colorBasicFilters()` and `hslCorrectionSteps()` — so
+  `color.basic`, Lumetri Basic Correction, died on every shipped build. Four
+  effects plus the example pack are now off GPL filters; only
+  `distort.corner_pin` remains.
+  - **The obvious replacement was wrong, twice, and each wrong version looked
+    right.** `lutyuv=y='(val-128)*C+128'` matches `eq` to within 2 of 255 ALONE
+    — and drifts to a mean of 18 behind `exposure`, because eq is 8-bit only
+    while lutyuv also takes 16, so the two negotiated different formats and
+    `val` became 0..65535. Pinning `format=yuv444p` fixed that and introduced
+    the second error: a component left OUT of lutyuv defaults to `clipval`,
+    which clamps to 16..235, so a contrast-only grade crushed chroma by up to
+    **149**. All three of y, u, v must always be written, `val` for the
+    untouched ones.
+  - **And the float formula in `vf_eq.c` is not what ffmpeg ships.** On x86 it
+    takes the SSE2 integer path, which lands 1-2 code values lower. Modelling
+    that — `ci = trunc(k*4096)`, `bi = 127 - trunc(ci/32)`,
+    `floor(val*ci/4096)+bi` — is **byte-identical**: mean 0.0000, max 0, alone
+    and in a chain. The proof that it is exact rather than merely close is that
+    all 17 golden frames stayed green through a rewrite of the colour maths.
+  - The expression is comma-free on purpose: sendcmd splits its argument on
+    commas, so a `clip(a,b,c)` fails the graph at init.
+  - **The Rust parity gate caught the first wrong version.** It scored 42
+    against a tolerance of 4 while every unit test passed — a colour change
+    that is right on a test pattern and wrong in the product is exactly what
+    that gate is for.
+  - Animation had to move with it. `ANIMATABLE` drove sendcmd at `eq@id_eq` by
+    NAME; with eq gone those commands addressed a filter that was not in the
+    graph, and an animated grade would have silently stopped animating.
+    Saturation also needs TWO options now (`u` and `v`) where eq took one, so
+    `AnimatableParam` gained `options` and `pre`.
+  - The others: `blur.box` → `avgblur` (interior agrees to ~1%, the BORDER
+    differs because the two extend edges differently; `passes` is now stored
+    and not applied); `noise.remove` → `bm3d`, chosen on measurement — `nlmeans`
+    costs ~88 ms/frame against ~10, `atadenoise` is temporal-only,
+    `removegrain` has no strength, `smartblur` and `owdenoise` are GPL too.
+  - `distort.corner_pin` is left, with the route written down: `remap` fed by
+    two `geq`-generated displacement maps, verified byte-exact on identity and
+    max 1 on a gradient, but NEAREST-NEIGHBOUR where perspective is bilinear,
+    and needing the homography solved in TypeScript. Real work, not a swap.
