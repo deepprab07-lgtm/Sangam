@@ -10,7 +10,15 @@ problems people actually hit (each one here has bitten a real setup).
 | **Node 22+** | the app, engine and MCP server | `node --version` |
 | **pnpm 10+** | workspace package manager | `npm i -g pnpm` then `pnpm --version` |
 | **ffmpeg + ffprobe on PATH** | all rendering and export | `ffmpeg -version` |
+| **ffmpeg built with libzimg** | colour management (`zscale`) | `ffmpeg -filters \| grep zscale` |
 | **Python 3.10+** (optional) | AI features (captions, background removal…) | `python --version` |
+
+**libzimg is usually already there** — Homebrew, Debian/Ubuntu and the common
+Windows builds (gyan.dev, BtbN) all ship it. If `zscale` is missing, the app
+still runs: colour management degrades to no transform at all and every export
+says so by name, rather than rendering your project in the wrong space
+silently. `docs/engineering/color.md` has the detail. zimg is permissively
+licensed, so it does not affect the no-GPL rule for a shipped build.
 
 **Node 22 is a hard floor, not a preference.** The engine host runs TypeScript
 directly in development via `--experimental-strip-types`, which arrived in
