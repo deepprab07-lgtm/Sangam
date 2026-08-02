@@ -37,6 +37,7 @@ import {
   serializeTemplate,
   type MediaKind,
   type SangamTemplate,
+  type SlotKind,
   type ValidationIssue,
 } from '@sangam/formats';
 import type { EditOp } from '@sangam/engine';
@@ -65,7 +66,12 @@ export function templatesDir(projectDir: string): string {
 export interface TemplateSlotSummary {
   key: string;
   label: string;
-  kind: 'text' | 'color' | 'number' | 'media';
+  /**
+   * The format's own union, not a copy of it: this list gained `boolean` when
+   * control effects arrived, and a hand-written duplicate here would have
+   * silently made every parametric template unlistable.
+   */
+  kind: SlotKind;
   default?: string | number;
   /** Media slots: which media kinds are acceptable. */
   mediaKinds?: MediaKind[];

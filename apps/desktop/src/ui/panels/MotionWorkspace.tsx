@@ -36,12 +36,19 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { AlertTriangle, Diamond, Plus, Shapes, Square, Timer, Trash2, Type, Wand2 } from 'lucide-react';
+import { AlertTriangle, Diamond, Plus, Shapes, Sliders, Square, Timer, Trash2, Type, Wand2 } from 'lucide-react';
 import type { TimelineSummary } from '@sangam/engine';
 import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import { describeError, describeIssues } from '../hooks/errors.ts';
-import { useClipEffects, DEFAULT_TRANSFORM, type TransformParams } from '../hooks/useClipEffects.ts';
+import {
+  useClipEffects,
+  controlName,
+  CONTROL_TYPES,
+  DEFAULT_TRANSFORM,
+  type DocEffect,
+  type TransformParams,
+} from '../hooks/useClipEffects.ts';
 import {
   keyframeValueAt,
   upsertKeyframe,
@@ -289,6 +296,19 @@ export function MotionWorkspace() {
     return map;
   }, [fx.effects]);
 
+  /**
+   * (effect|param) → the control driving it. Read off the clip's own effects,
+   * because a link is stored on the DRIVEN side — which is also why unlinking
+   * needs nothing from the control.
+   */
+  const linkByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const effect of fx.effects) {
+      for (const link of effect.links ?? []) map.set(`${effect.id}|${link.param}`, link.effect);
+    }
+    return map;
+  }, [fx.effects]);
+
   /** Clip-relative playhead, clamped into the clip (keyframes outside it can
    *  never be reached by the renderer, so writing one would be a lie). */
   const tInClip = clip === null ? 0 : round3(Math.min(Math.max(playhead - clip.startSeconds, 0), clip.durationSeconds));
@@ -480,6 +500,70 @@ export function MotionWorkspace() {
       }
     },
     [effectParams, mutate, t],
+  );
+
+  /* ---------------- the rig ---------------- */
+
+  /**
+   * Wire (or unwire) one property to a control.
+   *
+   * Goes out as the same `set_param_link` op the MCP surface exposes — the
+   * one-command-API rule. A Transform row may not have its effect yet, so it
+   * is created first exactly as a stopwatch would.
+   */
+  const setLink = useCallback(
+    async (row: Row, controlId: string | null): Promise<void> => {
+      let effectId = row.effectId;
+      if (effectId === null && row.slot === 'transform') effectId = await fx.transform.ensure();
+      if (effectId === null) {
+        setIssue(t('motion.err.effect'));
+        return;
+      }
+      const ok = await applyOps(
+        [{ op: 'set_param_link', effect: effectId, param: row.param, from: controlId }],
+        controlId === null
+          ? `unlink ${enLabel(row)}`
+          : `drive ${enLabel(row)} from control ${controlId}`,
+      );
+      if (!ok) setIssue(t('motion.err.link'));
+    },
+    [applyOps, fx.transform, t],
+  );
+
+  /**
+   * Write ONE param of a control — its name, or the value the rig turns on.
+   *
+   * `merge: true` rather than the whole params object, because a control may
+   * live on a clip that is not the selected one, so this panel does not hold
+   * its other params to send back. Sending a partial set without merge would
+   * silently delete the control's label and slider bounds.
+   */
+  const writeControl = useCallback(
+    async (controlId: string, param: string, value: number | string): Promise<void> => {
+      const ok = await applyOps(
+        [{ op: 'set_effect_params', effect: controlId, params: { [param]: value }, merge: true }],
+        `set control ${param}`,
+      );
+      if (!ok) setIssue(t('motion.err.param'));
+    },
+    [applyOps, t],
+  );
+
+  /** A control goes on the SELECTED clip; it draws nothing, so it costs nothing. */
+  const addControl = useCallback(
+    async (type: (typeof CONTROL_TYPES)[number]): Promise<void> => {
+      if (clipId === null) return;
+      const params: Record<string, number | string | boolean> =
+        type === 'control.color'
+          ? { value: '#E5484D', label: '' }
+          : type === 'control.checkbox'
+            ? { value: 'off', label: '' }
+            : type === 'control.point'
+              ? { x: 0, y: 0, label: '' }
+              : { value: 0, label: '', min: 0, max: 100 };
+      await applyOps([{ op: 'add_effect', clip: clipId, type, params }], `add ${type}`);
+    },
+    [applyOps, clipId],
   );
 
   /* ---------------- layers ---------------- */
@@ -881,6 +965,13 @@ export function MotionWorkspace() {
                         value={valueAt(row)}
                         animated={animByKey.has(row.key)}
                         busy={fx.loading}
+                        controls={fx.controls}
+                        linkedTo={
+                          row.effectId === null
+                            ? null
+                            : (linkByKey.get(`${row.effectId}|${row.param}`) ?? null)
+                        }
+                        onLink={(controlId) => void setLink(row, controlId)}
                         onCommit={(next) => void commitValue(row, next)}
                         onToggleStopwatch={() => void toggleStopwatch(row)}
                         onAddKeyframe={() => void addKeyframe(row)}
@@ -896,6 +987,44 @@ export function MotionWorkspace() {
                   <span>{t('motion.addAnimator')}</span>
                 </button>
               )}
+
+              {/* The rig. Last, because it drives the sections above it. */}
+              <div className="motion-section motion-rig">
+                <div className="motion-section-title">
+                  <Sliders size={13} />
+                  <span>{t('motion.section.rig')}</span>
+                </div>
+                <p className="muted motion-hint">{t('motion.rig.note')}</p>
+                {fx.controls.length === 0 && <p className="muted motion-hint">{t('motion.rig.none')}</p>}
+                {fx.controls.map((control) => (
+                  <ControlRow
+                    key={control.id}
+                    control={control}
+                    t={t}
+                    busy={fx.loading}
+                    onWrite={(param, value) => void writeControl(control.id, param, value)}
+                    onRemove={() => void removeEffect(control.id, 'remove control')}
+                  />
+                ))}
+                <div className="motion-rig-add" role="group" aria-label={t('motion.rig.add')}>
+                  {CONTROL_TYPES.map((type) => {
+                    const kind = t(`motion.rig.kind.${type.slice('control.'.length)}` as StringKey);
+                    return (
+                      <button
+                        key={type}
+                        className="ghost"
+                        title={t('motion.rig.addKind', { kind })}
+                        aria-label={t('motion.rig.addKind', { kind })}
+                        disabled={fx.loading}
+                        onClick={() => void addControl(type)}
+                      >
+                        <Plus size={12} />
+                        <span>{kind}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <p className="muted motion-hint">{t('motion.footnote')}</p>
             </>
           )}
@@ -1019,6 +1148,9 @@ function PropertyRow({
   onCommit,
   onToggleStopwatch,
   onAddKeyframe,
+  controls,
+  linkedTo,
+  onLink,
 }: {
   row: Row;
   label: string;
@@ -1030,6 +1162,11 @@ function PropertyRow({
   onCommit: (next: number) => void;
   onToggleStopwatch: () => void;
   onAddKeyframe: () => void;
+  /** Every control in the project, for the link picker. */
+  controls: DocEffect[];
+  /** The control driving this property, or null. */
+  linkedTo: string | null;
+  onLink: (controlId: string | null) => void;
 }) {
   const [text, setText] = useState(fmt(value));
   const [editing, setEditing] = useState(false);
@@ -1050,8 +1187,14 @@ function PropertyRow({
     onCommit(next);
   };
 
+  const driver = controls.find((c) => c.id === linkedTo) ?? null;
+
   return (
-    <div className={`motion-row ${animated ? 'animated' : ''}`}>
+    <div
+      className={`motion-row ${animated ? 'animated' : ''} ${driver !== null ? 'linked' : ''} ${
+        controls.length > 0 ? 'has-link' : ''
+      }`}
+    >
       <button
         className={`motion-stopwatch ${animated ? 'on' : ''}`}
         aria-label={t('motion.animate', { name: label })}
@@ -1085,6 +1228,27 @@ function PropertyRow({
         }}
       />
       <span className="muted motion-row-unit">{row.unit}</span>
+      {controls.length > 0 && (
+        <select
+          className="motion-row-link"
+          aria-label={t('motion.rig.link', { name: label })}
+          title={
+            driver === null
+              ? t('motion.rig.link', { name: label })
+              : t('motion.rig.linked', { control: controlName(driver) })
+          }
+          value={linkedTo ?? ''}
+          disabled={busy}
+          onChange={(e) => onLink(e.target.value === '' ? null : e.target.value)}
+        >
+          <option value="">{t('motion.rig.unlinked')}</option>
+          {controls.map((c) => (
+            <option key={c.id} value={c.id}>
+              {controlName(c)}
+            </option>
+          ))}
+        </select>
+      )}
       <button
         className="ghost motion-row-add"
         aria-label={t('motion.addKeyframe', { name: label })}
@@ -1093,6 +1257,127 @@ function PropertyRow({
         onClick={onAddKeyframe}
       >
         {animated ? <Diamond size={12} /> : <Plus size={12} />}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * One control in the rig: its name, the value it exposes, and a way to remove
+ * it. Deliberately NOT a keyframe row — a control's own animation is keyed
+ * with the same stopwatch as anything else once it is on the selected clip,
+ * and duplicating that here would be a second path to the same edit.
+ *
+ * A point control shows two fields, a checkbox a real checkbox, a colour a
+ * colour well: the whole reason a rig has typed controls rather than a bag of
+ * numbers is that the panel can draw the right thing.
+ */
+function ControlRow({
+  control,
+  t,
+  busy,
+  onWrite,
+  onRemove,
+}: {
+  control: DocEffect;
+  t: Translator;
+  busy: boolean;
+  onWrite: (param: string, value: number | string) => void;
+  onRemove: () => void;
+}) {
+  const name = controlName(control);
+  const num = (param: string): number => {
+    const v = control.params[param];
+    return typeof v === 'number' ? v : 0;
+  };
+  const str = (param: string, fallback: string): string => {
+    const v = control.params[param];
+    return typeof v === 'string' ? v : fallback;
+  };
+
+  return (
+    <div className="motion-row motion-control-row">
+      <input
+        className="motion-row-input motion-control-name"
+        aria-label={t('motion.rig.label')}
+        placeholder={control.id}
+        defaultValue={str('label', '')}
+        disabled={busy}
+        onBlur={(e) => {
+          if (e.target.value !== str('label', '')) onWrite('label', e.target.value);
+        }}
+      />
+      {control.type === 'control.number' && (
+        <input
+          className="motion-row-input timecode"
+          type="number"
+          aria-label={t('motion.rig.value', { name })}
+          defaultValue={num('value')}
+          disabled={busy}
+          key={`${control.id}-${num('value')}`}
+          onBlur={(e) => {
+            const next = Number(e.target.value);
+            if (Number.isFinite(next) && next !== num('value')) onWrite('value', next);
+          }}
+        />
+      )}
+      {control.type === 'control.color' && (
+        <input
+          className="motion-row-input"
+          type="text"
+          aria-label={t('motion.rig.value', { name })}
+          defaultValue={str('value', '#E5484D')}
+          disabled={busy}
+          key={`${control.id}-${str('value', '')}`}
+          onBlur={(e) => {
+            if (e.target.value !== str('value', '#E5484D')) onWrite('value', e.target.value);
+          }}
+        />
+      )}
+      {control.type === 'control.checkbox' && (
+        <input
+          type="checkbox"
+          aria-label={t('motion.rig.value', { name })}
+          checked={str('value', 'off') === 'on'}
+          disabled={busy}
+          onChange={(e) => onWrite('value', e.target.checked ? 'on' : 'off')}
+        />
+      )}
+      {control.type === 'control.point' && (
+        <>
+          <input
+            className="motion-row-input timecode"
+            type="number"
+            aria-label={`${t('motion.rig.value', { name })} X`}
+            defaultValue={num('x')}
+            disabled={busy}
+            key={`${control.id}-x-${num('x')}`}
+            onBlur={(e) => {
+              const next = Number(e.target.value);
+              if (Number.isFinite(next) && next !== num('x')) onWrite('x', next);
+            }}
+          />
+          <input
+            className="motion-row-input timecode"
+            type="number"
+            aria-label={`${t('motion.rig.value', { name })} Y`}
+            defaultValue={num('y')}
+            disabled={busy}
+            key={`${control.id}-y-${num('y')}`}
+            onBlur={(e) => {
+              const next = Number(e.target.value);
+              if (Number.isFinite(next) && next !== num('y')) onWrite('y', next);
+            }}
+          />
+        </>
+      )}
+      <button
+        className="ghost motion-section-remove"
+        aria-label={t('motion.rig.remove', { name })}
+        disabled={busy}
+        onClick={onRemove}
+      >
+        <Trash2 size={12} />
       </button>
     </div>
   );

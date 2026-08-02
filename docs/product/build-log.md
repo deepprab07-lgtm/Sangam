@@ -1290,3 +1290,59 @@ changelog written from commit subjects would lose.
     trip. It lives there because the app has no sequence-settings surface yet.
   - 1275 TS tests (102 formats + 573 engine + 129 mcp + 471 desktop, 1 skipped)
     + 15 golden cases.
+
+- **2026-08-02 (the rig): expression controls, parameter links, and templates
+  that are finally PARAMETRIC.** `feature-spec.md` build-order #7, and the item
+  §12.8 called "the rigging primitive. Without them expressions can compute but
+  nothing can be *exposed*." Four effects that draw nothing —
+  `control.number` · `control.color` · `control.checkbox` · `control.point` —
+  and one op, `set_param_link`, that makes any effect param read one:
+  `driven = control * scale + offset`.
+  - **Declarative, not an expression language**, on the same reasoning that
+    kept expressions out of `.sgfx` guards: a language is another parser to
+    specify, sandbox, version and get wrong, inside a document format that is
+    final from day one. An affine map covers what a rig actually does — scale a
+    value, invert it, offset it, share it. Expressions stay the 2.0 item they
+    always were and will read the same controls when they arrive.
+  - **Cycles are impossible by construction, not detected.** A link's source
+    must be a `control.*` effect and a control is never itself driven, so there
+    is no graph to walk, no depth limit to pick and no cycle check at render
+    time — the one class of bug a rigging feature usually ships with.
+  - **A link is a LENS, not a rewrite.** The driven param's own value stays
+    stored, so unlinking restores exactly what the user last typed. Anything
+    unresolvable is left alone rather than zeroed — a missing control, a colour
+    wired to a size — because a layer that quietly went black because a rig was
+    half-built is worse than one that kept its own value.
+  - **Order, and what the export can't do.** Keyframes evaluate first, then
+    links, so a link wins over the driven param's own animation exactly as an
+    expression overrides keyframes in AE. The control itself is evaluated at
+    the instant, which is how a rig ANIMATES. The export cannot drive another
+    effect's filter per frame through sendcmd, so it bakes at the clip midpoint
+    and NAMES the control in its warnings.
+  - **`set_effect_params` gained `merge`.** The op has always REPLACED the
+    params it was given, which is fine when a panel round-trips a whole effect
+    and a trap the moment anything writes one knob: `{ value: 200 }` on a
+    control would have deleted its label and slider bounds. The default is
+    unchanged; the flag is documented in the MCP schema, where nothing had ever
+    said which it was.
+  - **Templates became parametric**, which was the point of the whole item.
+    Every control in a design becomes a SLOT (number / colour / boolean / two
+    for a point), the rig travels with the `.sgt` remapped to template ids and
+    remapped again to fresh ids on instantiation, and a slot writes the
+    CONTROL — so a design with one knob and eight links asks for one number. A
+    link whose control was left out of the selection is dropped and named.
+    `boolean` is a new slot kind carrying `"on"`/`"off"`; `"yes"` is refused
+    rather than written and silently read as off.
+  - **In the app**: a Controls section in the Motion workspace listing every
+    control in the PROJECT (a rig lives on its own layer, so listing only the
+    selected clip's would miss the commonest rig there is), and a link picker
+    on every numeric property row. Same ops as Claude uses — one command API.
+  - **Zero new tools.** 41 standalone / 36 live, unchanged. An entire AE
+    subsystem arrived as one op plus four catalogue entries.
+  - The tests MEASURE: the bar's width across the frame, not two sample points,
+    because this project already shipped a scale bug that survived months
+    behind "red here, black there". A frame is pulled back out of the encoded
+    export and measured too. Golden case `16-rig` pins a feature that leaves no
+    trace in the document at all.
+  - 1299 TS tests (102 formats + 591 engine + 129 mcp + 477 desktop, 1 skipped)
+    + 16 golden cases.

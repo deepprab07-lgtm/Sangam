@@ -874,6 +874,18 @@ export function buildEffect(effect: Effect, opts: EffectBuildOptions = DEFAULT_B
     // them to buildTextLayerSteps together with the text.basic they modify.
     case 'text.animator':
       return empty();
+    /*
+     * CONTROLS draw nothing, and that is their whole job: they are a named
+     * value other params are driven from (`set_param_link`), the way After
+     * Effects' Expression Controls are. Listed explicitly rather than left to
+     * the unknown-type fallthrough, so "this renders nothing" is a decision in
+     * the code and the catalogue's drift gate can see it.
+     */
+    case 'control.number':
+    case 'control.color':
+    case 'control.checkbox':
+    case 'control.point':
+      return empty();
     default: {
       // `.sgfx` effects: a manifest, not a case. This is the whole point of
       // the format — the 45th effect costs what the 5th did, and neither needs

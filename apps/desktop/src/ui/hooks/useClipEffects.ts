@@ -399,7 +399,9 @@ function decodeBase64Utf8(base64: string): string {
 }
 
 type EffectParams = Record<string, number | string | boolean>;
-type DocEffect = SangamDocument['effects'][string];
+/** One effect straight from the document. Exported: the Motion panel needs
+ *  it for the rig rows and the link picker. */
+export type DocEffect = SangamDocument['effects'][string];
 
 function num(params: EffectParams, key: string, fallback: number): number {
   const v = params[key];
@@ -482,6 +484,29 @@ export interface UseClipEffects {
    * here and addresses each by id.
    */
   effects: DocEffect[];
+  /**
+   * Every CONTROL effect in the DOCUMENT, not just on this clip.
+   *
+   * A rig lives on its own layer — After Effects' null, here an invisible
+   * shape — and drives params on clips elsewhere in the sequence. Listing
+   * only the selected clip's controls would make the commonest rig there is
+   * unreachable from the panel that has to wire it.
+   */
+  controls: DocEffect[];
+}
+
+/** Mirrors formats/src/types.ts CONTROL_EFFECT_TYPES. */
+export const CONTROL_TYPES = [
+  'control.number',
+  'control.color',
+  'control.checkbox',
+  'control.point',
+] as const;
+
+/** The label a control shows, or its id — never a generated "Control 3". */
+export function controlName(effect: DocEffect): string {
+  const label = effect.params['label'];
+  return typeof label === 'string' && label.trim() !== '' ? label.trim() : effect.id;
 }
 
 export function useClipEffects(clipId: string | null): UseClipEffects {
@@ -651,5 +676,8 @@ export function useClipEffects(clipId: string | null): UseClipEffects {
     effects: clip
       ? clip.fx.map((id) => doc?.effects[id]).filter((e): e is DocEffect => e !== undefined)
       : [],
+    controls: Object.values(doc?.effects ?? {}).filter((e) =>
+      (CONTROL_TYPES as readonly string[]).includes(e.type),
+    ),
   };
 }

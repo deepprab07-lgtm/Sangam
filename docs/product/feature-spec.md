@@ -1343,7 +1343,7 @@ Appendix A.1 lists what already ships. These are the remainder.
 
 | Gap | What it does | Lands as |
 |---|---|---|
-| **Expression controls** (slider, angle, point, colour, checkbox, layer, dropdown) | The rigging primitive. Without them expressions can compute but nothing can be *exposed* — and §9.7 live templates are impossible | effect |
+| ~~**Expression controls**~~ **DONE** (number, colour, checkbox, point) | The rigging primitive. Four effects that draw nothing, plus `set_param_link` — `driven = control * scale + offset`, declarative rather than an expression language, cycles impossible by construction. Keyframe the control and everything wired to it animates. What is left of the AE list is the LAYER and DROPDOWN control kinds, which need a layer reference and an enum the format does not carry | effect |
 | Convert audio to keyframes | Drive any property from amplitude. With `detect_beats` this is a whole genre of music video | op |
 | The Smoother / The Wobbler | Smooth noisy keyframes; add controlled randomness | op |
 | Auto-orient along path | A layer that turns to face where it is going | op |
@@ -1355,7 +1355,11 @@ Appendix A.1 lists what already ships. These are the remainder.
 | Motion sketch | Performance-captured position keyframes | UI |
 
 `.sgt` templates already cover much of "save a look and reuse it" (Appendix
-A.5). Expression controls are what turn them into *parametric* templates.
+A.5). Expression controls are what turn them into *parametric* templates — and
+that is now what happens: every control in a design becomes a template SLOT
+(number, colour, boolean, or two for a point), the links travel with the design
+remapped to the new instance, and one knob still asks for one value however
+many layers read it.
 
 ## 12.9 Typography
 
@@ -1471,7 +1475,7 @@ stated user, in order:
 | ~~4~~ | ~~**Track mattes** (§1.5)~~ **DONE** | Unlocked more real compositing than any other single item, as expected. What is left is CHAINS and the AE gesture for reusing one matte across layers |
 | ~~5~~ | ~~**Mastering codec + alpha export**~~ **DONE** | Output can enter a professional pipeline now. What is left of the delivery story is MXF and DNxHD's fixed rasters |
 | 6 | **Anchor point** (§1.1) | Cheapest item in either document relative to what it unblocks |
-| 7 | **Expression controls** | Unblocks templates, rigging and §9.7. Cheap — they are just effects |
+| ~~7~~ | ~~**Expression controls**~~ **DONE** | Exactly as cheap as predicted, and it did unblock parametric templates. Zero new tools: one op inside `apply_edits` |
 | 8 | **Variable fonts + OpenType Devanagari shaping** | Directly load-bearing for the stated wedge |
 | 9 | **Multicam with waveform sync** | Largest editorial absence, and an agent is unusually good at it |
 | ~~10~~ | ~~**Relink / offline media**~~ **DONE** | A missing file renders a MEDIA OFFLINE card instead of nothing, `list_media` reports `online` and finds candidates in a folder you name, and `relink_media` is an ordinary undoable op |
@@ -1547,9 +1551,12 @@ editable) · audio crossfades · `enhance_voice` · `get_waveform` /
 
 `create_template` / `list_templates` / `instantiate_template` — `.sgt`
 templates built from selected clips, auto-exposing every `text.basic` layer as
-a text slot and the palette as colour slots. **This is substantially the
-"save an effect stack and reuse it" feature**; what it lacks is exposed numeric
-controls, which is §12.8's expression controls.
+a text slot, the palette as colour slots, and **every control effect as a
+number, colour, boolean or point slot**. That last one is what makes a template
+PARAMETRIC rather than a locked look: the rig travels with the design, remapped
+to the new instance's ids, so one knob still asks for one value however many
+layers read it. A link whose control was left out of the selection is dropped
+and named in the warnings rather than shipped broken.
 
 **Timecode**: SMPTE source timecode read at import, `sourceTimecodeIn` on
 every clip, a sequence start (`01:00:00:00` broadcast-style), and `-timecode`
@@ -1598,6 +1605,16 @@ are refused with `matte.chained`, and partial coverage warns by name) ·
 adjustment layers · speed ramps
 (`ramp_speed`) · ~19 transitions with beat-snap · 8 kinetic caption styles
 driven by real per-word text layers.
+
+**The rig**: four `control.*` effects that draw nothing (number, colour,
+checkbox, point) and `set_param_link` — `driven = control * scale + offset`,
+declarative rather than an expression language, with cycles impossible by
+construction because a link's source must be a control and a control is never
+driven. A link is a LENS: the driven param's own value stays stored and comes
+back on unlink. Keyframe the control and every layer wired to it animates
+together; the export bakes that at the clip midpoint and says so by name.
+Reachable from the Motion workspace's Controls section and from Claude through
+the same op — zero new tools.
 
 **Effects: 34 types** — 16 hand-written plus 18 `.sgfx` manifests, of which
 three are GRAPH effects (`stylize.glow`, `stylize.drop_shadow`,

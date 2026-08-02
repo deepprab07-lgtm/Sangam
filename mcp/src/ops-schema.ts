@@ -278,6 +278,22 @@ export const editOpInput = z.discriminatedUnion('op', [
       .describe('The new file’s size, so the NEXT relink can tell an exact match from a re-encode.'),
   }),
   z.object({
+    op: z.literal('set_param_link'),
+    opId,
+    effect: z.string().describe('The effect carrying the param to be driven.'),
+    param: z.string().min(1),
+    from: z
+      .string()
+      .nullable()
+      .describe(
+        'The control.* effect supplying the value, or null to unlink. Controls draw nothing and ' +
+          'exist to be linked from — add one with add_effect { type: "control.number" }.',
+      ),
+    source: z.string().optional().describe('Which param of the control to read (default "value"; use x/y for control.point).'),
+    scale: z.number().optional().describe('driven = control * scale + offset. Default 1.'),
+    offset: z.number().optional().describe('Added after the multiply. Default 0.'),
+  }),
+  z.object({
     op: z.literal('add_effect'),
     opId,
     clip: z.string(),
@@ -289,6 +305,14 @@ export const editOpInput = z.discriminatedUnion('op', [
     opId,
     effect: z.string(),
     params: z.record(z.string(), z.union([z.number(), z.string(), z.boolean()])),
+    merge: z
+      .boolean()
+      .optional()
+      .describe(
+        'REPLACES the effect’s params by default — send every param you want to keep. Pass ' +
+          'merge:true to write only the named ones, which is what you want when turning a single ' +
+          'knob (a control’s value, one grade slider) without dropping the rest.',
+      ),
   }),
   z.object({
     op: z.literal('remove_effect'),
@@ -722,6 +746,19 @@ export function toEditOp(input: EditOpInput): EditOp {
       if (input.sizeBytes !== undefined) out.sizeBytes = input.sizeBytes;
       return out;
     }
+    case 'set_param_link': {
+      const out: Extract<EditOp, { op: 'set_param_link' }> = {
+        op: 'set_param_link',
+        effect: input.effect,
+        param: input.param,
+        from: input.from,
+      };
+      if (input.opId !== undefined) out.opId = input.opId;
+      if (input.source !== undefined) out.source = input.source;
+      if (input.scale !== undefined) out.scale = input.scale;
+      if (input.offset !== undefined) out.offset = input.offset;
+      return out;
+    }
     case 'set_clip_props': {
       const out: Extract<EditOp, { op: 'set_clip_props' }> = { op: 'set_clip_props', clip: input.clip };
       if (input.opId !== undefined) out.opId = input.opId;
@@ -782,6 +819,7 @@ export function toEditOp(input: EditOpInput): EditOp {
         params: input.params,
       };
       if (input.opId !== undefined) out.opId = input.opId;
+      if (input.merge !== undefined) out.merge = input.merge;
       return out;
     }
     case 'remove_effect': {

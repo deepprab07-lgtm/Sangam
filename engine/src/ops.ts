@@ -78,7 +78,9 @@ import {
   RANGE_UNITS,
   SHAPE_KINDS,
   type SangamTemplate,
+  CONTROL_EFFECT_TYPES,
   TimecodeError,
+  isControlEffect,
   isTimecode,
   timecodeFormat,
   timecodeToFrames,
@@ -190,6 +192,31 @@ export type EditOp =
       trackMatte?: { source: string; mode: TrackMatteMode } | null;
     }
   | {
+      /**
+       * Drive one effect param from a CONTROL effect — the rigging primitive
+       * (feature-spec §12.8). `driven = control * scale + offset`.
+       *
+       * Declarative rather than an expression, for the reason `.sgfx` guards
+       * are: a language is another parser to get wrong inside a format that is
+       * final from day one. `from` must be a `control.*` effect, which makes
+       * cycles impossible by construction.
+       *
+       * `from: null` removes the link; the param's own stored value — which
+       * was never overwritten — shows again.
+       */
+      op: 'set_param_link';
+      opId?: string;
+      /** The effect carrying the param to be driven. */
+      effect: string;
+      param: string;
+      /** The control effect, or null to unlink. */
+      from: string | null;
+      /** Which param of the control to read (default 'value'). */
+      source?: string;
+      scale?: number;
+      offset?: number;
+    }
+  | {
       op: 'add_effect';
       opId?: string;
       clip: string;
@@ -201,6 +228,17 @@ export type EditOp =
       opId?: string;
       effect: string;
       params: Record<string, number | string | boolean>;
+      /**
+       * Merge into the effect's existing params instead of REPLACING them.
+       *
+       * The default is replace, and has been since the first op batch, which
+       * is fine when a panel round-trips a whole effect and a trap when
+       * anything writes one knob: `{ value: 200 }` on a control effect
+       * replaces its label, min and max with nothing. Turning one knob is the
+       * single commonest thing done to a rig, so it gets a way to say so
+       * rather than a footnote.
+       */
+      merge?: boolean;
     }
   | { op: 'remove_effect'; opId?: string; effect: string }
   | {
@@ -1581,6 +1619,56 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
       if (op.sizeBytes !== undefined) media!.sizeBytes = op.sizeBytes;
       return result;
     }
+    case 'set_param_link': {
+      const effect = doc.effects[op.effect];
+      if (!effect) fail('effect.unknown', `/effects/${op.effect}`, `unknown effect ${op.effect}`);
+      if (typeof op.param !== 'string' || op.param.trim() === '') {
+        fail('link.bad_param', `/effects/${op.effect}`, 'a link needs a param name');
+      }
+      // A control is the SOURCE of a rig, never a target. Refusing here is what
+      // keeps the graph one level deep and cycles unreachable — the class of
+      // bug a rigging feature usually ships with.
+      if (isControlEffect(effect!.type)) {
+        fail(
+          'link.control_target',
+          `/effects/${op.effect}`,
+          `${effect!.type} is a control — controls drive params, they are not driven`,
+        );
+      }
+      const links = (effect!.links ?? []).filter((l) => l.param !== op.param);
+      if (op.from === null) {
+        if (links.length === 0) delete effect!.links;
+        else effect!.links = links;
+        return result;
+      }
+      const control = doc.effects[op.from];
+      if (!control) {
+        fail('link.unknown_control', `/effects/${op.effect}`, `no effect ${op.from} to link from`);
+      }
+      if (!isControlEffect(control!.type)) {
+        fail(
+          'link.not_a_control',
+          `/effects/${op.effect}`,
+          `${op.from} is ${control!.type}; a link's source must be one of ${CONTROL_EFFECT_TYPES.join(', ')}`,
+        );
+      }
+      for (const n of [op.scale, op.offset]) {
+        if (n !== undefined && !Number.isFinite(n)) {
+          fail('link.bad_number', `/effects/${op.effect}`, 'scale and offset must be finite numbers');
+        }
+      }
+      effect!.links = [
+        ...links,
+        {
+          param: op.param,
+          effect: op.from,
+          ...(op.source !== undefined ? { source: op.source } : {}),
+          ...(op.scale !== undefined ? { scale: op.scale } : {}),
+          ...(op.offset !== undefined ? { offset: op.offset } : {}),
+        },
+      ];
+      return result;
+    }
     case 'set_media_props': {
       const media = doc.media[op.media];
       if (!media) fail('media.unknown', `/media/${op.media}`, `unknown media ${op.media}`);
@@ -2189,7 +2277,7 @@ function applyOne(doc: SangamDocument, op: EditOp): OpResult {
         fail('ref.missing_effect', `/effects/${op.effect}`, `effect ${op.effect} does not exist`);
       }
       assertEffectUnlocked(doc, op.effect);
-      effect.params = op.params;
+      effect.params = op.merge === true ? { ...effect.params, ...op.params } : op.params;
       return result;
     }
 

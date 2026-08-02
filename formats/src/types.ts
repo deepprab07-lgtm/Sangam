@@ -442,11 +442,76 @@ export interface Clip {
   link?: LinkId;
 }
 
+/**
+ * One param DRIVEN by a control effect — the rigging primitive.
+ *
+ * After Effects exposes a rig with Expression Controls: a null layer carrying
+ * sliders and colour swatches, and expressions elsewhere reading them. Without
+ * something equivalent a template can only swap text and colours, and a
+ * "parametric" template is impossible (feature-spec §12.8).
+ *
+ * This is the DECLARATIVE half of that, and deliberately not an expression
+ * language — the same reasoning `.sgfx` guards use: a language is another
+ * parser to get wrong, and a document format that is final from day one cannot
+ * afford one. A link reads a control's value and applies an affine map:
+ *
+ *     driven = source * scale + offset
+ *
+ * `source` must be a `control.*` effect, which makes CYCLES IMPOSSIBLE BY
+ * CONSTRUCTION: controls render nothing and are never themselves driven, so
+ * there is no graph to walk and no cycle to detect at render time.
+ */
+export interface ParamLink {
+  /** The param on THIS effect that the control drives. */
+  param: string;
+  /**
+   * The `control.*` effect supplying the value. Any clip, any track.
+   *
+   * A plain string rather than the branded `EffectId`, like every id an OP
+   * carries: this arrives from outside and is exactly where an unknown id has
+   * to be caught (`link.unknown_control`), so it cannot show up already
+   * asserting it is one.
+   */
+  effect: string;
+  /** Which param of the control to read. Defaults to `value`. */
+  source?: string;
+  /** Multiplier applied to the control's value (default 1). */
+  scale?: number;
+  /** Added after the multiply (default 0). */
+  offset?: number;
+}
+
 export interface Effect {
   id: EffectId;
   /** Namespaced type, e.g. "color.basic", "transform.scale". */
   type: string;
   params: Record<string, number | string | boolean>;
+  /**
+   * Params driven by a control effect rather than by their own stored value.
+   * The stored value stays put and is what shows again if the link is removed
+   * — a link is a lens over the document, never a rewrite of it.
+   */
+  links?: ParamLink[];
+}
+
+/**
+ * Effects that DRAW NOTHING and exist only to expose a value.
+ *
+ * After Effects' Expression Controls, in the four shapes that carry the work:
+ * a number (slider or angle), a colour, a checkbox and a point. They are
+ * ordinary effects — keyframable, catalogued, reachable through `add_effect`
+ * — and their whole job is to be the one place a rig, or a template slot, or
+ * a person changes a value that many layers read.
+ */
+export const CONTROL_EFFECT_TYPES = [
+  'control.number',
+  'control.color',
+  'control.checkbox',
+  'control.point',
+] as const;
+
+export function isControlEffect(type: string): boolean {
+  return (CONTROL_EFFECT_TYPES as readonly string[]).includes(type);
 }
 
 /** The one-click caption/lyric styles (Doc 01 §4.11). */

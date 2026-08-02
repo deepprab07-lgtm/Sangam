@@ -267,6 +267,65 @@ export const EFFECT_CATALOG: readonly EffectSpec[] = [
       },
     ],
   },
+
+  /* --------------------------------------------------------------------- */
+  /* Controls: effects that DRAW NOTHING and exist to expose a value.       */
+  /* --------------------------------------------------------------------- */
+
+  {
+    type: 'control.number',
+    name: 'Number Control',
+    category: 'generate',
+    purpose:
+      'Draws NOTHING. A named number other params can be driven from — After Effects’ Slider ' +
+      'Control, and the rigging primitive: put one on a layer, then link any param to it with ' +
+      'apply_edits { op: "set_param_link" }. One knob, many layers. Keyframe the control and ' +
+      'everything wired to it animates together.',
+    params: [
+      { id: 'value', type: 'number', min: -1e6, max: 1e6, default: 0, purpose: 'The value this control exposes' },
+      { id: 'label', type: 'string', default: '', purpose: 'What to call it in a panel or a template slot' },
+      { id: 'min', type: 'number', default: 0, purpose: 'Suggested lower bound for a UI slider (not enforced)' },
+      { id: 'max', type: 'number', default: 100, purpose: 'Suggested upper bound for a UI slider (not enforced)' },
+    ],
+  },
+  {
+    type: 'control.color',
+    name: 'Colour Control',
+    category: 'generate',
+    purpose:
+      'Draws NOTHING. A named colour other params can be driven from — one swatch re-branding ' +
+      'every layer wired to it. Colours pass through a link untouched; scale and offset are ' +
+      'numeric and are ignored here.',
+    params: [
+      { id: 'value', type: 'color', default: '#E5484D', purpose: 'The colour this control exposes' },
+      { id: 'label', type: 'string', default: '', purpose: 'What to call it in a panel or a template slot' },
+    ],
+  },
+  {
+    type: 'control.checkbox',
+    name: 'Checkbox Control',
+    category: 'generate',
+    purpose:
+      'Draws NOTHING. A named on/off other params can be driven from — one switch turning a ' +
+      'whole look on across several layers.',
+    params: [
+      { id: 'value', type: 'choice', choices: ['off', 'on'], default: 'off', purpose: 'The state this control exposes' },
+      { id: 'label', type: 'string', default: '', purpose: 'What to call it in a panel or a template slot' },
+    ],
+  },
+  {
+    type: 'control.point',
+    name: 'Point Control',
+    category: 'generate',
+    purpose:
+      'Draws NOTHING. A named X/Y other params can be driven from — link x and y separately ' +
+      '(set_param_link with source:"x" / source:"y") to move several layers from one place.',
+    params: [
+      { id: 'x', type: 'number', min: -1e5, max: 1e5, default: 0, unit: 'px', purpose: 'Horizontal value' },
+      { id: 'y', type: 'number', min: -1e5, max: 1e5, default: 0, unit: 'px', purpose: 'Vertical value' },
+      { id: 'label', type: 'string', default: '', purpose: 'What to call it in a panel or a template slot' },
+    ],
+  },
   {
     type: 'text.animator',
     name: 'Text animator',

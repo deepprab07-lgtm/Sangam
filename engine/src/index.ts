@@ -169,3 +169,5 @@ export type {
   MatchClipColorRequest,
   MatchClipColorResult,
 } from './render/color-match.js';
+
+export { RigError, applyLinks, controlEffects, controlLabel, controlValue } from './rig.js';

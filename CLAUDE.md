@@ -305,7 +305,11 @@ sharpen, mosaic, distort, grain and — since the graph-shaped `.sgfx` step —
 **glow, drop shadow and soft focus** exist; compound blur and displacement map
 still do not, because a branch copies its own stream and cannot pull in a
 second layer. Anchor point, non-uniform scale, solid layers and **track
-mattes** are in; the colour fields are
+mattes** are in. **The rig** is in too: four `control.*` effects that draw
+nothing plus `set_param_link` (`driven = control * scale + offset`,
+declarative rather than an expression language, cycles impossible by
+construction), which makes `.sgt` templates parametric — every control becomes
+a slot. The colour fields are
 reserved and `describe_capabilities` says plainly that the ffmpeg lane honours
 none of them. Export now
 reaches a professional pipeline: **ProRes, DNxHR, lossless Animation and ALPHA**
@@ -407,6 +411,11 @@ Hard-won, and not obvious from the code:
   — blend operand order is obvious over colour bars and invisible over a night
   sky — the synthetic `testsrc2`/`gradients` sources stay. Add the real clip
   alongside them, do not replace them.
+- **`set_effect_params` REPLACES the params it is given** — it always has, and
+  nothing said so until a rig's knob started deleting its own label. Pass
+  `merge: true` to write only the ones you name. The general lesson is the
+  one that already cost a day: **a tool's result shape — and an op's write
+  semantics — is an API**, so state it in the schema where a caller reads it.
 - **A capability no document names does not exist.** Not to a reader, and not
   to Claude. An external review listed fifteen shipping features as gaps —
   ripple trim, marker CRUD, LUTs, proxies, `.sgt` templates — because nothing
@@ -450,7 +459,7 @@ Kept short on purpose; each has its full account in `docs/engineering/`.
 | `docs/engineering/effects.md` | `.sgfx`: the format, its safety rules, the graph step, the three stages |
 | `docs/engineering/media.md` | Offline media, the MEDIA OFFLINE card, candidate search and `relink_media` |
 | `docs/engineering/timeline.md` | Timeline grammar, markers, three-point, nesting |
-| `docs/engineering/animation.md` · `motion.md` | Keyframes, shape layers, text animators |
+| `docs/engineering/animation.md` · `motion.md` | Keyframes, shape layers, text animators, and **the rig** (control effects + parameter links) |
 | `docs/engineering/color.md` | Lumetri sections and Ultra Key, deviation by deviation |
 | `docs/engineering/interchange.md` · `templates.md` · `audio.md` | OTIO, subtitles, `.sgt`, ducking |
 | `docs/engineering/ai-jobs.md` | The AI CLI contract and the backends |

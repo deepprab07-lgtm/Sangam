@@ -34,7 +34,7 @@ import type { ErrorObject } from 'ajv';
 import type { Keyframe } from './animate.js';
 import type { RationalTime } from './time.js';
 import { add, cmp, lte, toSeconds } from './time.js';
-import { BLEND_MODES, TRANSITION_KINDS, type BlendMode, type CropParams, type MaskParams, type MediaKind, type TrackKind, type TransitionKind } from './types.js';
+import { BLEND_MODES, TRANSITION_KINDS, isControlEffect, type BlendMode, type CropParams, type MaskParams, type MediaKind, type TrackKind, type TransitionKind } from './types.js';
 import type { ValidationIssue, ValidationResult } from './validate.js';
 
 export type TemplateId = `sgt_${string}`;
@@ -55,8 +55,16 @@ export type SlotId = `sl_${string}`;
  *  - `number` — any numeric param the designer chose to expose (a size, a
  *               corner radius, a stroke width).
  *  - `media`  — a document media id supplying the SOURCE of one or more clips.
+ *  - `boolean`— an on/off, carried as the strings "on" and "off" because a
+ *               slot value is a string or a number and an effect param that
+ *               switches something is a `choice`. It exists so a panel can
+ *               draw a CHECKBOX rather than a text field, which is the whole
+ *               difference between a template someone can use and a form.
  */
-export const SLOT_KINDS = ['text', 'color', 'number', 'media'] as const;
+export const SLOT_KINDS = ['text', 'color', 'number', 'media', 'boolean'] as const;
+
+/** The two values a boolean slot may hold. */
+export const BOOLEAN_SLOT_VALUES = ['on', 'off'] as const;
 
 export type SlotKind = (typeof SLOT_KINDS)[number];
 
@@ -129,6 +137,26 @@ export interface TemplateEffect {
   id: TemplateEffectId;
   type: string;
   params: Record<string, number | string | boolean>;
+  /**
+   * The rig, travelling with the design.
+   *
+   * Same shape as a document `ParamLink` (see `types.ts`) except that `effect`
+   * names a TEMPLATE effect id, so instantiation remaps it exactly as it
+   * remaps everything else. That remap is the entire reason links are carried
+   * rather than flattened: a template whose links still pointed at the source
+   * project's ids would either dangle or — far worse — wire the new instance
+   * to the old one's controls.
+   */
+  links?: TemplateParamLink[];
+}
+
+/** A `ParamLink` in template-local id space. */
+export interface TemplateParamLink {
+  param: string;
+  effect: TemplateEffectId;
+  source?: string;
+  scale?: number;
+  offset?: number;
 }
 
 export interface TemplateAnimation {
@@ -299,6 +327,21 @@ export const SGT_SCHEMA_V1 = {
           id: { type: 'string', pattern: '^tfx_[A-Za-z0-9]+$' },
           type: { type: 'string', minLength: 1 },
           params: { type: 'object', additionalProperties: { type: ['number', 'string', 'boolean'] } },
+          links: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                param: { type: 'string', minLength: 1 },
+                effect: { type: 'string', pattern: '^tfx_[A-Za-z0-9]+$' },
+                source: { type: 'string', minLength: 1 },
+                scale: { type: 'number' },
+                offset: { type: 'number' },
+              },
+              required: ['param', 'effect'],
+              additionalProperties: false,
+            },
+          },
         },
         required: ['id', 'type', 'params'],
         additionalProperties: false,
@@ -577,11 +620,55 @@ export function validateTemplate(template: unknown): ValidationResult {
         message: `number slot "${slot.key}" has a non-numeric default`,
       });
     }
+    if (
+      slot.kind === 'boolean' &&
+      slot.default !== undefined &&
+      !(BOOLEAN_SLOT_VALUES as readonly unknown[]).includes(slot.default)
+    ) {
+      issues.push({
+        code: 'template.bad_default',
+        path: `/slots/${slot.id}`,
+        message: `boolean slot "${slot.key}" defaults to ${JSON.stringify(slot.default)}; it must be "on" or "off"`,
+      });
+    }
     if (slot.kind !== 'number' && slot.default !== undefined && typeof slot.default !== 'string') {
       issues.push({
         code: 'template.bad_default',
         path: `/slots/${slot.id}`,
         message: `${slot.kind} slot "${slot.key}" has a non-string default`,
+      });
+    }
+  }
+
+  // The rig. The same two rules the document op enforces, checked again here
+  // because a `.sgt` arrives from outside — downloaded, hand-edited, generated
+  // — and is exactly where a link pointing somewhere impossible shows up.
+  for (const effect of Object.values(t.effects)) {
+    for (const link of effect.links ?? []) {
+      const control = t.effects[link.effect];
+      if (control === undefined) {
+        issues.push({
+          code: 'template.missing_effect',
+          path: `/effects/${effect.id}`,
+          message: `${effect.type}.${link.param} is linked to ${link.effect}, which is not in this template`,
+        });
+        continue;
+      }
+      if (!isControlEffect(control.type)) {
+        issues.push({
+          code: 'template.link_not_a_control',
+          path: `/effects/${effect.id}`,
+          message:
+            `${effect.type}.${link.param} is linked to ${control.id}, which is a ${control.type}; ` +
+            'a link may only read a control.* effect',
+        });
+      }
+    }
+    if ((effect.links ?? []).length > 0 && isControlEffect(effect.type)) {
+      issues.push({
+        code: 'template.link_control_target',
+        path: `/effects/${effect.id}`,
+        message: `${effect.id} is a control and carries links; controls drive params, they are not driven`,
       });
     }
   }

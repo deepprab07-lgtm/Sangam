@@ -56,6 +56,7 @@ The second gate is the one that catches a clip drawn in the wrong place.
 | `13-real-footage` | the same renderer against REAL material: 1916 wide, 24 fps, a dark scene |
 | `14-track-matte` | one layer cutting another: the EDGE of the cut, which two sample points cannot see |
 | `15-graph-effects` | glow, soft focus and drop shadow on real footage — the class of effect that needs the layer split |
+| `16-rig` | one control driving two layers and animating them together — the case for a feature that leaves NO trace in the document |
 
 Uncovered, and worth adding when someone touches them: speed ramps,
 adjustment layers, shape layers, and the Ultra Key.

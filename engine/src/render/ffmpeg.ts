@@ -67,6 +67,7 @@ import {
   framesToTimecode,
   timecodeFormat,
   timecodeToFrames,
+  isControlEffect,
 } from '@sangam/formats';
 import {
   clipAt,
@@ -116,6 +117,7 @@ function dumpFilters(where: string, filters: string[]): void {
 }
 import { defaultFontFile, resolveFont, substitutionNote } from './fonts.js';
 import { mediaOnline, sourceTimecodeAt } from '../media-link.js';
+import { applyLinks } from '../rig.js';
 import { fontCoverageWarning, layoutText, type TextLayout } from './textlayout.js';
 import {
   compressSeries,
@@ -632,10 +634,41 @@ export function maskSteps(mask: MaskParams): string[] {
  * renders one static frame per call, so ANY param animates exactly here —
  * export is the constrained path (see animatedEffectPlan).
  */
+/**
+ * An effect's params as they are AT THIS INSTANT: keyframes evaluated, then
+ * control links applied.
+ *
+ * Order matters and this is the one that is right. A link is the rig's answer
+ * — one knob many layers read — so it must win over the driven param's own
+ * animation, exactly as an expression overrides keyframes in After Effects.
+ * The control's OWN value may itself be keyframed, and that is how a rig
+ * animates: `applyLinks` reads the control through `effectAt`, so a keyframed
+ * slider drives everything wired to it.
+ */
 function effectAt(doc: SangamDocument, effect: Effect, tInClip: number): Effect {
   const anims = animationsForEffect(doc.animations, effect.id);
-  if (anims.length === 0) return effect;
-  return { ...effect, params: evaluateParamsAt(effect.params, anims, tInClip) };
+  const animated =
+    anims.length === 0 ? effect : { ...effect, params: evaluateParamsAt(effect.params, anims, tInClip) };
+  return applyLinks(animatedControls(doc, tInClip), animated);
+}
+
+/**
+ * The document with every CONTROL effect evaluated at this instant.
+ *
+ * Built rather than mutated, and only when something is actually linked: a
+ * project with no rig pays nothing, and a rig pays one shallow copy per
+ * effect-resolution rather than a walk per link.
+ */
+function animatedControls(doc: SangamDocument, tInClip: number): SangamDocument {
+  let effects: Record<string, Effect> | undefined;
+  for (const [id, fx] of Object.entries(doc.effects)) {
+    if (!isControlEffect(fx.type)) continue;
+    const anims = animationsForEffect(doc.animations, id);
+    if (anims.length === 0) continue;
+    effects ??= { ...doc.effects };
+    effects[id] = { ...fx, params: evaluateParamsAt(fx.params, anims, tInClip) };
+  }
+  return effects === undefined ? doc : { ...doc, effects };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2586,11 +2619,42 @@ export class FfmpegRenderer implements Renderer {
                     : effectSteps;
               const animators = clipEffects(doc, clip).filter((e) => e.type === 'text.animator');
               for (const fxId of clip.fx) {
-                const effect = doc.effects[fxId];
-                if (!effect) continue;
+                const stored = doc.effects[fxId];
+                if (!stored) continue;
                 // Animators are drawn WITH the text.basic they modify.
-                if (effect.type === 'text.animator') continue;
-                const anims = animationsForEffect(doc.animations, effect.id);
+                if (stored.type === 'text.animator') continue;
+
+                /*
+                 * RIG LINKS, applied before anything else looks at the params.
+                 *
+                 * A control drives a param the way an expression does in After
+                 * Effects: it WINS over that param's own keyframes. So a
+                 * linked param is dropped from `anims` too — leaving it would
+                 * have sendcmd overwrite the rig's value every frame, which is
+                 * the two-paths failure inside a single filter chain.
+                 *
+                 * Baked at the clip midpoint like any other non-commandable
+                 * value, and REPORTED, because a control that is itself
+                 * keyframed cannot be driven through the export's sendcmd
+                 * (the target is another effect's filter, not this one's).
+                 */
+                const linkedParams = new Set((stored.links ?? []).map((l) => l.param));
+                const effect =
+                  linkedParams.size === 0 ? stored : effectAt(doc, stored, toSeconds(clip.dur) / 2);
+                const anims = animationsForEffect(doc.animations, stored.id).filter(
+                  (a) => !linkedParams.has(a.param),
+                );
+                for (const param of linkedParams) {
+                  const link = (stored.links ?? []).find((l) => l.param === param);
+                  const control = link ? doc.effects[link.effect] : undefined;
+                  if (control && animationsForEffect(doc.animations, control.id).length > 0) {
+                    bakedAnimations.push(
+                      `${stored.type}.${param} (driven by control ${control.id}, whose own animation ` +
+                        'is baked at the clip midpoint — a control cannot be driven per frame ' +
+                        'through the export)',
+                    );
+                  }
+                }
 
                 // Missing glyphs are checked here rather than inside the
                 // filter builders: a title with no animators never reaches

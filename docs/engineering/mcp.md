@@ -257,6 +257,17 @@ result from a bare array to `{ media, offlineCount, relinkCandidates? }`,
 matching the host command's long-standing shape; **a tool's result shape is an
 API**, and the change broke two callers before a test that consumes the tool
 the way a caller does caught it.
+The RIG added **no tool** as well, and it is the clearest instance yet of the
+pattern: an entire After Effects subsystem — expression controls and the links
+that read them — reaching Claude as one op, `set_param_link`, plus four entries
+in the effect catalogue. The controls are `add_effect { type: 'control.number' }`
+like any other effect; `describe_capabilities` carries their purposes, and each
+one says in words that it DRAWS NOTHING, because an effect that renders nothing
+is exactly the kind an agent would otherwise report as broken. The one adjacent
+change is a flag rather than a tool: `set_effect_params` gained `merge`, since
+turning a single knob is the commonest edit a rig gets and the op has always
+REPLACED the params it was given — a partial write would have silently deleted
+the control's own label.
 The four `*_mcp_*` host commands added **none** — `set_mcp_enabled` is
 deliberately not a tool, and the other three are UI-only for the
 `get_waveform` reason: an agent has no use for a switch it must not touch.

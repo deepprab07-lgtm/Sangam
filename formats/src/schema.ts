@@ -263,6 +263,22 @@ export const SANGAM_SCHEMA_V2 = {
             type: 'object',
             additionalProperties: { type: ['number', 'string', 'boolean'] },
           },
+          /** Params driven by a control effect. See ParamLink in types.ts. */
+          links: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                param: { type: 'string', minLength: 1 },
+                effect: { type: 'string', pattern: '^fx_[A-Za-z0-9]+$' },
+                source: { type: 'string', minLength: 1 },
+                scale: { type: 'number' },
+                offset: { type: 'number' },
+              },
+              required: ['param', 'effect'],
+              additionalProperties: false,
+            },
+          },
         },
         required: ['id', 'type', 'params'],
         additionalProperties: false,

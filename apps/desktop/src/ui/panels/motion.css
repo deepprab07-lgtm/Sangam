@@ -56,6 +56,50 @@
   padding: 2px 0;
 }
 
+/* One extra column for the link picker, only on rows that draw one — a project
+   with no rig pays nothing, including in layout. */
+.motion-row.has-link {
+  grid-template-columns: 24px minmax(0, 1fr) 72px 20px 72px 24px;
+}
+
+/* A driven property reads its value from somewhere else, and the row says so
+   without colour alone: the label goes italic beside the tinted picker. */
+.motion-row.linked .motion-row-label {
+  font-style: italic;
+}
+
+.motion-row.linked .motion-row-link {
+  border-color: var(--red-tint);
+  color: var(--text-bright);
+}
+
+.motion-row-link {
+  min-width: 0;
+  font-size: 11px;
+}
+
+/* The rig section: name, value(s), remove. Two value fields for a point. */
+.motion-control-row {
+  grid-template-columns: minmax(0, 1fr) auto auto 24px;
+}
+
+.motion-control-name {
+  text-align: left;
+}
+
+.motion-rig-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.motion-rig-add button {
+  gap: 2px;
+  font-size: 11px;
+  padding: 3px 6px;
+}
+
 .motion-row-label {
   font-size: 12px;
   white-space: nowrap;

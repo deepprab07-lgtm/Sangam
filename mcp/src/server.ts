@@ -520,7 +520,14 @@ export function createServer(): McpServer {
         'ASS caption styles stay on add_caption_track), ' +
         'set_animation (keyframe an effect param: keyframes [{t (CLIP-relative seconds), value, ease}]; ' +
         'ease hold|linear|ease_in|ease_out|ease_in_out|bezier) and remove_animation, ' +
-        'set_clip_props, add_effect, set_effect_params, remove_effect, ' +
+        'set_clip_props, add_effect, set_effect_params (REPLACES the params — pass merge:true to ' +
+        'write only the ones you name), remove_effect, ' +
+        'set_param_link (the RIG: drive one effect param from a control.* effect, ' +
+        'driven = control * scale + offset. Add a control with add_effect { type: "control.number" ' +
+        '| "control.color" | "control.checkbox" | "control.point" } — they draw nothing and exist ' +
+        'to be linked from, so one knob moves many layers. Keyframe the CONTROL and everything ' +
+        'wired to it animates together; from:null unlinks and the param\'s own stored value comes ' +
+        'back. Every control in a design becomes a template slot when you save a .sgt), ' +
         'add_transition/set_transition/remove_transition (20 kinds on cuts, dur centered), ' +
         'duck_audio (dialogue-aware music ducking: pass the speech ranges in SEQUENCE time — the ' +
         'transcript remapped through the cuts, or the complement of a silence pass — and it writes an ' +

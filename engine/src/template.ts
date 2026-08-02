@@ -31,7 +31,9 @@
 import {
   activeSequence,
   add,
+  BOOLEAN_SLOT_VALUES,
   cmp,
+  isControlEffect,
   lte,
   mul,
   newAnimationId,
@@ -63,6 +65,7 @@ import {
   type TemplateAnimation,
   type TemplateClip,
   type TemplateEffect,
+  type TemplateParamLink,
   type TemplateSlot,
   type TemplateTrack,
   type TemplateTransition,
@@ -134,6 +137,11 @@ export interface CreateTemplateOptions {
    * than one per layer. Default true.
    */
   colorSlots?: boolean;
+  /**
+   * Expose every CONTROL effect in the design as a slot — what turns a `.sgt`
+   * from a locked look into a PARAMETRIC one. Default true.
+   */
+  controlSlots?: boolean;
 }
 
 export interface CreateTemplateResult {
@@ -249,6 +257,42 @@ export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions)
       effectIdMap.set(fxId, id);
       effects[id] = { id, type: effect.type, params: { ...effect.params } };
     }
+  }
+
+  // The rig travels with the design — REMAPPED, in a second pass, because a
+  // link may point at a control on another clip in the same selection whose
+  // template id did not exist yet on the first. A link whose control was left
+  // out of the selection is dropped and named: the driven param keeps its own
+  // stored value, so the design still renders, and silently shipping a
+  // half-rig is exactly the "report what you cannot do" failure.
+  const droppedLinks: string[] = [];
+  for (const clip of selected) {
+    for (const fxId of clip.fx) {
+      const source = doc.effects[fxId]!;
+      const links = (source.links ?? [])
+        .map((link) => {
+          const mapped = effectIdMap.get(link.effect);
+          if (mapped === undefined) {
+            droppedLinks.push(`${source.type}.${link.param}`);
+            return undefined;
+          }
+          return {
+            param: link.param,
+            effect: mapped as `tfx_${string}`,
+            ...(link.source !== undefined ? { source: link.source } : {}),
+            ...(link.scale !== undefined ? { scale: link.scale } : {}),
+            ...(link.offset !== undefined ? { offset: link.offset } : {}),
+          };
+        })
+        .filter((l): l is TemplateParamLink => l !== undefined);
+      if (links.length > 0) effects[effectIdMap.get(fxId)!]!.links = links;
+    }
+  }
+  if (droppedLinks.length > 0) {
+    warnings.push(
+      `${droppedLinks.length} control link(s) dropped — the control effect is not on a selected clip ` +
+        `(${[...new Set(droppedLinks)].join(', ')}). Those params keep their own stored value.`,
+    );
   }
 
   const clips: Record<string, TemplateClip> = {};
@@ -367,6 +411,63 @@ export function createTemplate(doc: SangamDocument, opts: CreateTemplateOptions)
         default: value,
         targets,
       });
+    }
+  }
+
+  /*
+   * CONTROL SLOTS — what makes a template PARAMETRIC.
+   *
+   * Text and colour slots swap the design's content. A control slot exposes
+   * the design's BEHAVIOUR: one "Speed" number driving three animations, one
+   * brand swatch driving five layers, one checkbox turning a look on. The
+   * designer already did the wiring with `set_param_link`; all this does is
+   * carry the knob out to the panel, which is the entire point of putting a
+   * control on a layer in the first place.
+   *
+   * Every exposed slot writes the control's OWN value param, never the driven
+   * params — so a template with one control and eight links asks for one
+   * value, and the eight follow at render time.
+   */
+  if (opts.controlSlots !== false) {
+    for (const effect of Object.values(effects)) {
+      if (!isControlEffect(effect.type)) continue;
+      const label = typeof effect.params['label'] === 'string' ? effect.params['label'].trim() : '';
+      const base = slugify(label, 'control');
+      const named = label !== '' ? label : effect.type.replace('control.', '');
+      const expose = (
+        param: string,
+        kind: 'number' | 'color' | 'boolean',
+        suffix: string,
+      ): void => {
+        const raw = effect.params[param];
+        if (typeof raw !== (kind === 'number' ? 'number' : 'string')) return;
+        const value = raw as string | number;
+        slots.push({
+          id: newSlotId(),
+          key: uniqueKey(suffix === '' ? base : `${base}_${suffix}`, takenKeys),
+          label: suffix === '' ? named : `${named} ${suffix.toUpperCase()}`,
+          kind,
+          default: value,
+          targets: [{ effect: effect.id, param }],
+        });
+      };
+      switch (effect.type) {
+        case 'control.number':
+          expose('value', 'number', '');
+          break;
+        case 'control.color':
+          expose('value', 'color', '');
+          break;
+        case 'control.checkbox':
+          expose('value', 'boolean', '');
+          break;
+        case 'control.point':
+          // Two slots, because a panel has no 2-up field and a template that
+          // asked for "80,120" as a string would be parsing coordinates.
+          expose('x', 'number', 'x');
+          expose('y', 'number', 'y');
+          break;
+      }
     }
   }
 
@@ -538,6 +639,16 @@ export function applyTemplate(doc: SangamDocument, req: InstantiateTemplateReque
     if (slot.kind !== 'number' && typeof value !== 'string') {
       fail('template.bad_slot_value', `/slots/${slot.id}`, `slot "${slot.key}" needs a string`);
     }
+    if (slot.kind === 'boolean' && !(BOOLEAN_SLOT_VALUES as readonly unknown[]).includes(value)) {
+      // A checkbox that accepted "yes" would write "yes" into a choice param
+      // and render as if it were off, which is the silent-approximation
+      // failure: refuse and say what the two values are.
+      fail(
+        'template.bad_slot_value',
+        `/slots/${slot.id}`,
+        `slot "${slot.key}" is a switch: it takes "on" or "off", not ${JSON.stringify(value)}`,
+      );
+    }
     if (slot.kind === 'media') {
       const media = doc.media[value as string];
       if (!media) {
@@ -613,6 +724,20 @@ export function applyTemplate(doc: SangamDocument, req: InstantiateTemplateReque
       id,
       type: effect.type,
       params: { ...effect.params, ...(overrides.get(effect.id) ?? {}) },
+      // Links are remapped like every other reference. Instantiate a template
+      // twice and each instance's rig drives its OWN layers — the whole reason
+      // the two id namespaces are separate.
+      ...((effect.links ?? []).length > 0
+        ? {
+            links: effect.links!.map((link) => ({
+              param: link.param,
+              effect: effectMap.get(link.effect)!,
+              ...(link.source !== undefined ? { source: link.source } : {}),
+              ...(link.scale !== undefined ? { scale: link.scale } : {}),
+              ...(link.offset !== undefined ? { offset: link.offset } : {}),
+            })),
+          }
+        : {}),
     };
     created.push(id);
   }

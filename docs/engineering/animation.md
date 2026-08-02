@@ -169,3 +169,124 @@ accumulate.
 effect, param, the clip carrying it (for timeline placement) and keyframes as
 `{ atSeconds, value, ease }` — enough for a keyframe editor to draw lanes
 without fetching the whole document.
+
+## Expression controls and parameter links — the rig
+
+`feature-spec.md` §12.8 puts this first among the animation gaps: *"the rigging
+primitive. Without them expressions can compute but nothing can be exposed —
+and live templates are impossible."* A `.sgt` could swap text and colours; a
+PARAMETRIC template — one "Speed" knob driving three animations, one "Brand"
+swatch driving five layers — needed somewhere for that knob to live.
+
+### Four controls that draw nothing
+
+`control.number` · `control.color` · `control.checkbox` · `control.point`.
+Ordinary effects: catalogued, added with `add_effect`, keyframable, removable.
+`buildEffect` returns `empty()` for all four — listed as explicit cases, not
+left to the unknown-type fallthrough, so "this renders nothing" is a decision
+the drift gate can see. Each carries a `label`, which is what a panel and a
+template slot call it; unlabelled, the id is used, never a generated
+"Control 3".
+
+### A link is declarative, not an expression
+
+```
+driven = control * scale + offset
+```
+
+`Effect.links?: ParamLink[]`, stored on the DRIVEN side:
+`{ param, effect, source?, scale?, offset? }`.
+
+After Effects wires a rig with JavaScript
+(`thisComp.layer("Rig").effect("Speed")("Slider")`). That is a whole language
+to specify, sandbox, version and get wrong, inside a document format that is
+final from day one — the same reasoning that rejected an expression language
+for `.sgfx` guards. An affine map covers what a rig actually does: scale a
+value, invert it, offset it, share it. Expressions remain the 2.0 item they
+always were, and when they arrive they read the same controls.
+
+**Cycles are impossible by construction.** A link's source must be a `control.*`
+effect, and a control is never itself driven (`applyLinks` skips them,
+`set_param_link` refuses them as a target). There is no graph to walk, no depth
+limit to pick, and no cycle to detect at render time — the one class of bug a
+rigging feature usually ships with.
+
+### A lens, not a rewrite
+
+`applyLinks(doc, effect)` returns a COPY with the linked params replaced. The
+stored value stays put, so unlinking restores exactly what the user last typed.
+That is why resolution happens at render time rather than being written into
+the document: a linked param that overwrote its own storage would lose the
+fallback the moment somebody unlinked it.
+
+Anything unresolvable is LEFT ALONE rather than zeroed — a missing control, an
+absent source param, a colour wired to a size. The type must match the driven
+param's stored type or the link is ignored; a checkbox's `"on"`/`"off"` is the
+one conversion, into a genuinely boolean param. A layer that quietly went black
+because a rig was half-built is worse than one that kept its own value.
+
+### Order of resolution, and the export
+
+`effectAt()` evaluates keyframes FIRST, then applies links — a link wins over
+the driven param's own animation, exactly as an expression overrides keyframes
+in After Effects. Controls are themselves evaluated at the instant first
+(`animatedControls()`, which shallow-copies only when a control is keyframed,
+so a project with no rig pays nothing), and that is how a rig ANIMATES: keyframe
+the knob and everything wired to it follows.
+
+The export lane differs, and says so. A linked param is dropped from the
+sendcmd plan — leaving it would have sendcmd overwrite the rig's value every
+frame, the two-paths failure inside a single filter chain — and resolved at the
+clip midpoint instead. When the driving control is ITSELF keyframed, that is a
+baked animation and lands in the export's warning list naming the control,
+because a control's curve cannot drive another effect's filter per frame
+through sendcmd (the target is a different filter).
+
+### Ops
+
+- `set_param_link { effect, param, from, source?, scale?, offset? }` —
+  `from: null` unlinks. Refusals: `link.control_target` (a control cannot be
+  driven), `link.not_a_control` (the source must be one), `link.unknown_control`,
+  `link.bad_number`, `link.bad_param`. Re-linking a param replaces its link
+  rather than stacking two.
+- `set_effect_params { …, merge? }` — the op REPLACES an effect's params by
+  default and always has. `merge: true` writes only the named ones, which is
+  what turning a single knob needs: `{ value: 200 }` without it would delete
+  the control's label and slider bounds.
+
+No new tool. The rig reaches Claude as one more op inside `apply_edits`, which
+is how the surface stays at 41/36 (Doc 02: hosts degrade past ~40–60 tools).
+
+### Parametric templates
+
+`createTemplate` carries `links` across, REMAPPED to template-local ids in a
+second pass (a link may point at a control on another clip in the same
+selection, whose id did not exist on the first). A link whose control was left
+out of the selection is dropped and named in the warnings; the driven param
+keeps its own stored value, so the design still renders.
+
+Every control in the design becomes a SLOT: `control.number` → a number slot,
+`control.color` → a colour slot, `control.checkbox` → a `boolean` slot (the
+strings `"on"`/`"off"` — `"yes"` is refused rather than written and silently
+read as off), `control.point` → two number slots, `_x` and `_y`. The slot writes
+the CONTROL, never the driven params, so a template with one knob and eight
+links asks for one number.
+
+`applyTemplate` remaps links to freshly minted document ids like every other
+reference. Instantiate a template twice and each instance's rig drives its own
+layers — the whole reason the two id namespaces are deliberately different
+prefixes.
+
+### In the app
+
+Motion workspace, a **Controls** section under the property sections: every
+control in the PROJECT (not just the selected clip — a rig lives on its own
+layer), each with its name and the value it exposes, and four buttons to add
+one. Every numeric property row grows a link picker listing those controls; the
+driven row goes italic and its picker takes the red tint. All of it goes out as
+the same `set_param_link` and `set_effect_params { merge: true }` ops Claude
+uses — one command API, not two.
+
+Covered by `engine/test/rig.test.ts` (which MEASURES the bar's width rather
+than sampling two points, and pulls a frame back out of the encoded export),
+`apps/desktop/test/motion-rig.test.tsx`, and the `rig` golden case.

@@ -70,7 +70,7 @@ prefixes appears in a document after instantiation.
 ## Slots
 
 ```ts
-{ id, key, label, kind: 'text'|'color'|'number'|'media', default?, targets?, clips?, mediaKinds? }
+{ id, key, label, kind: 'text'|'color'|'number'|'media'|'boolean', default?, targets?, clips?, mediaKinds? }
 ```
 
 - **`key`** is the stable machine name a caller supplies a value for
@@ -83,6 +83,11 @@ prefixes appears in a document after instantiation.
 - **`default`** is the design's own copy or accent colour — what a template
   ships so it can be dropped in and looked at before anything is typed. Media
   slots may not have one.
+- **`boolean`** slots carry the strings `"on"` and `"off"` (a slot value is a
+  string or a number, and an effect param that switches something is a
+  `choice`). They exist so a panel can draw a CHECKBOX rather than a text
+  field, and `"yes"` is refused at instantiation rather than written and read
+  as off.
 
 `validateTemplate` checks that every target names a param the effect actually
 carries (`template.missing_param`), that no slot writes nowhere
@@ -113,6 +118,21 @@ anything it refuses.
   one accent on a card and a title yields **one** slot with two targets, so
   re-branding is one value rather than one per layer. This is the behaviour a
   marketplace template needs and it falls out of the data.
+- **Control slots** (`controlSlots`, default on): every `control.*` effect in
+  the design becomes a slot — `control.number` a number, `control.color` a
+  colour, `control.checkbox` a boolean, `control.point` two numbers (`_x`,
+  `_y`). Keyed by a slug of the control's `label`, labelled with it. This is
+  what makes a template PARAMETRIC: the slot writes the CONTROL, never the
+  params it drives, so a design with one knob and eight links asks for one
+  number and the eight follow at render time.
+- **The rig travels**, remapped in a second pass (a link may point at a control
+  on another clip in the same selection, whose template id did not exist on the
+  first). A link whose control was left OUT of the selection is dropped and
+  named in the warnings; the driven param keeps its own stored value, so the
+  design still renders. `validateTemplate` refuses a hand-edited `.sgt` whose
+  link names a non-control (`template.link_not_a_control`) or hangs one off a
+  control (`template.link_control_target`). Full account of the rig itself in
+  `animation.md`.
 
 The result is validated before it is returned, so `createTemplate` can never
 hand back a `.sgt` that `instantiate_template` would reject.
