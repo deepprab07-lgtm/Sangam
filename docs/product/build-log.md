@@ -1275,6 +1275,18 @@ changelog written from commit subjects would lose.
     The label needs its own escaping, not `escapeDrawtext`: that turns a colon
     into `\\:`, ffmpeg splits the option list there, and the error you get is
     about a nonsense COLOUR.
-  - Still missing, and named: a timecode-mode readout in the timeline.
-  - 1268 TS tests (102 formats + 573 engine + 129 mcp + 464 desktop, 1 skipped)
+  - **The readout, and the two-paths bug it was.** The timeline and viewer
+    carried their OWN timecode arithmetic — rounding 29.97 to 30 and counting
+    plainly — so the number on screen sat 108 frames an hour away from the
+    exported file and the burn-in. Both now go through
+    `formats/src/timecode.ts`. `formatTimecode` is a DURATION (never offset)
+    and `formatPosition` is a POSITION (offset by the sequence start); mixing
+    them would make every clip in the bin an hour long. The ruler follows the
+    same start, because a ruler reading `0:05` beside a playhead reading
+    `01:00:05:00` is two clocks on one screen.
+  - **The readout is also the control**: clicking it sets the sequence start,
+    and `00:00:00:00` CLEARS the field rather than storing a zero — "unset" and
+    "starts at zero" are the same picture and only one should survive a round
+    trip. It lives there because the app has no sequence-settings surface yet.
+  - 1275 TS tests (102 formats + 573 engine + 129 mcp + 471 desktop, 1 skipped)
     + 15 golden cases.

@@ -832,6 +832,12 @@ const en = {
   // Timeline — chrome
   'timeline.title': 'Timeline',
   'timeline.sequences': 'Sequences',
+  'timeline.startTimecode': 'Sequence starts at',
+  'timeline.startTimecode.title': 'Playhead timecode \u2014 click to set where this sequence starts',
+  'timeline.startTimecode.aria': 'Playhead timecode, and the sequence start',
+  'timeline.startTimecode.set': 'Set',
+  'timeline.startTimecode.bad':
+    'Not a timecode this sequence can use. Check the frame rate \u2014 at 29.97 drop frame the labels ;00 and ;01 do not exist at most minutes.',
   'timeline.sequenceTitle': '{name} — {width}x{height}, {duration}s',
   'timeline.sequenceTitle.nested': '{name} — {width}x{height}, {duration}s (nested in {count})',
   'timeline.newSequence': 'New sequence',
@@ -1891,6 +1897,12 @@ const hi: Catalogue = {
 
   'timeline.title': 'टाइमलाइन',
   'timeline.sequences': 'सीक्वेंस',
+  'timeline.startTimecode': 'सीक्वेंस यहाँ से शुरू',
+  'timeline.startTimecode.title': 'प्लेहेड टाइमकोड \u2014 सीक्वेंस की शुरुआत सेट करने के लिए क्लिक करें',
+  'timeline.startTimecode.aria': 'प्लेहेड टाइमकोड और सीक्वेंस की शुरुआत',
+  'timeline.startTimecode.set': 'सेट करें',
+  'timeline.startTimecode.bad':
+    'यह टाइमकोड इस सीक्वेंस के लिए नहीं चलेगा। फ़्रेम रेट देखें \u2014 29.97 ड्रॉप फ़्रेम में ;00 और ;01 ज़्यादातर मिनटों पर होते ही नहीं।',
   'timeline.sequenceTitle': '{name} — {width}x{height}, {duration}s',
   'timeline.sequenceTitle.nested': '{name} — {width}x{height}, {duration}s ({count} में नेस्टेड)',
   'timeline.newSequence': 'नया सीक्वेंस',
@@ -2937,6 +2949,12 @@ const hiLatn: Catalogue = {
 
   'timeline.title': 'Timeline',
   'timeline.sequences': 'Sequences',
+  'timeline.startTimecode': 'Sequence yahan se shuru',
+  'timeline.startTimecode.title': 'Playhead timecode \u2014 sequence ki shuruaat set karne ke liye click karein',
+  'timeline.startTimecode.aria': 'Playhead timecode aur sequence ki shuruaat',
+  'timeline.startTimecode.set': 'Set karein',
+  'timeline.startTimecode.bad':
+    'Yeh timecode is sequence ke liye nahi chalega. Frame rate dekhein \u2014 29.97 drop frame mein ;00 aur ;01 zyadatar minutes par hote hi nahi.',
   'timeline.sequenceTitle': '{name} — {width}x{height}, {duration}s',
   'timeline.sequenceTitle.nested': '{name} — {width}x{height}, {duration}s ({count} mein nested)',
   'timeline.newSequence': 'Naya sequence',

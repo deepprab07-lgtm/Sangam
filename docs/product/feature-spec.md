@@ -1307,7 +1307,7 @@ Appendix A.1 lists what already ships. These are the remainder.
 | **Variable frame rate detection and conform** | Phone and mirrorless footage. The most common cause of drift in real projects | pipeline |
 | **Alpha interpretation on import** (straight vs premultiplied) | Get it wrong and every PNG logo has a black fringe. Not optional once track mattes land | op |
 | Pixel aspect ratio | Anamorphic and legacy SD. Masks store frame fractions (good); PAR is undefined | format |
-| ~~Source timecode, drop-frame, burn-in~~ **BUILT** (the UI readout is not) | Read at import, `sourceTimecodeIn` per clip, a sequence start, `-timecode` on every export, and a `text.timecode` burn-in that counts the timeline or the source. Drop frame is real arithmetic with an exhaustive round-trip test. What is missing is a timecode-mode readout in the timeline | ui |
+| ~~Source timecode, drop-frame, display and burn-in~~ **BUILT** | Read at import, `sourceTimecodeIn` per clip, a sequence start (settable from the readout), `-timecode` on every export, a `text.timecode` burn-in, and a timeline/viewer readout that goes through the SAME arithmetic the renderer does. Drop frame throughout, with an exhaustive round-trip test | — |
 | Subclips | A named in/out region of a source, as its own bin item | op |
 | Ingest with checksum verification | Card offload that can prove nothing was lost | tool |
 | Project manager / consolidate / collect | Trim a project to used media and hand it over | tool |

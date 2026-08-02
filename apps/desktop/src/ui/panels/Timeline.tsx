@@ -60,7 +60,7 @@ import { planMultiTrim, trimDeltaBounds, type TrimTarget } from '../hooks/trimOp
 import { useTrackHeights } from '../hooks/trackHeights.ts';
 import { describeError, describeIssues } from '../hooks/errors.ts';
 import { useT, type StringKey, type Translator } from '../i18n.ts';
-import { formatTimecode, parseFps } from '../components/Timecode.tsx';
+import { formatPosition, formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { ClipChip } from '../components/ClipChip.tsx';
 import { TrackHeader } from '../components/TrackHeader.tsx';
 import { TransitionControls, TRANSITION_KIND_LABELS } from '../components/TransitionControls.tsx';
@@ -161,7 +161,17 @@ interface RulerTick {
   label?: string;
 }
 
-function formatRulerLabel(t: number): string {
+/**
+ * A ruler label.
+ *
+ * With no sequence start timecode this stays the compact elapsed form
+ * (`2:30`), which is what a creator cutting a Short wants to read. With one,
+ * it becomes real timecode minus the frames — a ruler saying `0:05` while the
+ * playhead says `01:00:05:00` is two different clocks on one screen, and the
+ * frames would double the label's width for a tick that always lands on `:00`.
+ */
+function formatRulerLabel(t: number, fps: number, start?: string | undefined): string {
+  if (start !== undefined) return formatPosition(t, fps, start).replace(/[:;]\d+$/, '');
   const total = Math.round(t);
   const s = total % 60;
   const m = Math.floor(total / 60) % 60;
@@ -171,7 +181,12 @@ function formatRulerLabel(t: number): string {
 }
 
 /** Major ticks labelled every >=64px; minor ticks (frames when zoomed in) every >=6px. */
-function buildTicks(contentSec: number, pxPerSec: number, fps: number): RulerTick[] {
+function buildTicks(
+  contentSec: number,
+  pxPerSec: number,
+  fps: number,
+  startTimecode?: string | undefined,
+): RulerTick[] {
   const majorSteps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
   const major = majorSteps.find((s) => s * pxPerSec >= 64) ?? 600;
   const minorCandidates = [1 / fps, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60];
@@ -180,7 +195,7 @@ function buildTicks(contentSec: number, pxPerSec: number, fps: number): RulerTic
   const ticks: RulerTick[] = [];
   for (let i = 0; i * major <= contentSec + 1e-9 && ticks.length < 2000; i++) {
     const t = i * major;
-    ticks.push({ t, major: true, label: formatRulerLabel(t) });
+    ticks.push({ t, major: true, label: formatRulerLabel(t, fps, startTimecode) });
   }
   if (minor !== undefined) {
     for (let i = 0; i * minor <= contentSec && ticks.length < 6000; i++) {
@@ -248,7 +263,42 @@ export function Timeline() {
     return [...video].reverse().concat(audio);
   }, [summary]);
 
-  const ticks = useMemo(() => buildTicks(contentSec, zoom, fps), [contentSec, zoom, fps]);
+  const startTimecode = summary?.settings.startTimecode;
+  const [editingStart, setEditingStart] = useState(false);
+  const [startDraft, setStartDraft] = useState('00:00:00:00');
+  const [startError, setStartError] = useState<string | null>(null);
+
+  /**
+   * Set the sequence's start timecode, or clear it back to zero.
+   *
+   * The engine validates against THIS sequence's rate — at 29.97 drop frame,
+   * `00:01:00;00` is a label that does not exist — so the refusal is shown
+   * here rather than guessed at. An empty box means "no offset", which is what
+   * a creator cutting a Short wants and is not the same as 00:00:00:00 being
+   * unset in the document.
+   */
+  const commitStartTimecode = async (): Promise<void> => {
+    const value = startDraft.trim();
+    setStartError(null);
+    const seqId = summary?.sequenceId;
+    if (seqId === undefined) return;
+    const ok = await applyOps(
+      [
+        {
+          op: 'set_sequence_props',
+          sequence: seqId,
+          startTimecode: value === '' || value === '00:00:00:00' ? null : value,
+        },
+      ],
+      'set sequence start timecode',
+    );
+    if (ok) setEditingStart(false);
+    else setStartError(t('timeline.startTimecode.bad'));
+  };
+  const ticks = useMemo(
+    () => buildTicks(contentSec, zoom, fps, startTimecode),
+    [contentSec, zoom, fps, startTimecode],
+  );
 
   // Markers and in/out marks are DOCUMENT state (formats' doc.markers /
   // doc.marks), so they survive a reload and every client — the app, the
@@ -1389,9 +1439,43 @@ export function Timeline() {
     <>
       <div className="panel-header">
         {t('timeline.title')}
-        <span className="timecode" style={{ marginLeft: 'auto', textTransform: 'none' }}>
-          {formatTimecode(playhead, fps)}
-        </span>
+        {/*
+          The readout is the control. An editor already looks here for the
+          number, so "where does this sequence start" belongs behind it rather
+          than in a settings panel three clicks away — and there is no other
+          sequence-settings surface in the app yet.
+        */}
+        <button
+          className="ghost timecode tl-tc-button"
+          style={{ marginLeft: 'auto', textTransform: 'none' }}
+          title={t('timeline.startTimecode.title')}
+          aria-label={t('timeline.startTimecode.aria')}
+          onClick={() => {
+            setStartDraft(startTimecode ?? '00:00:00:00');
+            setEditingStart((v) => !v);
+          }}
+        >
+          {formatPosition(playhead, fps, startTimecode)}
+        </button>
+        {editingStart && (
+          <span className="tl-tc-popover" role="group" aria-label={t('timeline.startTimecode.aria')}>
+            <label className="crop-field">
+              <span className="muted">{t('timeline.startTimecode')}</span>
+              <input
+                className="timecode"
+                value={startDraft}
+                aria-label={t('timeline.startTimecode')}
+                onChange={(e) => setStartDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void commitStartTimecode();
+                  if (e.key === 'Escape') setEditingStart(false);
+                }}
+              />
+            </label>
+            <button onClick={() => void commitStartTimecode()}>{t('timeline.startTimecode.set')}</button>
+            {startError !== null && <span className="tl-issue">{startError}</span>}
+          </span>
+        )}
       </div>
       {sequences.length > 0 && (
         <div className="tl-sequences" role="tablist" aria-label={t('timeline.sequences')}>

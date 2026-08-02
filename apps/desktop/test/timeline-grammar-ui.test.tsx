@@ -78,6 +78,7 @@ function makeSummary(over: Partial<TimelineSummary> = {}): TimelineSummary {
   return {
     projectId: 'proj_grammar',
     name: 'Grammar Test',
+    sequenceId: 's_main',
     settings: { width: 1920, height: 1080, fps: '30/1', sampleRate: 48000 },
     durationSeconds: 12,
     mediaCount: 2,
@@ -614,6 +615,39 @@ describe('A/V split on a bin drop', () => {
       const adds = appliedOps().filter((op) => op['op'] === 'add_clip');
       expect(adds).toHaveLength(1);
       expect('linkAudio' in adds[0]!).toBe(false);
+    });
+  });
+
+  it('sets the sequence start timecode from the playhead readout', async () => {
+    /*
+     * The readout is the control, because there is no sequence-settings
+     * surface in the app yet and an editor already looks here for the number.
+     *
+     * The interesting half is what it sends: 00:00:00:00 clears the field
+     * rather than storing a zero, because "unset" and "starts at zero" are the
+     * same picture and only one of them should survive a round trip.
+     */
+    await renderTimeline();
+    fireEvent.click(screen.getByLabelText('Playhead timecode, and the sequence start'));
+
+    const box = await screen.findByLabelText('Sequence starts at');
+    fireEvent.change(box, { target: { value: '01:00:00:00' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Set' }));
+
+    await waitFor(() => {
+      const ops = appliedOps().filter((op) => op['op'] === 'set_sequence_props');
+      expect(ops).toHaveLength(1);
+      expect(ops[0]).toMatchObject({ sequence: 's_main', startTimecode: '01:00:00:00' });
+    });
+
+    fireEvent.click(screen.getByLabelText('Playhead timecode, and the sequence start'));
+    fireEvent.change(await screen.findByLabelText('Sequence starts at'), {
+      target: { value: '00:00:00:00' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Set' }));
+    await waitFor(() => {
+      const ops = appliedOps().filter((op) => op['op'] === 'set_sequence_props');
+      expect(ops.at(-1)).toMatchObject({ startTimecode: null });
     });
   });
 });

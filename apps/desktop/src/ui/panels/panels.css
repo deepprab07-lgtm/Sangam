@@ -848,3 +848,27 @@
   max-width: 260px;
   white-space: normal;
 }
+
+/* The playhead readout doubles as the sequence-start control (Timeline.tsx
+   explains why it lives here rather than in a settings panel). */
+.tl-tc-button {
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.tl-tc-popover {
+  position: absolute;
+  top: 30px;
+  right: 8px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+.tl-tc-popover input {
+  width: 110px;
+}

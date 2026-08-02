@@ -24,7 +24,7 @@ import { invoke } from '../api.ts';
 import { useProject } from '../store.tsx';
 import { useProgramFrame } from '../hooks/useProgramFrame.ts';
 import { describeError } from '../hooks/errors.ts';
-import { formatTimecode, parseFps } from '../components/Timecode.tsx';
+import { formatPosition, formatTimecode, parseFps } from '../components/Timecode.tsx';
 import { SafeZoneOverlay } from '../components/SafeZoneOverlay.tsx';
 import { useT } from '../i18n.ts';
 import './panels.css';
@@ -365,7 +365,7 @@ export function Viewer() {
           <ChevronsRight size={14} />
         </button>
         <span className="timecode" style={{ marginLeft: 'auto' }}>
-          {formatTimecode(playhead, fps)}
+          {formatPosition(playhead, fps, summary?.settings.startTimecode)}
         </span>
         <span className="timecode muted">/ {formatTimecode(duration, fps)}</span>
       </div>

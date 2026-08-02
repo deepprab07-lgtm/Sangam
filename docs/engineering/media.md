@@ -151,3 +151,31 @@ its own escape (`:` and `;` prefixed with a single backslash), NOT
 into `\\:`, which inside the quotes leaves a literal backslash and an
 unquoted colon — ffmpeg then splits the option list there and reports a
 nonsense colour instead of a timecode problem.
+
+## The readout
+
+The timeline and viewer read timecode through `formats/src/timecode.ts`, the
+same module the renderer uses. They used to carry their own arithmetic —
+rounding 29.97 to 30 and counting plainly — which put the number on screen 108
+frames an hour away from the exported file, the burn-in and any note a client
+writes against them. That is the one-command-API rule applied to a number.
+
+Two functions, and the split is load-bearing:
+
+- `formatTimecode(seconds, fps)` — **how long**. Never offset; a 12-second clip
+  is 00:00:12:00 whatever the sequence starts at.
+- `formatPosition(seconds, fps, start?)` — **where on the timeline**, offset by
+  the sequence start. This is the one a client's note is written in.
+
+`;` is the only thing on screen that says a sequence is drop frame, so 29.97
+defaults to it. When a start timecode is set, the START decides drop frame
+rather than the rate — a house that counts non-drop writes `01:00:00:00` at
+29.97 and the readout must not switch clocks underneath them. An unreadable
+start falls back to the un-offset position rather than blanking: an editor
+needs the number more than they need the offset.
+
+**The readout is also the control.** Clicking it sets the sequence start, and
+`00:00:00:00` clears the field rather than storing a zero — "unset" and
+"starts at zero" are the same picture, and only one of them should survive a
+round trip. It lives there because there is no sequence-settings surface in the
+app yet and an editor already looks at that number all day.
