@@ -78,8 +78,16 @@ async function fileTimecode(path: string): Promise<string | null> {
     '-v', 'error', '-show_entries', 'format_tags=timecode:stream_tags=timecode',
     '-of', 'default=nw=1:nk=1', path,
   ]);
-  const first = stdout.trim().split('\n')[0];
-  return first === undefined || first === '' ? null : first;
+  // Split on \r?\n and trim each line, not just the whole string. ffprobe
+  // prints BOTH the format tag and the stream tag, so there are two lines;
+  // trimming the whole output only strips the final line's CRLF and the first
+  // line keeps its \r. On Windows that made a correct export read as
+  // '01:00:00:00\r' — a test bug that looked exactly like a renderer bug.
+  const first = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line !== '');
+  return first === undefined ? null : first;
 }
 
 describe('import reads the source timecode', () => {

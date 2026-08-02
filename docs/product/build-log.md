@@ -1622,3 +1622,22 @@ changelog written from commit subjects would lose.
     `--no-sandbox` was passed only when running as ROOT; the runner is an
     ordinary user whose pnpm-extracted `chrome-sandbox` is not setuid. The
     condition is "no display" now.
+- **2026-08-02 (Windows CI, first run): it worked, and it found two more.**
+  `pnpm -r build` PASSED on `windows-latest` and 647 engine tests passed —
+  the nine fixture fixes held. Two failures remained, both the same shape:
+
+      expected '01:00:00:00\r' to be '01:00:00:00'
+
+  `fileTimecode()` ran `stdout.trim().split('\n')`, and ffprobe prints BOTH
+  the format tag and the stream tag. Trimming the whole output strips only the
+  LAST line's CRLF; the first line keeps its `\r`. A correct export read as
+  wrong — a test bug wearing a renderer bug's clothes.
+  - A sweep for the same pattern found it in product code too:
+    `export_captions` counted SRT blocks with `/\n\n+/`, which does not match
+    `\r\n\r\n`. A hundred-cue file written on Windows reported `lineCount: 1`.
+    The PARSER was already right (`/\r?\n/` throughout
+    `engine/src/interchange/subtitles.ts`) — only the reported statistic was
+    wrong, which is exactly the "confident wrong number" this project refuses.
+  - Remaining `split('\n')` sites are version strings and JSON lines where a
+    trailing `\r` is cosmetic or ignored by `JSON.parse`. Named here rather
+    than churned.

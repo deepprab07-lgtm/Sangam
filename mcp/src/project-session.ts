@@ -897,7 +897,17 @@ export class ProjectSession {
       path: target,
       fileName: basename(target),
       format,
-      lineCount: format === 'srt' ? text.split(/\n\n+/).filter((b) => b.trim()).length : text.split('\n').filter((l) => l.startsWith('Dialogue:')).length,
+      // \r?\n on both, because a subtitle file written on Windows — or by any
+      // of the tools that emit CRLF regardless of platform — separates its
+      // blocks with \r\n\r\n, which /\n\n+/ does not match. The count would
+      // then come back 1 for a file with a hundred cues. The parser in
+      // engine/src/interchange/subtitles.ts already gets this right; only the
+      // reported statistic did not, and a wrong number reported confidently is
+      // the failure mode this project refuses.
+      lineCount:
+        format === 'srt'
+          ? text.split(/(?:\r?\n){2,}/).filter((b) => b.trim()).length
+          : text.split(/\r?\n/).filter((l) => l.startsWith('Dialogue:')).length,
       bytes: Buffer.byteLength(text, 'utf8'),
     };
   }
