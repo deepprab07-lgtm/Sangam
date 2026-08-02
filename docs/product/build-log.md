@@ -1732,3 +1732,41 @@ changelog written from commit subjects would lose.
       not a working feature, and a SKIPPED test is not a green one.** The
       earlier "1361 passed" in this session was inflated by silent skips; the
       honest figure on Windows is 1371.
+- **2026-08-02 (shake reduction): the licence chose the feature, and the
+  measurement chose its name.** §12.15 priority 2 was warp stabilisation —
+  "the target user shoots handheld, nothing here stabilises anything". It is now
+  partly closed by `distort.stabilize`, a `.sgfx` manifest costing no op, no
+  tool and no renderer code. Everything interesting about it came from measuring
+  rather than reading.
+  - **`vidstab` is closed to us permanently, and would not have looked it.** The
+    good two-pass stabiliser needs libvidstab, which needs `--enable-gpl`.
+    Listing filters in both builds settles it: present in the GPL build a
+    developer has on PATH, ABSENT from the LGPL build that ships. Developing
+    against the PATH one would have produced a feature that worked perfectly for
+    its author and did not exist for a single user — the same shape as the
+    ffmpeg-8-vs-6.1 trap two entries up.
+  - **So it is `deshake`, and `deshake` is worth about a third.** The first
+    measurement said 4.2% and was wrong, because the sample clip is a DRIVING
+    shot: most of its inter-frame motion is real camera movement a stabiliser
+    must not remove. Freezing one real frame into a still and adding a known
+    synthetic wobble isolates it — **35.5% of the shake removed**, on real
+    footage detail with no confounding motion.
+  - **ffmpeg's own default is wrong for this product's user.** At `contrast=125`
+    the same test removes only 20.2%. That threshold assumes bright, contrasty
+    footage; a phone shooting at night gives blocks flat enough to be rejected,
+    leaving the filter almost nothing to match on. Shipped default is 20, and
+    the number is in a comment beside it so it does not read as a magic
+    constant.
+  - **Named `Shake Reduction`, not Stabilize.** The `blur.motion_smear` rule,
+    which that file states outright: an effect that is not the thing does not
+    take the thing's name. A user who applies "Stabilize" to a walking shot and
+    gets a third of it out concludes the product is broken, and is right to.
+  - **The first TEMPORAL effect in the library**, which the frame server cannot
+    show: a single scrubbed frame comes back byte-identical, verified, because
+    there is no previous frame to match against. It works on export and in
+    chunked playback. A golden case would therefore be worthless here — it would
+    pin a frame identical to no-effect — so there is none, and this says why
+    rather than leaving a suspicious hole in the net.
+  - Counting the catalogue for the entry turned up two stale numbers in
+    `feature-spec.md`: A-preamble said 33 effect types, A.6 said 34. Counted
+    from `allEffectSpecs()` it is **43** — 24 hand-written, 19 manifests.

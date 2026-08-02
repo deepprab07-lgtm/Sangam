@@ -339,7 +339,11 @@ compressor, limiter and pan as LGPL ffmpeg built-ins. **Multicam is in**: wavefo
 correlation, an angle group that is just a nested sequence, and a razor-plus-a-
 number for live switching. Still open
 and structural: **colour management is a FORMAT decision and the only
-unretrofittable one**; nothing stabilises anything; no MXF. **Appendix A of that file
+unretrofittable one**; no MXF. **Shake reduction exists but stabilisation does
+not**, and the gap between those is a licence: `deshake` ships and removes about
+a third of a handheld wobble (measured), while `vidstab` — two-pass and far
+better — is GPL and can never be in the binary. So the effect is named
+`Shake Reduction`, not Stabilize. **Appendix A of that file
 is the verified inventory of what ships** — read it before calling anything a
 gap, because the first external review listed fifteen shipping features as
 missing simply because no document named them.

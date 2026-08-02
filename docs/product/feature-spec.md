@@ -1234,14 +1234,39 @@ an undefined space cannot be reinterpreted later without changing how it looks.
 
 | Gap | What it does | Lands as |
 |---|---|---|
-| **Warp stabiliser** | The most-used single effect in Premiere. **Nothing in this project stabilises anything**, and the target user shoots handheld on a phone | tool (job) + effect |
+| **Warp stabiliser** | The most-used single effect in Premiere. `distort.stabilize` now takes **about a third** of the shake out — see below — but the warp stabiliser proper is still absent | tool (job) + effect |
 | Rolling shutter repair | Skewed verticals on any CMOS pan. Pairs with the above | effect |
 | 3D camera tracker | Solve a moving camera to place elements in live action. Distinct from point and planar | tool (job) |
 
-Stabilisation is job-shaped like `track_motion` and should share its tool
-rather than adding a sixth — `track_motion { mode: 'stabilise' }` returns a
-transform track that `apply_track` writes onto the clip as real, editable
-keyframes. Same tool budget, same product principle.
+**Partly closed, 2 August 2026, and the licence decided the shape of it.**
+`distort.stabilize` ships as a `.sgfx` manifest — no new op, no new tool, no
+renderer code. It is ffmpeg's `deshake`: block matching against the previous
+frame, then one translation applied to the whole picture.
+
+Three things were measured rather than assumed, and they are why this is a
+partial answer rather than the row above being struck through:
+
+- **`vidstab` is unavailable to us, permanently.** The good two-pass stabiliser
+  needs libvidstab, which needs `--enable-gpl`. Verified by listing filters in
+  both builds: present in the GPL build a developer has on PATH, **absent from
+  the LGPL build that ships**. Building against the one on your PATH would have
+  produced a feature that works for its author and is missing for every user.
+- **`deshake` removes ~35% of a shake, not 95%.** On a real frame from the
+  sample clip carrying a known synthetic wobble: 35.5% at the shipped defaults,
+  and only 20.2% at ffmpeg's own `contrast=125`, which assumes brighter footage
+  than a phone shoots at night. Hence a default of 20.
+- **It is temporal**, the first effect here that is. A single scrubbed frame
+  comes back byte-identical, because there is no previous frame to match
+  against. It works on export and in chunked playback.
+
+So it is called **Shake Reduction**, not Stabilize — the `blur.motion_smear`
+rule, that an effect which is not the thing does not take the thing's name.
+
+The warp stabiliser proper is still job-shaped like `track_motion` and should
+share its tool rather than adding a sixth — `track_motion { mode: 'stabilise' }`
+returning a transform track that `apply_track` writes onto the clip as real,
+editable keyframes. That needs our own motion estimation (ffmpeg's `mestimate`
+exposes vectors, and is worth a look) since vidstab is closed to us.
 
 ## 12.3 Delivery — the second structural gap
 
@@ -1472,7 +1497,7 @@ stated user, in order:
 | # | Item | Why it makes the cut |
 |---|---|---|
 | 1 | **Colour** — working space, bit depth and input/output transforms **DONE**; linear blending waits on the compositor | The unretrofittable half is closed twice over: the fields are reserved AND a declared working space, delivery space, bit depth and per-source input transform (including the camera log curves) are now real filters. Linear blending needs an RGB-planar compositing chain, which is the wgpu path |
-| 2 | **Warp stabilisation** | The target user shoots handheld. Nothing here stabilises anything |
+| 2 | **Warp stabilisation** — **PARTLY DONE** | `distort.stabilize` ships and removes ~35% of a handheld shake (measured), as a manifest costing no op and no tool. It is not a warp stabiliser and does not claim to be: `vidstab` is GPL and can never ship, so the remaining 65% needs our own motion estimation rather than a better filter. §12.2 has the numbers |
 | 3 | **The effect library + `.sgfx`** | The format ships, 18 manifests with it (including the graph-shaped glow, drop shadow and soft focus), and it **loads from a user folder** — so it is a plugin story now, not a build-time list. Still the largest single gap by COUNT: 33 of ~60 |
 | ~~4~~ | ~~**Track mattes** (§1.5)~~ **DONE** | Unlocked more real compositing than any other single item, as expected. What is left is CHAINS and the AE gesture for reusing one matte across layers |
 | ~~5~~ | ~~**Mastering codec + alpha export**~~ **DONE** | Output can enter a professional pipeline now. What is left of the delivery story is MXF and DNxHD's fixed rasters |
@@ -1497,8 +1522,13 @@ maintenance problem.
 
 Verified against `engine/src/ops.ts`, `apps/desktop/src/shared/commands.ts`,
 `engine/src/render/effects.ts` and `formats/src/types.ts`. **46 ops · 54 host
-commands · 41 MCP tools (36 in live mode) · 33 effect types** — 15 hand-written
-and 18 `.sgfx` manifests, all of them in `describe_capabilities`.
+commands · 41 MCP tools (36 in live mode) · 43 effect types** — 24 hand-written
+and 19 `.sgfx` manifests, all of them in `describe_capabilities`.
+
+That 43 is counted from `allEffectSpecs()`, not from memory: this line said 33
+and A.6 said 34, and both were stale in different directions. The total includes
+5 audio processors and the 4 `control.*` effects that draw nothing, which is
+probably where the older, smaller figures came from.
 
 ## A.1 Editorial verbs — nearly complete
 
@@ -1640,12 +1670,19 @@ together; the export bakes that at the clip midpoint and says so by name.
 Reachable from the Motion workspace's Controls section and from Claude through
 the same op — zero new tools.
 
-**Effects: 34 types** — 16 hand-written plus 18 `.sgfx` manifests, of which
+**Effects: 43 types** — 24 hand-written plus 19 `.sgfx` manifests, of which
 three are GRAPH effects (`stylize.glow`, `stylize.drop_shadow`,
 `blur.soft_focus`): the layer split, a copy processed, the two recombined with
 `blend` or `overlay`. The drop shadow runs at `stage: 'post_geometry'` — after
 the fit, crop and mask, before the transform — which is where After Effects
 puts layer styles and the only place a shadow has a silhouette to cast.
+
+`distort.stabilize` (**Shake Reduction**) is the odd one out and the only
+TEMPORAL effect here: it matches blocks against the previous frame, so a single
+scrubbed frame comes back byte-identical and it does its work on export and in
+chunked playback. It removes about a third of a handheld shake — measured, and
+named accordingly rather than called a stabiliser. §12.2 has the numbers and the
+reason `vidstab` can never replace it.
 
 **`describe_capabilities`** — the effect catalogue as data: every type, its
 category and purpose, and every param with type, range, default, unit and

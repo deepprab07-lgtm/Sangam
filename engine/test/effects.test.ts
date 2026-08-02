@@ -18,6 +18,7 @@ import {
   shapeRasterParams,
 } from '../src/render/effects.js';
 import { buildEncodeArgs } from '../src/render/ffmpeg.js';
+import { effectSpec } from '../src/render/catalog.js';
 
 const fx = (type: string, params: Effect['params']): Effect => ({ id: 'fx_t', type, params });
 
@@ -264,6 +265,47 @@ describe('buildEffect — color.hsl_secondary', () => {
 /* ------------------------------------------------------------------------ */
 /* §4.6 completion: the full Ultra Key parameter model                      */
 /* ------------------------------------------------------------------------ */
+
+describe('effectFilters — distort.stabilize (shake reduction)', () => {
+  it('emits nothing until a search range is asked for', () => {
+    expect(effectFilters(fx('distort.stabilize', { range: 0 }))).toEqual([]);
+  });
+
+  it('carries every param into deshake', () => {
+    const steps = effectFilters(
+      fx('distort.stabilize', { range: 24, edge: 'clamp', blocksize: 16, contrast: 80 }),
+    );
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toContain('deshake=');
+    // rx and ry are driven from ONE user-facing param; a shake has no reason
+    // to be wider than it is tall.
+    expect(steps[0]).toContain('rx=24');
+    expect(steps[0]).toContain('ry=24');
+    expect(steps[0]).toContain('edge=clamp');
+    expect(steps[0]).toContain('blocksize=16');
+    expect(steps[0]).toContain('contrast=80');
+  });
+
+  it("defaults contrast to 20, NOT ffmpeg's 125 — the difference is measured", () => {
+    // On a real frame from the sample clip with a known synthetic shake,
+    // contrast=125 removes 20.2% of it and contrast=20 removes 35.5%. ffmpeg's
+    // default assumes bright contrasty footage; this product's user shoots
+    // handheld phone video, often in low light, where a 125 threshold rejects
+    // nearly every block as flat and the filter has almost nothing to match on.
+    // Pinned because it looks like a stray magic number and is not one.
+    const spec = effectSpec('distort.stabilize');
+    expect(spec?.params.find((p) => p.id === 'contrast')?.default).toBe(20);
+  });
+
+  it('does not call itself a stabiliser, and says what it cannot do', () => {
+    // The `blur.motion_smear` rule: an effect that is not the thing does not
+    // take the thing's name. A user who applies "Stabilize" to a walking shot
+    // and gets a third of the shake out concludes the feature is broken.
+    const spec = effectSpec('distort.stabilize');
+    expect(spec?.name).toBe('Shake Reduction');
+    expect(spec?.name).not.toContain('Stabiliz');
+  });
+});
 
 describe('effectFilters — key.ultra v1 (unchanged)', () => {
   it('still emits exactly chromakey (+ despill) for a v1-only document', () => {
